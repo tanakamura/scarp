@@ -1,0 +1,958 @@
+unit vm
+
+F write_raw(fd: i32, data: *const u8, length: usize) -> i64 extern "write"
+use root::chunk
+C STACK_LIMIT: u64 = 256
+C GLOBAL_LIMIT: u64 = 64
+C STRING_LIMIT: u64 = 8192
+C FRAME_LIMIT: u64 = 64
+C CLOSURE_LIMIT: u64 = 64
+C UPVALUE_LIMIT: u64 = 256
+
+R UpvalueObject:
+	location: i64
+	closed: chunk::Value
+	active: bool
+
+R ClosureObject:
+	upvalue_ids: [128]u64
+	count: u64
+	active: bool
+
+R Global:
+	name: chunk::Value
+	value: chunk::Value
+	active: bool
+
+R Frame:
+	return_pc: u64
+	caller_base: u64
+	caller_end: u64
+	return_slot: u64
+	is_initializer: bool
+	owner_class_id: i64
+	this_value: chunk::Value
+	closure_id: u64
+	function_value: chunk::Value
+
+R ClassObject:
+	name: chunk::Value
+	superclass_id: i64
+	active: bool
+
+R InstanceObject:
+	class_value: chunk::Value
+	active: bool
+
+R FieldObject:
+	instance_id: u64
+	name: chunk::Value
+	value: chunk::Value
+	active: bool
+
+R MethodObject:
+	class_id: u64
+	name: chunk::Value
+	function: chunk::Value
+	active: bool
+
+R BoundMethodObject:
+	receiver: chunk::Value
+	function: chunk::Value
+	active: bool
+
+F write(fd: i32, data: *const char, length: u64) -> i64:
+	ret write_raw(fd, ptrcast(*const u8, data), length)
+
+F write_bytes(data: *const char, length: u64):
+	write(1, data, length)
+
+F write_u64(fd: i32, value: u64):
+	let value_value: u64 = value
+	let buffer: [20]u8 = zero([20]u8)
+	let cursor: u64 = 20
+	if value_value == 0:
+		cursor = cursor - 1
+		buffer[cursor] = 48
+	while value_value > 0:
+		cursor = cursor - 1
+		buffer[cursor] = cvt(u8, 48 + value_value % 10)
+		value_value = value_value / 10
+	write(fd, offset(&buffer[0], cvt(i64, cursor)), 20 - cursor)
+
+F capture_upvalue(upvalues: *UpvalueObject, count: *u64, slot: u64) -> i64:
+	let index: u64 = 0
+	while index < *count:
+		if (*offset(upvalues, cvt(i64, index))).active && (*offset(upvalues, cvt(i64, index))).location == cvt(i64, slot):
+			ret cvt(i64, index)
+		index = index + 1
+	if *count >= UPVALUE_LIMIT:
+		ret -1
+	let created: u64 = *count
+	*count = created + 1
+	(*offset(upvalues, cvt(i64, created))).location = cvt(i64, slot)
+	(*offset(upvalues, cvt(i64, created))).active = true
+	ret cvt(i64, created)
+
+F close_upvalues_from(upvalues: *UpvalueObject, count: u64, stack: *chunk::Value, first: u64):
+	let index: u64 = 0
+	while index < count:
+		let upvalue: UpvalueObject = *offset(upvalues, cvt(i64, index))
+		if upvalue.active && (upvalue.location >= 0 && cvt(u64, upvalue.location) >= first):
+			upvalue.closed = *offset(stack, cvt(i64, cvt(u64, upvalue.location)))
+			upvalue.location = -1
+			*offset(upvalues, cvt(i64, index)) = upvalue
+		index = index + 1
+
+F report_call_error(message: *const char, length: u64, line: u16):
+	write(2, message, length)
+	write(2, "\n[line ".data, 7)
+	write_u64(2, cvt(u64, line))
+	write(2, "] in script\n".data, 12)
+
+F report_stack_overflow(frames: *Frame, depth: u64, program: *chunk::Chunk, pc: u64):
+	let error_line: u16 = 1
+	if depth > 0:
+		let frame: Frame = *offset(frames, cvt(i64, depth - 1))
+		if frame.return_pc >= 2:
+			error_line = program.lines[frame.return_pc - 2]
+	elif pc > 0:
+		error_line = program.lines[pc - 1]
+	report_call_error("Stack overflow.".data, 15, error_line)
+
+F print_number(number: f64):
+	let buffer: [64]u8 = zero([64]u8)
+	let negative: bool = number < 0.0
+	let absolute: f64 = number
+	if negative:
+		absolute = 0.0 - number
+	let scaled: u64 = cvt(u64, absolute * 1000000.0 + 0.5, rtz)
+	let magnitude: u64 = scaled / 1000000
+	let fraction: u64 = scaled % 1000000
+	let fraction_digits: u64 = 6
+	while fraction_digits > 0 && fraction % 10 == 0:
+		fraction = fraction / 10
+		fraction_digits = fraction_digits - 1
+	let cursor: u64 = 63
+	buffer[cursor] = 10
+	let fraction_index: u64 = 0
+	while fraction_index < fraction_digits:
+		cursor = cursor - 1
+		buffer[cursor] = cvt(u8, 48 + fraction % 10)
+		fraction = fraction / 10
+		fraction_index = fraction_index + 1
+	if fraction_digits > 0:
+		cursor = cursor - 1
+		buffer[cursor] = 46
+	if magnitude == 0:
+		cursor = cursor - 1
+		buffer[cursor] = 48
+	while magnitude > 0:
+		cursor = cursor - 1
+		buffer[cursor] = cvt(u8, 48 + magnitude % 10)
+		magnitude = magnitude / 10
+	if negative:
+		cursor = cursor - 1
+		buffer[cursor] = 45
+	write_bytes(offset(&buffer[0], cvt(i64, cursor)), 64 - cursor)
+
+F print_value(value: chunk::Value):
+	if value.kind == chunk::VALUE_NUMBER:
+		if value.number == 0.0 && value.boolean:
+			write_bytes("-0\n".data, 3)
+		else:
+			print_number(value.number)
+		ret
+	if value.kind == chunk::VALUE_BOOLEAN:
+		if value.boolean:
+			write_bytes("true\n".data, 5)
+		else:
+			write_bytes("false\n".data, 6)
+		ret
+	if value.kind == chunk::VALUE_NIL:
+		write_bytes("nil\n".data, 4)
+		ret
+	if value.kind == chunk::VALUE_STRING:
+		write_bytes(value.text, value.length)
+		write_bytes("\n".data, 1)
+		ret
+	if value.kind == chunk::VALUE_FUNCTION:
+		write_bytes("<fn ".data, 4)
+		write_bytes(value.text, value.length)
+		write_bytes(">\n".data, 2)
+		ret
+	if value.kind == chunk::VALUE_BOUND_METHOD:
+		write_bytes("<fn ".data, 4)
+		write_bytes(value.text, value.length)
+		write_bytes(">\n".data, 2)
+		ret
+	if value.kind == chunk::VALUE_NATIVE:
+		write_bytes("<native fn>\n".data, 12)
+		ret
+	if value.kind == chunk::VALUE_CLASS:
+		write_bytes(value.text, value.length)
+		write_bytes("\n".data, 1)
+		ret
+	if value.kind == chunk::VALUE_INSTANCE:
+		let instance_label: *const char = " instance\n".data
+		write_bytes(value.text, value.length)
+		write_bytes(instance_label, 10)
+		ret
+	write_bytes("<invalid>\n".data, 10)
+
+F binary(opcode: u8, left: f64, right: f64) -> f64:
+	if opcode == chunk::OP_ADD:
+		ret left + right
+	if opcode == chunk::OP_SUBTRACT:
+		ret left - right
+	if opcode == chunk::OP_MULTIPLY:
+		ret left * right
+	ret left / right
+
+F equal_values(left: chunk::Value, right: chunk::Value) -> bool:
+	if left.kind != right.kind:
+		ret false
+	if left.kind == chunk::VALUE_NUMBER:
+		ret left.number == right.number
+	if left.kind == chunk::VALUE_BOOLEAN:
+		ret left.boolean == right.boolean
+	if left.kind == chunk::VALUE_NIL:
+		ret true
+	if left.kind == chunk::VALUE_STRING:
+		if left.length != right.length:
+			ret false
+		let index: u64 = 0
+		while index < left.length:
+			if *offset(left.text, cvt(i64, index)) != *offset(right.text, cvt(i64, index)):
+				ret false
+			index = index + 1
+		ret true
+	if left.kind == chunk::VALUE_CLASS || (left.kind == chunk::VALUE_INSTANCE || left.kind == chunk::VALUE_BOUND_METHOD):
+		ret left.address == right.address
+	if left.kind == chunk::VALUE_FUNCTION:
+		ret left.address == right.address && left.end == right.end
+	if left.kind == chunk::VALUE_NATIVE:
+		ret true
+	ret false
+
+F find_global(globals: *Global, count: u64, name: chunk::Value) -> i64:
+	let index: u64 = 0
+	while index < count:
+		if (*offset(globals, cvt(i64, index))).active && equal_values((*offset(globals, cvt(i64, index))).name, name):
+			ret cvt(i64, index)
+		index = index + 1
+	ret -1
+
+F find_field(fields: *FieldObject, count: u64, instance_id: u64, name: chunk::Value) -> i64:
+	let index: u64 = 0
+	while index < count:
+		if (*offset(fields, cvt(i64, index))).active && ((*offset(fields, cvt(i64, index))).instance_id == instance_id && equal_values((*offset(fields, cvt(i64, index))).name, name)):
+			ret cvt(i64, index)
+		index = index + 1
+	ret -1
+
+F find_method(methods: *MethodObject, count: u64, classes: *ClassObject, class_count: u64, class_id: u64, name: chunk::Value) -> i64:
+	let lookup_class_id: i64 = cvt(i64, class_id)
+	while lookup_class_id >= 0:
+		if cvt(u64, lookup_class_id) >= class_count:
+			ret -1
+		let method_index: u64 = 0
+		while method_index < count:
+			if (*offset(methods, cvt(i64, method_index))).active && ((*offset(methods, cvt(i64, method_index))).class_id == cvt(u64, lookup_class_id) && equal_values((*offset(methods, cvt(i64, method_index))).name, name)):
+				ret cvt(i64, method_index)
+			method_index = method_index + 1
+		lookup_class_id = (*offset(classes, cvt(i64, cvt(u64, lookup_class_id)))).superclass_id
+	ret -1
+
+F find_own_method(methods: *MethodObject, count: u64, class_id: u64, name: chunk::Value) -> i64:
+	let own_index: u64 = 0
+	while own_index < count:
+		if (*offset(methods, cvt(i64, own_index))).active && ((*offset(methods, cvt(i64, own_index))).class_id == class_id && equal_values((*offset(methods, cvt(i64, own_index))).name, name)):
+			ret cvt(i64, own_index)
+		own_index = own_index + 1
+	ret -1
+
+F is_init_name(name: chunk::Value) -> bool:
+	if name.length != 4:
+		ret false
+	ret *name.text == 105 && (*offset(name.text, 1) == 110 && (*offset(name.text, 2) == 105 && *offset(name.text, 3) == 116))
+
+F report_undefined(name: chunk::Value, line: u16):
+	write(2, "Undefined variable '".data, 20)
+	write(2, name.text, name.length)
+	write(2, "'.\n[line ".data, 9)
+	let buffer: [5]u8 = zero([5]u8)
+	let cursor: u64 = 5
+	let number: u64 = cvt(u64, line)
+	if number == 0:
+		cursor = cursor - 1
+		buffer[cursor] = 48
+	while number > 0:
+		cursor = cursor - 1
+		buffer[cursor] = cvt(u8, 48 + number % 10)
+		number = number / 10
+	write(2, offset(&buffer[0], cvt(i64, cursor)), 5 - cursor)
+	write(2, "] in script\n".data, 12)
+
+F truthy(value: chunk::Value) -> bool:
+	if value.kind == chunk::VALUE_NIL:
+		ret false
+	if value.kind == chunk::VALUE_BOOLEAN:
+		ret value.boolean
+	ret true
+
+pub F run(program: *chunk::Chunk, want_result: bool) -> i32:
+	if program.count > chunk::MAX_CODE:
+		ret 65
+	if program.constant_count > chunk::MAX_CONSTANTS:
+		ret 65
+	let stack: [256]chunk::Value = zero([256]chunk::Value)
+	let globals: [64]Global = zero([64]Global)
+	let classes: [64]ClassObject = zero([64]ClassObject)
+	let instances: [256]InstanceObject = zero([256]InstanceObject)
+	let fields: [512]FieldObject = zero([512]FieldObject)
+	let methods: [256]MethodObject = zero([256]MethodObject)
+	let bound_methods: [256]BoundMethodObject = zero([256]BoundMethodObject)
+	let string_storage: [8192]u8 = zero([8192]u8)
+	let frames: [64]Frame = zero([64]Frame)
+	let closures: [64]ClosureObject = zero([64]ClosureObject)
+	let upvalues: [256]UpvalueObject = zero([256]UpvalueObject)
+	let string_used: u64 = 0
+	let global_count: u64 = 0
+	let class_count: u64 = 0
+	let instance_count: u64 = 0
+	let field_count: u64 = 0
+	let method_count: u64 = 0
+	let bound_method_count: u64 = 0
+	let frame_depth: u64 = 0
+	let closure_count: u64 = 0
+	let upvalue_count: u64 = 0
+	let current_base: u64 = 0
+	let current_end: u64 = program.count
+	let clock_name: chunk::Value = zero(chunk::Value)
+	clock_name.kind = chunk::VALUE_STRING
+	clock_name.text = "clock".data
+	clock_name.length = 5
+	let clock_function: chunk::Value = zero(chunk::Value)
+	clock_function.kind = chunk::VALUE_NATIVE
+	clock_function.arity = 0
+	globals[0].name = clock_name
+	globals[0].value = clock_function
+	globals[0].active = true
+	global_count = 1
+	let top: u64 = 0
+	let pc: u64 = 0
+	while pc < current_end:
+		let opcode: u8 = program.code[pc]
+		pc = pc + 1
+		if opcode == chunk::OP_CONSTANT || (opcode == chunk::OP_GET_GLOBAL || (opcode == chunk::OP_DEFINE_GLOBAL || (opcode == chunk::OP_SET_GLOBAL || (opcode == chunk::OP_JUMP || (opcode == chunk::OP_JUMP_IF_FALSE || (opcode == chunk::OP_LOOP || (opcode == chunk::OP_GET_LOCAL || (opcode == chunk::OP_SET_LOCAL || (opcode == chunk::OP_GET_UPVALUE || (opcode == chunk::OP_SET_UPVALUE || (opcode == chunk::OP_CLASS || (opcode == chunk::OP_GET_PROPERTY || (opcode == chunk::OP_SET_PROPERTY || (opcode == chunk::OP_GET_SUPER || (opcode == chunk::OP_DEFINE_FUNCTION || (opcode == chunk::OP_METHOD || (opcode == chunk::OP_DEFINE_LOCAL_FUNCTION || opcode == chunk::OP_CALL))))))))))))))))):
+			if opcode == chunk::OP_DEFINE_FUNCTION || (opcode == chunk::OP_METHOD || (opcode == chunk::OP_DEFINE_LOCAL_FUNCTION || opcode == chunk::OP_CALL)):
+				if pc >= program.count:
+					ret 65
+				let operand: u64 = cvt(u64, program.code[pc])
+				pc = pc + 1
+				if opcode == chunk::OP_CALL:
+					if operand + 1 > top:
+						ret 70
+					let function_slot: u64 = top - operand - 1
+					let function_value: chunk::Value = stack[function_slot]
+					if function_value.kind == chunk::VALUE_FUNCTION || (function_value.kind == chunk::VALUE_NATIVE || (function_value.kind == chunk::VALUE_CLASS || function_value.kind == chunk::VALUE_BOUND_METHOD)):
+					else:
+						report_call_error("Can only call functions and classes.".data, 36, program.lines[pc - 2])
+						ret 70
+					if function_value.kind != chunk::VALUE_CLASS && operand != cvt(u64, function_value.arity):
+						write(2, "Expected ".data, 9)
+						write_u64(2, cvt(u64, function_value.arity))
+						write(2, " arguments but got ".data, 19)
+						write_u64(2, operand)
+						report_call_error(".".data, 1, program.lines[pc - 2])
+						ret 70
+					if function_value.kind == chunk::VALUE_CLASS:
+						let init_name: chunk::Value = zero(chunk::Value)
+						init_name.kind = chunk::VALUE_STRING
+						init_name.text = "init".data
+						init_name.length = 4
+						let class_initializer: i64 = find_method(&methods[0], method_count, &classes[0], class_count, function_value.address, init_name)
+						if class_initializer < 0:
+							if operand != 0:
+								write(2, "Expected 0 arguments but got ".data, 29)
+								write_u64(2, operand)
+								report_call_error(".".data, 1, program.lines[pc - 2])
+								ret 70
+						else:
+							let initializer_function: chunk::Value = methods[cvt(u64, class_initializer)].function
+							if operand != cvt(u64, initializer_function.arity):
+								write(2, "Expected ".data, 9)
+								write_u64(2, cvt(u64, initializer_function.arity))
+								write(2, " arguments but got ".data, 19)
+								write_u64(2, operand)
+								report_call_error(".".data, 1, program.lines[pc - 2])
+								ret 70
+						if instance_count >= 256:
+							ret 70
+						let new_instance: chunk::Value = zero(chunk::Value)
+						new_instance.kind = chunk::VALUE_INSTANCE
+						new_instance.address = instance_count
+						new_instance.text = function_value.text
+						new_instance.length = function_value.length
+						instances[instance_count].class_value = function_value
+						instances[instance_count].active = true
+						instance_count = instance_count + 1
+						stack[function_slot] = new_instance
+						if class_initializer >= 0:
+							if frame_depth >= FRAME_LIMIT:
+								report_call_error("Stack overflow.".data, 15, program.lines[pc - 2])
+								ret 70
+							let init_function: chunk::Value = methods[cvt(u64, class_initializer)].function
+							frames[frame_depth] = Frame{return_pc: pc, caller_base: current_base, caller_end: current_end, return_slot: function_slot, is_initializer: true, owner_class_id: cvt(i64, init_function.owner_class), this_value: new_instance, closure_id: init_function.closure_id, function_value: init_function}
+							frame_depth = frame_depth + 1
+							current_base = function_slot
+							current_end = init_function.end
+							pc = init_function.address
+						else:
+							top = function_slot + 1
+					elif function_value.kind == chunk::VALUE_NATIVE:
+						let native_result: chunk::Value = zero(chunk::Value)
+						native_result.kind = chunk::VALUE_NUMBER
+						native_result.number = 0.0
+						stack[function_slot] = native_result
+						top = function_slot + 1
+					elif function_value.kind == chunk::VALUE_BOUND_METHOD:
+						if frame_depth >= FRAME_LIMIT:
+							report_call_error("Stack overflow.".data, 15, program.lines[pc - 2])
+							ret 70
+						let bound_method: BoundMethodObject = bound_methods[function_value.address]
+						let bound_function: chunk::Value = bound_method.function
+						let bound_owner_class: i64 = -1
+						if bound_function.has_owner_class:
+							bound_owner_class = cvt(i64, bound_function.owner_class)
+						stack[function_slot] = bound_method.receiver
+						frames[frame_depth] = Frame{return_pc: pc, caller_base: current_base, caller_end: current_end, return_slot: function_slot, is_initializer: bound_function.boolean, owner_class_id: bound_owner_class, this_value: bound_method.receiver, closure_id: bound_function.closure_id, function_value: bound_function}
+						frame_depth = frame_depth + 1
+						current_base = function_slot
+						current_end = bound_function.end
+						pc = bound_function.address
+					else:
+						if frame_depth >= FRAME_LIMIT:
+							report_call_error("Stack overflow.".data, 15, program.lines[pc - 2])
+							ret 70
+						let closure_this: chunk::Value = zero(chunk::Value)
+						let closure_owner: i64 = -1
+						if function_value.has_captured_receiver:
+							let captured_instance: InstanceObject = instances[function_value.captured_receiver_id]
+							let captured_class: chunk::Value = captured_instance.class_value
+							closure_this.kind = chunk::VALUE_INSTANCE
+							closure_this.address = function_value.captured_receiver_id
+							closure_this.text = captured_class.text
+							closure_this.length = captured_class.length
+							if function_value.has_owner_class:
+								closure_owner = cvt(i64, function_value.owner_class)
+						frames[frame_depth] = Frame{return_pc: pc, caller_base: current_base, caller_end: current_end, return_slot: function_slot, is_initializer: function_value.boolean, owner_class_id: closure_owner, this_value: closure_this, closure_id: function_value.closure_id, function_value: function_value}
+						frame_depth = frame_depth + 1
+						current_base = function_slot + 1
+						current_end = function_value.end
+						pc = function_value.address
+				else:
+					let local_function: bool = opcode == chunk::OP_DEFINE_LOCAL_FUNCTION
+					let method_definition: bool = opcode == chunk::OP_METHOD
+					let local_slot: u64 = 0
+					let name_index: u64 = operand
+					if local_function:
+						local_slot = operand
+						if pc >= program.count:
+							ret 65
+						name_index = cvt(u64, program.code[pc])
+						pc = pc + 1
+					if pc + 6 > program.count:
+						ret 65
+					let start_low: u64 = cvt(u64, program.code[pc])
+					pc = pc + 1
+					let start_high: u64 = cvt(u64, program.code[pc])
+					pc = pc + 1
+					let function_start: u64 = start_low + start_high * 256
+					let end_low: u64 = cvt(u64, program.code[pc])
+					pc = pc + 1
+					let end_high: u64 = cvt(u64, program.code[pc])
+					pc = pc + 1
+					let function_end: u64 = end_low + end_high * 256
+					let function_arity: u8 = program.code[pc]
+					pc = pc + 1
+					let function_upvalue_count: u64 = cvt(u64, program.code[pc])
+					pc = pc + 1
+					if pc + function_upvalue_count * 2 > program.count:
+						ret 65
+					if closure_count >= CLOSURE_LIMIT:
+						ret 70
+					let new_closure_id: u64 = closure_count
+					closure_count = closure_count + 1
+					closures[new_closure_id].count = function_upvalue_count
+					closures[new_closure_id].active = true
+					let capture_index: u64 = 0
+					while capture_index < function_upvalue_count:
+						let capture_local: bool = program.code[pc] != 0
+						pc = pc + 1
+						let capture_slot: u64 = cvt(u64, program.code[pc])
+						pc = pc + 1
+						let captured_id: i64 = -1
+						if capture_local:
+							let absolute_slot: u64 = current_base + capture_slot
+							if absolute_slot >= top:
+								ret 65
+							captured_id = capture_upvalue(&upvalues[0], &upvalue_count, absolute_slot)
+						else:
+							if frame_depth == 0:
+								ret 65
+							let parent_frame: Frame = frames[frame_depth - 1]
+							let parent_closure: ClosureObject = closures[parent_frame.closure_id]
+							if capture_slot >= parent_closure.count:
+								ret 65
+							captured_id = cvt(i64, parent_closure.upvalue_ids[capture_slot])
+						if captured_id < 0:
+							ret 70
+						closures[new_closure_id].upvalue_ids[capture_index] = cvt(u64, captured_id)
+						capture_index = capture_index + 1
+					if name_index >= program.constant_count:
+						ret 65
+					let function_name: chunk::Value = program.constants[name_index]
+					if function_name.kind != chunk::VALUE_STRING:
+						ret 65
+					let function_object: chunk::Value = zero(chunk::Value)
+					function_object.kind = chunk::VALUE_FUNCTION
+					function_object.address = function_start
+					function_object.end = function_end
+					function_object.arity = function_arity
+					function_object.text = function_name.text
+					function_object.length = function_name.length
+					function_object.closure_id = new_closure_id
+					if method_definition:
+						function_object.owner_class = stack[top - 1].address
+						function_object.has_owner_class = true
+						if is_init_name(function_name):
+							function_object.boolean = true
+					if !local_function && !method_definition:
+						let function_global: i64 = find_global(&globals[0], global_count, function_name)
+						if function_global < 0:
+							if global_count >= GLOBAL_LIMIT:
+								ret 70
+							function_global = cvt(i64, global_count)
+							global_count = global_count + 1
+						globals[cvt(u64, function_global)].name = function_name
+						globals[cvt(u64, function_global)].value = function_object
+						globals[cvt(u64, function_global)].active = true
+					if method_definition:
+						if top == 0:
+							ret 65
+						let method_class: chunk::Value = stack[top - 1]
+						if method_class.kind != chunk::VALUE_CLASS:
+							ret 65
+						if method_count >= 256:
+							ret 70
+						let old_method: i64 = find_own_method(&methods[0], method_count, method_class.address, function_name)
+						if old_method < 0:
+							old_method = cvt(i64, method_count)
+							method_count = method_count + 1
+						methods[cvt(u64, old_method)].class_id = method_class.address
+						methods[cvt(u64, old_method)].name = function_name
+						methods[cvt(u64, old_method)].function = function_object
+						methods[cvt(u64, old_method)].active = true
+					if local_function:
+						if frame_depth > 0:
+							let defining_frame: Frame = frames[frame_depth - 1]
+							if defining_frame.owner_class_id >= 0 && defining_frame.this_value.kind == chunk::VALUE_INSTANCE:
+								function_object.owner_class = cvt(u64, defining_frame.owner_class_id)
+								function_object.has_owner_class = true
+								function_object.captured_receiver_id = defining_frame.this_value.address
+								function_object.has_captured_receiver = true
+						if current_base + local_slot != top:
+							ret 65
+						if top >= STACK_LIMIT:
+							report_stack_overflow(&frames[0], frame_depth, program, pc)
+							ret 70
+						stack[top] = function_object
+						top = top + 1
+			elif opcode == chunk::OP_JUMP || (opcode == chunk::OP_JUMP_IF_FALSE || opcode == chunk::OP_LOOP):
+				if pc + 2 > program.count:
+					ret 65
+				let distance_low: u64 = cvt(u64, program.code[pc])
+				pc = pc + 1
+				let distance_high: u64 = cvt(u64, program.code[pc])
+				pc = pc + 1
+				let distance: u64 = distance_low + distance_high * 256
+				if opcode == chunk::OP_JUMP:
+					pc = pc + distance
+				if opcode == chunk::OP_LOOP:
+					pc = pc - distance
+				if opcode == chunk::OP_JUMP_IF_FALSE:
+					if top == 0:
+						ret 65
+					if !truthy(stack[top - 1]):
+						pc = pc + distance
+			else:
+				if top >= STACK_LIMIT:
+					report_stack_overflow(&frames[0], frame_depth, program, pc)
+					ret 70
+				if pc >= program.count:
+					ret 65
+				let constant_index: u64 = cvt(u64, program.code[pc])
+				pc = pc + 1
+				if opcode != chunk::OP_GET_LOCAL && opcode != chunk::OP_SET_LOCAL && (opcode != chunk::OP_GET_UPVALUE && opcode != chunk::OP_SET_UPVALUE):
+					if constant_index >= program.constant_count:
+						ret 65
+				if opcode == chunk::OP_CONSTANT:
+					stack[top] = program.constants[constant_index]
+					top = top + 1
+				if opcode == chunk::OP_GET_LOCAL:
+					let get_slot: u64 = current_base + constant_index
+					if get_slot >= top:
+						ret 65
+					if top >= STACK_LIMIT:
+						report_stack_overflow(&frames[0], frame_depth, program, pc)
+						ret 70
+					stack[top] = stack[get_slot]
+					top = top + 1
+				if opcode == chunk::OP_SET_LOCAL:
+					let set_slot: u64 = current_base + constant_index
+					if set_slot >= top:
+						ret 65
+					if top == 0:
+						ret 65
+					stack[set_slot] = stack[top - 1]
+				if opcode == chunk::OP_GET_UPVALUE || opcode == chunk::OP_SET_UPVALUE:
+					if frame_depth == 0:
+						ret 65
+					let active_frame: Frame = frames[frame_depth - 1]
+					let closure: ClosureObject = closures[active_frame.closure_id]
+					if constant_index >= closure.count:
+						ret 65
+					let upvalue_id: u64 = closure.upvalue_ids[constant_index]
+					let upvalue: UpvalueObject = upvalues[upvalue_id]
+					if opcode == chunk::OP_GET_UPVALUE:
+						if upvalue.location >= 0:
+							stack[top] = stack[cvt(u64, upvalue.location)]
+						else:
+							stack[top] = upvalue.closed
+						top = top + 1
+					else:
+						if top == 0:
+							ret 65
+						if upvalue.location >= 0:
+							stack[cvt(u64, upvalue.location)] = stack[top - 1]
+						else:
+							upvalues[upvalue_id].closed = stack[top - 1]
+				if opcode == chunk::OP_GET_GLOBAL || (opcode == chunk::OP_DEFINE_GLOBAL || opcode == chunk::OP_SET_GLOBAL):
+					let name: chunk::Value = program.constants[constant_index]
+					if name.kind != chunk::VALUE_STRING:
+						ret 65
+					let existing: i64 = find_global(&globals[0], global_count, name)
+					if opcode == chunk::OP_GET_GLOBAL:
+						if existing < 0:
+							report_undefined(name, program.lines[pc - 2])
+							ret 70
+						if top >= STACK_LIMIT:
+							report_stack_overflow(&frames[0], frame_depth, program, pc)
+							ret 70
+						stack[top] = globals[cvt(u64, existing)].value
+						top = top + 1
+					if opcode == chunk::OP_DEFINE_GLOBAL:
+						if top == 0:
+							ret 65
+						if existing < 0:
+							if global_count >= GLOBAL_LIMIT:
+								ret 70
+							existing = cvt(i64, global_count)
+							global_count = global_count + 1
+						globals[cvt(u64, existing)].name = name
+						globals[cvt(u64, existing)].value = stack[top - 1]
+						globals[cvt(u64, existing)].active = true
+						top = top - 1
+					if opcode == chunk::OP_SET_GLOBAL:
+						if existing < 0:
+							report_undefined(name, program.lines[pc - 2])
+							ret 70
+						if top == 0:
+							ret 65
+						globals[cvt(u64, existing)].value = stack[top - 1]
+				if opcode == chunk::OP_CLASS:
+					let class_name: chunk::Value = program.constants[constant_index]
+					if class_name.kind != chunk::VALUE_STRING:
+						ret 65
+					if class_count >= 64:
+						ret 70
+					let class_value: chunk::Value = zero(chunk::Value)
+					class_value.kind = chunk::VALUE_CLASS
+					class_value.address = class_count
+					class_value.text = class_name.text
+					class_value.length = class_name.length
+					classes[class_count].name = class_name
+					classes[class_count].superclass_id = -1
+					classes[class_count].active = true
+					class_count = class_count + 1
+					stack[top] = class_value
+					top = top + 1
+				if opcode == chunk::OP_GET_PROPERTY:
+					if top == 0:
+						ret 65
+					let property_name: chunk::Value = program.constants[constant_index]
+					let receiver_slot: u64 = top - 1
+					let receiver: chunk::Value = stack[receiver_slot]
+					if receiver.kind != chunk::VALUE_INSTANCE:
+						report_call_error("Only instances have properties.".data, 31, program.lines[pc - 2])
+						ret 70
+					let field_index: i64 = find_field(&fields[0], field_count, receiver.address, property_name)
+					if field_index < 0:
+						let receiver_instance: InstanceObject = instances[receiver.address]
+						let receiver_class: chunk::Value = receiver_instance.class_value
+						let method_index: i64 = find_method(&methods[0], method_count, &classes[0], class_count, receiver_class.address, property_name)
+						if method_index < 0:
+							write(2, "Undefined property '".data, 20)
+							write(2, property_name.text, property_name.length)
+							report_call_error("'.".data, 2, program.lines[pc - 2])
+							ret 70
+						if bound_method_count >= 256:
+							ret 70
+						let method_function: chunk::Value = methods[cvt(u64, method_index)].function
+						let bound_value: chunk::Value = zero(chunk::Value)
+						bound_value.kind = chunk::VALUE_BOUND_METHOD
+						bound_value.address = bound_method_count
+						bound_value.text = method_function.text
+						bound_value.length = method_function.length
+						bound_value.arity = method_function.arity
+						bound_methods[bound_method_count].receiver = receiver
+						bound_methods[bound_method_count].function = method_function
+						bound_methods[bound_method_count].active = true
+						bound_method_count = bound_method_count + 1
+						stack[receiver_slot] = bound_value
+					else:
+						stack[receiver_slot] = fields[cvt(u64, field_index)].value
+				if opcode == chunk::OP_SET_PROPERTY:
+					if top < 2:
+						ret 65
+					let set_property_name: chunk::Value = program.constants[constant_index]
+					let set_receiver_slot: u64 = top - 2
+					let set_receiver: chunk::Value = stack[set_receiver_slot]
+					let assigned_value: chunk::Value = stack[top - 1]
+					if set_receiver.kind != chunk::VALUE_INSTANCE:
+						report_call_error("Only instances have fields.".data, 27, program.lines[pc - 2])
+						ret 70
+					let set_field_index: i64 = find_field(&fields[0], field_count, set_receiver.address, set_property_name)
+					if set_field_index < 0:
+						if field_count >= 512:
+							ret 70
+						set_field_index = cvt(i64, field_count)
+						field_count = field_count + 1
+					fields[cvt(u64, set_field_index)].instance_id = set_receiver.address
+					fields[cvt(u64, set_field_index)].name = set_property_name
+					fields[cvt(u64, set_field_index)].value = assigned_value
+					fields[cvt(u64, set_field_index)].active = true
+					stack[set_receiver_slot] = assigned_value
+					top = top - 1
+				if opcode == chunk::OP_GET_SUPER:
+					if frame_depth == 0:
+						ret 65
+					if bound_method_count >= 256:
+						ret 70
+					let super_name: chunk::Value = program.constants[constant_index]
+					let super_frame: Frame = frames[frame_depth - 1]
+					let super_receiver: chunk::Value = super_frame.this_value
+					if super_receiver.kind != chunk::VALUE_INSTANCE:
+						ret 65
+					let super_parent_class: i64 = super_frame.owner_class_id
+					if super_parent_class < 0:
+						ret 65
+					let super_parent: i64 = classes[cvt(u64, super_parent_class)].superclass_id
+					if super_parent < 0:
+						report_call_error("Superclass must be a class.".data, 27, program.lines[pc - 2])
+						ret 70
+					let super_method: i64 = find_method(&methods[0], method_count, &classes[0], class_count, cvt(u64, super_parent), super_name)
+					if super_method < 0:
+						write(2, "Undefined property '".data, 20)
+						write(2, super_name.text, super_name.length)
+						report_call_error("'.".data, 2, program.lines[pc - 2])
+						ret 70
+					let super_function: chunk::Value = methods[cvt(u64, super_method)].function
+					let super_bound: chunk::Value = zero(chunk::Value)
+					super_bound.kind = chunk::VALUE_BOUND_METHOD
+					super_bound.address = bound_method_count
+					super_bound.text = super_function.text
+					super_bound.length = super_function.length
+					super_bound.arity = super_function.arity
+					bound_methods[bound_method_count].receiver = super_receiver
+					bound_methods[bound_method_count].function = super_function
+					bound_methods[bound_method_count].active = true
+					bound_method_count = bound_method_count + 1
+					stack[top] = super_bound
+					top = top + 1
+		elif opcode == chunk::OP_GET_LEXICAL_THIS || (opcode == chunk::OP_TRUE || (opcode == chunk::OP_FALSE || (opcode == chunk::OP_NIL || (opcode == chunk::OP_GET_SELF || (opcode == chunk::OP_GET_METHOD_CLASS || opcode == chunk::OP_INHERIT))))):
+			if opcode == chunk::OP_INHERIT:
+				if top < 2:
+					ret 65
+				let inherited_super: chunk::Value = stack[top - 2]
+				let inherited_sub: chunk::Value = stack[top - 1]
+				if inherited_super.kind != chunk::VALUE_CLASS:
+					report_call_error("Superclass must be a class.".data, 27, program.lines[pc - 1])
+					ret 70
+				if inherited_sub.kind != chunk::VALUE_CLASS:
+					ret 65
+				classes[inherited_sub.address].superclass_id = cvt(i64, inherited_super.address)
+				stack[top - 2] = inherited_sub
+				top = top - 1
+			else:
+				if top >= STACK_LIMIT:
+					report_stack_overflow(&frames[0], frame_depth, program, pc)
+					ret 70
+				let literal_value: chunk::Value = zero(chunk::Value)
+				if opcode == chunk::OP_GET_LEXICAL_THIS || (opcode == chunk::OP_GET_SELF || opcode == chunk::OP_GET_METHOD_CLASS):
+					if frame_depth == 0:
+						ret 65
+					let self_frame: Frame = frames[frame_depth - 1]
+					let this_value: chunk::Value = self_frame.this_value
+					if opcode == chunk::OP_GET_SELF || opcode == chunk::OP_GET_LEXICAL_THIS:
+						if opcode == chunk::OP_GET_SELF:
+							literal_value = self_frame.function_value
+						else:
+							literal_value = this_value
+					else:
+						if this_value.kind != chunk::VALUE_INSTANCE:
+							ret 65
+						let this_instance: InstanceObject = instances[this_value.address]
+						literal_value = this_instance.class_value
+				else:
+					if opcode == chunk::OP_NIL:
+						literal_value.kind = chunk::VALUE_NIL
+					else:
+						literal_value.kind = chunk::VALUE_BOOLEAN
+					if opcode == chunk::OP_TRUE:
+						literal_value.boolean = true
+				stack[top] = literal_value
+				top = top + 1
+		elif opcode == chunk::OP_NOT:
+			if top == 0:
+				ret 65
+			let not_value: chunk::Value = stack[top - 1]
+			let not_result: bool = !truthy(not_value)
+			not_value.kind = chunk::VALUE_BOOLEAN
+			not_value.boolean = not_result
+			stack[top - 1] = not_value
+		elif opcode == chunk::OP_EQUAL || opcode == chunk::OP_NOT_EQUAL:
+			if top < 2:
+				ret 65
+			let equal_right: chunk::Value = stack[top - 1]
+			let equal_left: chunk::Value = stack[top - 2]
+			let equal: bool = equal_values(equal_left, equal_right)
+			equal_left.kind = chunk::VALUE_BOOLEAN
+			if opcode == chunk::OP_NOT_EQUAL:
+				equal_left.boolean = !equal
+			else:
+				equal_left.boolean = equal
+			stack[top - 2] = equal_left
+			top = top - 1
+		elif opcode == chunk::OP_NEGATE:
+			if top == 0:
+				ret 65
+			let negated_value: chunk::Value = stack[top - 1]
+			if negated_value.kind != chunk::VALUE_NUMBER:
+				report_call_error("Operand must be a number.".data, 25, program.lines[pc - 1])
+				ret 70
+			if negated_value.number == 0.0:
+				negated_value.boolean = !negated_value.boolean
+			negated_value.number = 0.0 - negated_value.number
+			stack[top - 1] = negated_value
+		elif opcode == chunk::OP_ADD || (opcode == chunk::OP_SUBTRACT || (opcode == chunk::OP_MULTIPLY || (opcode == chunk::OP_DIVIDE || (opcode == chunk::OP_GREATER || (opcode == chunk::OP_GREATER_EQUAL || (opcode == chunk::OP_LESS || opcode == chunk::OP_LESS_EQUAL)))))):
+			if top < 2:
+				ret 65
+			let right: chunk::Value = stack[top - 1]
+			let left: chunk::Value = stack[top - 2]
+			if opcode == chunk::OP_ADD && (left.kind == chunk::VALUE_STRING && right.kind == chunk::VALUE_STRING):
+				let total_length: u64 = left.length + right.length
+				if string_used + total_length > STRING_LIMIT:
+					ret 70
+				let joined_text: *char = offset(&string_storage[0], cvt(i64, string_used))
+				let copy_index: u64 = 0
+				while copy_index < left.length:
+					*offset(joined_text, cvt(i64, copy_index)) = *offset(left.text, cvt(i64, copy_index))
+					copy_index = copy_index + 1
+				let right_index: u64 = 0
+				while right_index < right.length:
+					*offset(joined_text, cvt(i64, left.length + right_index)) = *offset(right.text, cvt(i64, right_index))
+					right_index = right_index + 1
+				left.text = joined_text
+				left.length = total_length
+				string_used = string_used + total_length
+			else:
+				if left.kind != chunk::VALUE_NUMBER:
+					if opcode == chunk::OP_ADD:
+						report_call_error("Operands must be two numbers or two strings.".data, 44, program.lines[pc - 1])
+					else:
+						report_call_error("Operands must be numbers.".data, 25, program.lines[pc - 1])
+					ret 70
+				if right.kind != chunk::VALUE_NUMBER:
+					if opcode == chunk::OP_ADD:
+						report_call_error("Operands must be two numbers or two strings.".data, 44, program.lines[pc - 1])
+					else:
+						report_call_error("Operands must be numbers.".data, 25, program.lines[pc - 1])
+					ret 70
+				if opcode == chunk::OP_GREATER || (opcode == chunk::OP_GREATER_EQUAL || (opcode == chunk::OP_LESS || opcode == chunk::OP_LESS_EQUAL)):
+					left.kind = chunk::VALUE_BOOLEAN
+					if opcode == chunk::OP_GREATER:
+						left.boolean = left.number > right.number
+					if opcode == chunk::OP_GREATER_EQUAL:
+						left.boolean = left.number >= right.number
+					if opcode == chunk::OP_LESS:
+						left.boolean = left.number < right.number
+					if opcode == chunk::OP_LESS_EQUAL:
+						left.boolean = left.number <= right.number
+				else:
+					left.number = binary(opcode, left.number, right.number)
+			stack[top - 2] = left
+			top = top - 1
+		elif opcode == chunk::OP_POP:
+			if top == 0:
+				ret 65
+			close_upvalues_from(&upvalues[0], upvalue_count, &stack[0], top - 1)
+			top = top - 1
+		elif opcode == chunk::OP_PRINT:
+			if top == 0:
+				ret 65
+			let printed_value: chunk::Value = stack[top - 1]
+			print_value(printed_value)
+			top = top - 1
+		elif opcode == chunk::OP_RETURN:
+			if top == 0:
+				ret 65
+			let result: chunk::Value = stack[top - 1]
+			let close_from: u64 = current_base
+			if frame_depth == 0:
+				close_from = 0
+			close_upvalues_from(&upvalues[0], upvalue_count, &stack[0], close_from)
+			if frame_depth > 0:
+				frame_depth = frame_depth - 1
+				let frame: Frame = frames[frame_depth]
+				if frame.is_initializer:
+					result = stack[frame.return_slot]
+				top = frame.return_slot + 1
+				stack[frame.return_slot] = result
+				current_base = frame.caller_base
+				current_end = frame.caller_end
+				pc = frame.return_pc
+			else:
+				if result.kind == chunk::VALUE_NUMBER:
+					if want_result:
+						ret cvt(i32, result.number, rtz)
+					else:
+						ret 0
+				if result.kind == chunk::VALUE_BOOLEAN:
+					if want_result:
+						if result.boolean:
+							ret 1
+						else:
+							ret 0
+					else:
+						ret 0
+				if result.kind == chunk::VALUE_NIL || result.kind == chunk::VALUE_STRING:
+					ret 0
+				if !want_result:
+					ret 0
+				ret 65
+		else:
+			ret 65
+	ret 65

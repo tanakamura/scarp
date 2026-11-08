@@ -1,7 +1,7 @@
 # ビルドと実行
 
 ```sh
-make                                   # out/scarpc を作る（go が必要）
+make                                   # out/scarpc を作る（go と cc が必要）
 out/scarpc check main.scarp            # 検査だけ。成功すると何も出さない
 out/scarpc main.scarp -o prog.o        # ELF object を直接書く（as・ld は使わない）
 out/scarpc main.scarp -S -o prog.s     # 同じコードの assembly
@@ -17,9 +17,10 @@ out/scarpc fmt a.scarp                 # 標準の整形で出力する
 - runtime の出力関数を使うときは `python3 runtime/build.py --out out/scarp_rt.o` で作った object も link する。
 - `libm` の関数（`sqrt` など）は extern で宣言し、`cc ... -lm` で link する。
 
-## scarpc v1
+## 作り方と option
 
-`make scarpc` で SCARP で書いた compiler（`out/scarpc2/scarpc`）を作る。使い方は上と同じで、次の option が増える。
+`make` は Go で書いた種（`out/bootstrap/scarpc`、`make bootstrap` で作るもの）で SCARP で書いた compiler を作り、
+それで自分自身をもう一度作って `out/scarpc` にする（同じ object になることも確かめる）。`out/scarpc` には次の option もある。
 
 | option | 意味 |
 |---|---|
@@ -32,7 +33,7 @@ out/scarpc fmt a.scarp                 # 標準の整形で出力する
 | `--schedule-seed N` | task を実行する順を乱数で決める（並列の不具合の切り分け） |
 | `--verify-debug` | debug 情報の整合性も検査する（`make test` が使う） |
 | `--stats` | 時間と、確保した memory（持ち主の種類ごとの量と、最大）を JSON で標準出力に書く |
-| `--check-leaks` | どの command でも、終わりに、確保した memory がすべて返されたことを確かめる。残っていれば種類ごとの量を出し、終了状態 3 で終わる（`make scarpc-test` が使う） |
+| `--check-leaks` | どの command でも、終わりに、確保した memory がすべて返されたことを確かめる。残っていれば種類ごとの量を出し、終了状態 3 で終わる（`make test` が使う） |
 | `--poison-free` | 返した memory を決まった byte で埋める。返した後の読み書きを、壊れた値として見つけやすくする |
 
 - 出力は `--jobs`、`--schedule-seed`、cache によらず同じ。
@@ -42,7 +43,6 @@ out/scarpc fmt a.scarp                 # 標準の整形で出力する
 ## テスト
 
 ```sh
-make test               # 実行 fixture、整数・浮動小数の変換、object 形式、examples、仕様の例、refs・stmt・debug
-make scarpc-test        # scarpc v1 で同じもの。thread・task の順・cache で出力が変わらないこと、memory をすべて返すことも確かめる
-make optimization-test  # 生成コードの速さ（gcc -O1 との比）
+make test   # out/scarpc で、実行 fixture、整数・浮動小数の変換、object 形式、examples、仕様の例、refs・stmt・debug、
+            # c2scarp。thread・task の順・cache で出力が変わらないこと、memory をすべて返すことも確かめる
 ```

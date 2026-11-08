@@ -1,0 +1,44 @@
+# Value/^type-system example: value copies, references and typed indirect calls.
+unit types
+
+R Point:
+	x: i64
+	y: i64
+
+R Node:
+	value: i64
+	next: *Node
+
+T Unary = fn(i64) -> i64
+
+F main() -> i32 export "main":
+	let original: Point = Point{x: 10, y: 20}
+	let copy: Point = original
+	copy.x = 30
+	if original.x != 10:
+		ret 1
+	let points: [2]Point = zero([2]Point)
+	points[0] = copy
+	let first_point: *Point = &points[0]
+	move_point(first_point, 5)
+	if points[0].x != 35:
+		ret 2
+	if copy.x != 30:
+		ret 3
+	let node: Node = Node{value: 42, next: null}
+	if node.next != null:
+		ret 4
+	let callback: *Unary = &increment
+	if apply(callback, 41) != 42:
+		ret 5
+	ret 0
+
+F apply(callback: *Unary, value: i64) -> i64:
+	ret (*callback)(value)
+
+F increment(value: i64) -> i64:
+	ret value + 1
+
+F move_point(point: *Point, dx: i64):
+	point.x = point.x + dx
+	ret

@@ -1,0 +1,67 @@
+unit io
+
+F malloc(bytes: usize) -> Memory extern "malloc"
+T BytePtr = *u8
+T Memory = *void
+R File
+T FilePtr = *File
+
+pub F read_file(path: *const char, length: *u64) -> BytePtr:
+	let file: FilePtr = fopen(path, "rb\0".data)
+	if file == null:
+		diagnostic(0)
+		ret null
+	let buffer: BytePtr = ptrcast(BytePtr, malloc(33554433))
+	if buffer == null:
+		diagnostic(0)
+		ret null
+	*length = fread(ptrcast(Memory, buffer), 1, 33554433, file)
+	fclose(file)
+	if *length > 33554432:
+		diagnostic(33554432)
+		ret null
+	ret buffer
+
+pub F same(a: *const char, b: *const char) -> bool:
+	let i: u64 = 0
+	while true:
+		let left: u8 = *offset(a, cvt(i64, i))
+		let right: u8 = *offset(b, cvt(i64, i))
+		if left == 0 || right == 0:
+			ret left == right
+		if left != right:
+			ret false
+		i = i + 1
+	ret false
+
+pub F usage():
+	write(2, ptrcast(*const u8, "usage: jsonfmt [--compact|--check] INPUT.json\n".data), 47)
+	ret
+
+pub F diagnostic(offset_: u64):
+	write(2, ptrcast(*const u8, "jsonfmt: invalid JSON near byte ".data), 32)
+	print_unsigned(offset_)
+	write(2, ptrcast(*const u8, "\n".data), 1)
+	ret
+
+F print_unsigned(value: u64):
+	if value >= 10:
+		print_unsigned(value / 10)
+	let digit: u8 = cvt(u8, 48 + value % 10)
+	write(2, ptrcast(*const u8, &digit), 1)
+	ret
+
+pub F write_byte(byte: u8):
+	let copy: u8 = byte
+	write(1, ptrcast(*const u8, &copy), 1)
+	ret
+
+pub F write_bytes(data: *const char, length: u64):
+	write(1, ptrcast(*const u8, data), length)
+	ret
+
+F fopen(path: *const char, mode: *const char) -> *File extern "fopen"
+F fread(data: Memory, size: usize, count: usize, file: *File) -> usize extern "fread"
+F fwrite(data: *const u8, size: usize, count: usize, file: *File) -> usize extern "fwrite"
+F fclose(file: *File) -> i32 extern "fclose"
+F write(fd: i32, data: *const u8, length: usize) -> i64 extern "write"

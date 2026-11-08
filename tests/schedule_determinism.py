@@ -2,7 +2,7 @@
 """The output does not depend on the scheduler nor on the cache (docs/implementation_note/scarpc_v1_fastcompile_design.md,
 "決定性"): with --jobs 1, --jobs 8 and three --schedule-seed orders, every program gives the same object,
 the same assembly text and the same diagnostics as with --no-cache. The schedules share one cache, so
-the first builds it and the others take from it. Only scarpc v1 has the scheduler (make scarpc-test)."""
+the first builds it and the others take from it. Only scarpc v1 has the scheduler (make test)."""
 import argparse
 from pathlib import Path
 import subprocess

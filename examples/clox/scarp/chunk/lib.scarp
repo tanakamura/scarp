@@ -1,0 +1,78 @@
+unit chunk
+
+pub C OP_CONSTANT: u8 = 1
+pub C OP_ADD: u8 = 2
+pub C OP_SUBTRACT: u8 = 3
+pub C OP_MULTIPLY: u8 = 4
+pub C OP_DIVIDE: u8 = 5
+pub C OP_NEGATE: u8 = 6
+pub C OP_TRUE: u8 = 7
+pub C OP_FALSE: u8 = 8
+pub C OP_NIL: u8 = 9
+pub C OP_NOT: u8 = 10
+pub C OP_RETURN: u8 = 11
+pub C OP_PRINT: u8 = 12
+pub C OP_POP: u8 = 13
+pub C OP_EQUAL: u8 = 14
+pub C OP_NOT_EQUAL: u8 = 15
+pub C OP_GREATER: u8 = 16
+pub C OP_GREATER_EQUAL: u8 = 17
+pub C OP_LESS: u8 = 18
+pub C OP_LESS_EQUAL: u8 = 19
+pub C OP_GET_GLOBAL: u8 = 20
+pub C OP_DEFINE_GLOBAL: u8 = 21
+pub C OP_SET_GLOBAL: u8 = 22
+pub C OP_JUMP: u8 = 23
+pub C OP_JUMP_IF_FALSE: u8 = 24
+pub C OP_LOOP: u8 = 25
+pub C OP_GET_LOCAL: u8 = 26
+pub C OP_SET_LOCAL: u8 = 27
+pub C OP_AND: u8 = 28
+pub C OP_OR: u8 = 29
+pub C OP_DEFINE_FUNCTION: u8 = 30
+pub C OP_CALL: u8 = 31
+pub C OP_DEFINE_LOCAL_FUNCTION: u8 = 32
+pub C OP_GET_SELF: u8 = 33
+pub C OP_CLASS: u8 = 34
+pub C OP_GET_PROPERTY: u8 = 35
+pub C OP_SET_PROPERTY: u8 = 36
+pub C OP_METHOD: u8 = 37
+pub C OP_GET_METHOD_CLASS: u8 = 38
+pub C OP_INHERIT: u8 = 39
+pub C OP_GET_SUPER: u8 = 40
+pub C OP_GET_LEXICAL_THIS: u8 = 41
+pub C OP_GET_UPVALUE: u8 = 42
+pub C OP_SET_UPVALUE: u8 = 43
+pub C VALUE_FUNCTION: u8 = 5
+pub C VALUE_NUMBER: u8 = 1
+pub C VALUE_BOOLEAN: u8 = 2
+pub C VALUE_NIL: u8 = 3
+pub C VALUE_STRING: u8 = 4
+pub C VALUE_NATIVE: u8 = 6
+pub C VALUE_CLASS: u8 = 7
+pub C VALUE_INSTANCE: u8 = 8
+pub C VALUE_BOUND_METHOD: u8 = 9
+pub C MAX_CODE: u64 = 131072
+pub C MAX_CONSTANTS: u64 = 257
+
+pub R Value:
+	kind: u8
+	number: f64
+	boolean: bool
+	text: *const char
+	length: u64
+	address: u64
+	end: u64
+	arity: u8
+	owner_class: u64
+	has_owner_class: bool
+	captured_receiver_id: u64
+	has_captured_receiver: bool
+	closure_id: u64
+
+pub R Chunk:
+	code: [131072]u8
+	lines: [131072]u16
+	constants: [512]Value
+	count: u64
+	constant_count: u64

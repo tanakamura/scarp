@@ -1,0 +1,16 @@
+# Object export design example. No main or CRT is required to emit a .o.
+unit exports_example
+
+T Unary = fn(i64) -> i64
+
+# Public within SCARP; it is still an internal/local symbol in the final .o.
+F increment(value: i64) -> i64:
+	ret value + 1
+
+# Only these explicit C names become externally visible definitions.
+F api_increment(value: i64) -> i64 export "scarp_increment":
+	ret increment(value)
+
+# The target is defined internally even if its final address needs relocation.
+F api_increment_address() -> *Unary export "scarp_increment_address":
+	ret &increment

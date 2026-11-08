@@ -1,0 +1,1382 @@
+unit compiler
+
+F memset(destination: *void, value: i32, length: usize) -> *void extern "memset"
+F malloc(bytes: usize) -> *void extern "malloc"
+use root::chunk
+F write_raw(fd: i32, data: *const u8, length: usize) -> i64 extern "write"
+
+F write(fd: i32, data: *const char, length: u64) -> i64:
+	ret write_raw(fd, ptrcast(*const u8, data), length)
+
+F write_number(value: u64):
+	let value_value: u64 = value
+	let digits: [20]u8 = zero([20]u8)
+	let count: u64 = 0
+	if value_value == 0:
+		digits[0] = 48
+		count = 1
+	else:
+		while value_value > 0:
+			digits[count] = cvt(u8, 48 + value_value % 10)
+			value_value = value_value / 10
+			count = count + 1
+	while count > 0:
+		count = count - 1
+		write(2, &digits[count], 1)
+
+R Local:
+	name: *const char
+	length: u64
+	depth: i32
+
+R Upvalue:
+	name: *const char
+	length: u64
+	is_local: bool
+	index: u8
+
+R CompilerContext:
+	locals: [256]Local
+	local_count: u64
+	upvalues: [256]Upvalue
+	upvalue_count: u64
+
+R Parser:
+	source: *const char
+	cursor: u64
+	line: u16
+	program: *chunk::Chunk
+	last_assignable: bool
+	last_name_index: u64
+	last_name_local: bool
+	last_name_upvalue: bool
+	last_property: bool
+	last_property_index: u64
+	last_property_start: u64
+	leave_value: bool
+	locals: [256]Local
+	local_count: u64
+	upvalues: [256]Upvalue
+	upvalue_count: u64
+	enclosing: [8]CompilerContext
+	function_depth: u64
+	scope_depth: i32
+	active_function_name: *const char
+	active_function_length: u64
+	active_local_function: bool
+	active_initializer: bool
+	parsing_parameters: bool
+	in_class_method: bool
+	active_class_name: *const char
+	active_class_length: u64
+	active_class_has_super: bool
+
+F report_parse_error(parser: *Parser, message: *const char, message_length: u64):
+	write(2, "[line ".data, 6)
+	write_number(cvt(u64, parser.line))
+	if *offset(parser.source, cvt(i64, parser.cursor)) == 0:
+		write(2, "] Error at end: ".data, 16)
+		write(2, message, message_length)
+		write(2, "\n".data, 1)
+		ret
+	write(2, "] Error at '".data, 12)
+	let start: u64 = parser.cursor
+	let end: u64 = start
+	if *offset(parser.source, cvt(i64, start)) == 34:
+		end = end + 1
+		while *offset(parser.source, cvt(i64, end)) != 0 && *offset(parser.source, cvt(i64, end)) != 34:
+			end = end + 1
+		if *offset(parser.source, cvt(i64, end)) != 0:
+			end = end + 1
+	else:
+		while is_identifier_byte(*offset(parser.source, cvt(i64, end))):
+			end = end + 1
+	if end == start:
+		if *offset(parser.source, cvt(i64, start)) == 0:
+			write(2, "end".data, 3)
+		else:
+			write(2, offset(parser.source, cvt(i64, start)), 1)
+	else:
+		write(2, offset(parser.source, cvt(i64, start)), end - start)
+	write(2, "': ".data, 3)
+	write(2, message, message_length)
+	write(2, "\n".data, 1)
+
+F report_scan_error(parser: *Parser, message: *const char, message_length: u64):
+	write(2, "[line ".data, 6)
+	write_number(cvt(u64, parser.line))
+	write(2, "] Error: ".data, 9)
+	write(2, message, message_length)
+	write(2, "\n".data, 1)
+
+F report_missing_block_end(parser: *Parser):
+	while current(parser) != 0:
+		advance(parser)
+	report_parse_error(parser, "Expect '}' after block.".data, 23)
+
+F current(parser: *Parser) -> u8:
+	ret *offset(parser.source, cvt(i64, parser.cursor))
+
+F advance(parser: *Parser):
+	if current(parser) == 10:
+		parser.line = cvt(u16, parser.line + 1)
+	parser.cursor = parser.cursor + 1
+
+F skip_space(parser: *Parser):
+	let skipping: bool = true
+	while skipping:
+		while current(parser) == 32 || (current(parser) == 9 || (current(parser) == 10 || current(parser) == 13)):
+			advance(parser)
+		let next_byte: u8 = *offset(parser.source, cvt(i64, parser.cursor + 1))
+		if current(parser) == 47 && next_byte == 47:
+			while current(parser) != 0 && current(parser) != 10:
+				advance(parser)
+		else:
+			skipping = false
+
+F emit_opcode(parser: *Parser, opcode: u8) -> bool:
+	if parser.program.count >= chunk::MAX_CODE:
+		ret false
+	parser.program.code[parser.program.count] = opcode
+	parser.program.lines[parser.program.count] = parser.line
+	parser.program.count = parser.program.count + 1
+	ret true
+
+F emit_constant(parser: *Parser, value: f64) -> bool:
+	if parser.program.constant_count >= chunk::MAX_CONSTANTS:
+		ret false
+	if parser.program.count >= chunk::MAX_CODE - 2:
+		ret false
+	let index: u64 = parser.program.constant_count
+	parser.program.constants[index] = chunk::Value{kind: chunk::VALUE_NUMBER, number: value, boolean: false, text: null, length: 0, address: 0, end: 0, arity: 0, owner_class: 0, has_owner_class: false, captured_receiver_id: 0, has_captured_receiver: false, closure_id: 0}
+	if !emit_opcode(parser, chunk::OP_CONSTANT):
+		ret false
+	if !emit_opcode(parser, cvt(u8, index)):
+		ret false
+	parser.program.constant_count = index + 1
+	ret true
+
+F emit_string(parser: *Parser, text: *const char, length: u64) -> bool:
+	if parser.program.constant_count >= chunk::MAX_CONSTANTS:
+		ret false
+	if parser.program.count >= chunk::MAX_CODE - 2:
+		ret false
+	let index: u64 = parser.program.constant_count
+	parser.program.constants[index] = chunk::Value{kind: chunk::VALUE_STRING, number: 0.0, boolean: false, text: text, length: length, address: 0, end: 0, arity: 0, owner_class: 0, has_owner_class: false, captured_receiver_id: 0, has_captured_receiver: false, closure_id: 0}
+	if !emit_opcode(parser, chunk::OP_CONSTANT):
+		ret false
+	if !emit_opcode(parser, cvt(u8, index)):
+		ret false
+	parser.program.constant_count = index + 1
+	ret true
+
+F add_name_constant(parser: *Parser, text: *const char, length: u64) -> bool:
+	let search_index: u64 = 0
+	while search_index < parser.program.constant_count:
+		let prior_name: chunk::Value = parser.program.constants[search_index]
+		if prior_name.kind == chunk::VALUE_STRING && prior_name.length == length:
+			let names_match: bool = true
+			let name_cursor: u64 = 0
+			while name_cursor < length:
+				if *offset(prior_name.text, cvt(i64, name_cursor)) != *offset(text, cvt(i64, name_cursor)):
+					names_match = false
+				name_cursor = name_cursor + 1
+			if names_match:
+				parser.last_name_index = search_index
+				ret true
+		search_index = search_index + 1
+	if parser.program.constant_count >= chunk::MAX_CONSTANTS:
+		ret false
+	let index: u64 = parser.program.constant_count
+	parser.program.constants[index] = chunk::Value{kind: chunk::VALUE_STRING, number: 0.0, boolean: false, text: text, length: length, address: 0, end: 0, arity: 0, owner_class: 0, has_owner_class: false, captured_receiver_id: 0, has_captured_receiver: false, closure_id: 0}
+	parser.program.constant_count = index + 1
+	parser.last_name_index = index
+	ret true
+
+F infix(parser: *Parser) -> u8:
+	let opcode: u8 = current(parser)
+	let next: u8 = *offset(parser.source, cvt(i64, parser.cursor + 1))
+	if opcode == 97:
+		let saved: u64 = parser.cursor
+		if match_word(parser, "and".data, 3):
+			parser.cursor = saved
+			ret chunk::OP_AND
+	if opcode == 111:
+		let saved_or: u64 = parser.cursor
+		if match_word(parser, "or".data, 2):
+			parser.cursor = saved_or
+			ret chunk::OP_OR
+	if opcode == 43:
+		ret 43
+	if opcode == 45:
+		ret 45
+	if opcode == 42:
+		ret 42
+	if opcode == 47:
+		ret 47
+	if opcode == 61:
+		if next == 61:
+			ret chunk::OP_EQUAL
+	if opcode == 33:
+		if next == 61:
+			ret chunk::OP_NOT_EQUAL
+	if opcode == 62:
+		if next == 61:
+			ret chunk::OP_GREATER_EQUAL
+		ret chunk::OP_GREATER
+	if opcode == 60:
+		if next == 61:
+			ret chunk::OP_LESS_EQUAL
+		ret chunk::OP_LESS
+	ret 0
+
+F precedence(opcode: u8) -> u32:
+	if opcode == chunk::OP_CALL:
+		ret 8
+	if opcode == chunk::OP_OR:
+		ret 2
+	if opcode == chunk::OP_AND:
+		ret 3
+	if opcode == chunk::OP_EQUAL || opcode == chunk::OP_NOT_EQUAL:
+		ret 4
+	if opcode == chunk::OP_GREATER || (opcode == chunk::OP_GREATER_EQUAL || (opcode == chunk::OP_LESS || opcode == chunk::OP_LESS_EQUAL)):
+		ret 5
+	if opcode == 43 || opcode == 45:
+		ret 6
+	if opcode == 42 || opcode == 47:
+		ret 7
+	ret 0
+
+F is_identifier_byte(byte: u8) -> bool:
+	ret byte >= 65 && byte <= 90 || (byte >= 97 && byte <= 122 || (byte >= 48 && byte <= 57 || byte == 95))
+
+F is_identifier_start(byte: u8) -> bool:
+	ret byte >= 65 && byte <= 90 || (byte >= 97 && byte <= 122 || byte == 95)
+
+F find_local(parser: *Parser, text: *const char, length: u64) -> i64:
+	let index: u64 = parser.local_count
+	while index > 0:
+		index = index - 1
+		let local: Local = parser.locals[index]
+		if local.length == length && local.depth == -1:
+			ret cvt(i64, index)
+		if local.length == length && local.depth == parser.scope_depth:
+			let matched: bool = true
+			let byte_index: u64 = 0
+			while byte_index < length:
+				if *offset(local.name, cvt(i64, byte_index)) != *offset(text, cvt(i64, byte_index)):
+					matched = false
+				byte_index = byte_index + 1
+			if matched:
+				ret cvt(i64, index)
+	ret -1
+
+F resolve_local(parser: *Parser, text: *const char, length: u64) -> i64:
+	let index: u64 = parser.local_count
+	while index > 0:
+		index = index - 1
+		let local: Local = parser.locals[index]
+		if local.length == length:
+			let matched: bool = true
+			let byte_index: u64 = 0
+			while byte_index < length:
+				if *offset(local.name, cvt(i64, byte_index)) != *offset(text, cvt(i64, byte_index)):
+					matched = false
+				byte_index = byte_index + 1
+			if matched:
+				ret cvt(i64, index)
+	ret -1
+
+F same_name(left: *const char, right: *const char, length: u64) -> bool:
+	let index: u64 = 0
+	while index < length:
+		if *offset(left, cvt(i64, index)) != *offset(right, cvt(i64, index)):
+			ret false
+		index = index + 1
+	ret true
+
+F find_context_local(context: *CompilerContext, text: *const char, length: u64) -> i64:
+	let index: u64 = context.local_count
+	while index > 0:
+		index = index - 1
+		let local: Local = context.locals[index]
+		if local.length == length && same_name(local.name, text, length):
+			ret cvt(i64, index)
+	ret -1
+
+F find_context_upvalue(context: *CompilerContext, text: *const char, length: u64) -> i64:
+	let index: u64 = context.upvalue_count
+	while index > 0:
+		index = index - 1
+		let upvalue: Upvalue = context.upvalues[index]
+		if upvalue.length == length && same_name(upvalue.name, text, length):
+			ret cvt(i64, index)
+	ret -1
+
+F add_context_upvalue(context: *CompilerContext, text: *const char, length: u64, is_local: bool, source_index: u64) -> i64:
+	let prior: i64 = find_context_upvalue(context, text, length)
+	if prior >= 0:
+		ret prior
+	if context.upvalue_count >= 256:
+		ret -1
+	let index: u64 = context.upvalue_count
+	context.upvalues[index] = Upvalue{name: text, length: length, is_local: is_local, index: cvt(u8, source_index)}
+	context.upvalue_count = index + 1
+	ret cvt(i64, index)
+
+F add_parser_upvalue(parser: *Parser, text: *const char, length: u64, is_local: bool, source_index: u64) -> i64:
+	let index: u64 = parser.upvalue_count
+	if index >= 256:
+		ret -1
+	parser.upvalues[index] = Upvalue{name: text, length: length, is_local: is_local, index: cvt(u8, source_index)}
+	parser.upvalue_count = index + 1
+	ret cvt(i64, index)
+
+F resolve_upvalue(parser: *Parser, text: *const char, length: u64) -> i64:
+	let level: u64 = parser.function_depth
+	let owner_level: i64 = -1
+	let owner_local: bool = false
+	let owner_index: u64 = 0
+	while level > 0:
+		level = level - 1
+		let context: *CompilerContext = &parser.enclosing[level]
+		let local_index: i64 = find_context_local(context, text, length)
+		if local_index >= 0:
+			owner_level = cvt(i64, level)
+			owner_local = true
+			owner_index = cvt(u64, local_index)
+			break
+		let upvalue_index: i64 = find_context_upvalue(context, text, length)
+		if upvalue_index >= 0:
+			owner_level = cvt(i64, level)
+			owner_local = false
+			owner_index = cvt(u64, upvalue_index)
+			break
+	if owner_level < 0:
+		ret -1
+	let source_local: bool = owner_local
+	let source_index: u64 = owner_index
+	let bridge_level: u64 = cvt(u64, owner_level) + 1
+	while bridge_level < parser.function_depth:
+		let bridge: *CompilerContext = &parser.enclosing[bridge_level]
+		let bridge_index: i64 = add_context_upvalue(bridge, text, length, source_local, source_index)
+		if bridge_index < 0:
+			ret -1
+		source_local = false
+		source_index = cvt(u64, bridge_index)
+		bridge_level = bridge_level + 1
+	ret add_parser_upvalue(parser, text, length, source_local, source_index)
+
+F begin_scope(parser: *Parser):
+	parser.scope_depth = cvt(i32, parser.scope_depth + 1)
+
+F end_scope(parser: *Parser) -> bool:
+	parser.scope_depth = cvt(i32, parser.scope_depth - 1)
+	while parser.local_count > 0:
+		let index: u64 = parser.local_count - 1
+		if parser.locals[index].depth <= parser.scope_depth:
+			ret true
+		if !emit_opcode(parser, chunk::OP_POP):
+			ret false
+		parser.local_count = index
+	ret true
+
+F match_word(parser: *Parser, word: *const char, length: u64) -> bool:
+	let index: u64 = 0
+	while index < length:
+		let actual: u8 = *offset(parser.source, cvt(i64, parser.cursor + index))
+		if actual == 0 || actual != *offset(word, cvt(i64, index)):
+			ret false
+		index = index + 1
+	let next: u8 = *offset(parser.source, cvt(i64, parser.cursor + length))
+	if is_identifier_byte(next):
+		ret false
+	parser.cursor = parser.cursor + length
+	ret true
+
+F consume_name(parser: *Parser) -> bool:
+	skip_space(parser)
+	if !is_identifier_start(current(parser)):
+		ret false
+	let start: u64 = parser.cursor
+	if match_word(parser, "this".data, 4) || (match_word(parser, "false".data, 5) || match_word(parser, "nil".data, 3)):
+		parser.cursor = start
+		report_parse_error(parser, "Expect variable name.".data, 21)
+		ret false
+	parser.cursor = start
+	while is_identifier_byte(current(parser)):
+		advance(parser)
+	let length: u64 = parser.cursor - start
+	let text: *const char = offset(parser.source, cvt(i64, start))
+	if parser.scope_depth > 0:
+		let index: u64 = parser.local_count
+		while index > 0:
+			index = index - 1
+			let prior: Local = parser.locals[index]
+			if prior.depth < parser.scope_depth:
+				index = 0
+				break
+			if prior.length == length:
+				let matched: bool = true
+				let byte_index: u64 = 0
+				while byte_index < length:
+					if *offset(prior.name, cvt(i64, byte_index)) != *offset(text, cvt(i64, byte_index)):
+						matched = false
+					byte_index = byte_index + 1
+				if matched:
+					parser.cursor = start
+					report_parse_error(parser, "Already a variable with this name in this scope.".data, 48)
+					ret false
+		if parser.parsing_parameters && parser.local_count >= 256:
+			parser.cursor = start
+			report_parse_error(parser, "Too many local variables in function.".data, 37)
+			ret false
+		if !parser.parsing_parameters && parser.local_count >= 255:
+			parser.cursor = start
+			report_parse_error(parser, "Too many local variables in function.".data, 37)
+			ret false
+		let local_index: u64 = parser.local_count
+		parser.locals[local_index] = Local{name: text, length: length, depth: -1}
+		parser.local_count = local_index + 1
+		parser.last_name_index = local_index
+		parser.last_name_local = true
+		ret true
+	parser.last_name_index = parser.program.constant_count
+	parser.last_name_local = false
+	ret add_name_constant(parser, text, length)
+
+F parse_primary(parser: *Parser) -> bool:
+	parser.last_assignable = false
+	parser.last_property = false
+	skip_space(parser)
+	let opcode: u8 = current(parser)
+	if opcode == 40:
+		advance(parser)
+		if !parse_expression(parser, 1):
+			ret false
+		skip_space(parser)
+		if current(parser) != 41:
+			ret false
+		advance(parser)
+		parser.last_assignable = false
+		ret true
+	if opcode == 34:
+		let string_start: u64 = parser.cursor
+		advance(parser)
+		let start: u64 = parser.cursor
+		while current(parser) != 0 && current(parser) != 34:
+			advance(parser)
+		if current(parser) == 0:
+			report_scan_error(parser, "Unterminated string.".data, 20)
+			ret false
+		let length: u64 = parser.cursor - start
+		let text: *const char = offset(parser.source, cvt(i64, start))
+		advance(parser)
+		if parser.program.constant_count >= chunk::MAX_CONSTANTS:
+			parser.cursor = string_start
+			report_parse_error(parser, "Too many constants in one chunk.".data, 32)
+			ret false
+		ret emit_string(parser, text, length)
+	if opcode == 45:
+		advance(parser)
+		if !parse_expression(parser, 9):
+			ret false
+		parser.last_assignable = false
+		ret emit_opcode(parser, chunk::OP_NEGATE)
+	if opcode == 33:
+		advance(parser)
+		if !parse_expression(parser, 9):
+			ret false
+		parser.last_assignable = false
+		ret emit_opcode(parser, chunk::OP_NOT)
+	if opcode == 116:
+		if match_word(parser, "true".data, 4):
+			ret emit_opcode(parser, chunk::OP_TRUE)
+	if opcode == 102:
+		if match_word(parser, "false".data, 5):
+			ret emit_opcode(parser, chunk::OP_FALSE)
+	if opcode == 110:
+		if match_word(parser, "nil".data, 3):
+			ret emit_opcode(parser, chunk::OP_NIL)
+	if opcode == 115:
+		if match_word(parser, "super".data, 5):
+			if parser.active_class_name == null:
+				parser.cursor = parser.cursor - 5
+				report_parse_error(parser, "Can't use 'super' outside of a class.".data, 37)
+				while current(parser) != 0 && current(parser) != 59:
+					advance(parser)
+				if current(parser) == 59:
+					advance(parser)
+				skip_space(parser)
+				let second_super_start: u64 = parser.cursor
+				if match_word(parser, "super".data, 5):
+					parser.cursor = second_super_start
+					report_parse_error(parser, "Can't use 'super' outside of a class.".data, 37)
+				ret false
+			if !parser.active_class_has_super:
+				parser.cursor = parser.cursor - 5
+				report_parse_error(parser, "Can't use 'super' in a class with no superclass.".data, 48)
+				ret false
+			skip_space(parser)
+			if current(parser) != 46:
+				report_parse_error(parser, "Expect '.' after 'super'.".data, 25)
+				ret false
+			advance(parser)
+			skip_space(parser)
+			if !is_identifier_start(current(parser)):
+				report_parse_error(parser, "Expect superclass method name.".data, 30)
+				ret false
+			let super_name_start: u64 = parser.cursor
+			while is_identifier_byte(current(parser)):
+				advance(parser)
+			let super_name_length: u64 = parser.cursor - super_name_start
+			let super_name_text: *const char = offset(parser.source, cvt(i64, super_name_start))
+			parser.last_name_local = false
+			parser.last_name_index = parser.program.constant_count
+			if !add_name_constant(parser, super_name_text, super_name_length):
+				ret false
+			if !emit_opcode(parser, chunk::OP_GET_SUPER):
+				ret false
+			if !emit_opcode(parser, cvt(u8, parser.last_name_index)):
+				ret false
+			parser.last_assignable = false
+			ret true
+	if is_identifier_start(opcode):
+		let ident_start: u64 = parser.cursor
+		while is_identifier_byte(current(parser)):
+			advance(parser)
+		let ident_length: u64 = parser.cursor - ident_start
+		let ident_text: *const char = offset(parser.source, cvt(i64, ident_start))
+		if ident_length == 4 && opcode == 116:
+			let this_match: bool = true
+			if *offset(ident_text, 1) != 104:
+				this_match = false
+			if *offset(ident_text, 2) != 105:
+				this_match = false
+			if *offset(ident_text, 3) != 115:
+				this_match = false
+			if this_match && parser.active_class_name == null:
+				parser.cursor = ident_start
+				report_parse_error(parser, "Can't use 'this' outside of a class.".data, 36)
+				ret false
+			if this_match:
+				parser.last_assignable = false
+		parser.last_assignable = true
+		if parser.active_class_name != null && ident_length == parser.active_class_length:
+			let class_match: bool = true
+			let class_name_cursor: u64 = 0
+			while class_name_cursor < ident_length:
+				if *offset(ident_text, cvt(i64, class_name_cursor)) != *offset(parser.active_class_name, cvt(i64, class_name_cursor)):
+					class_match = false
+				class_name_cursor = class_name_cursor + 1
+			if class_match:
+				parser.last_assignable = false
+				parser.last_name_local = false
+				ret emit_opcode(parser, chunk::OP_GET_METHOD_CLASS)
+		if parser.active_local_function && ident_length == parser.active_function_length:
+			let self_match: bool = true
+			let self_index: u64 = 0
+			while self_index < ident_length:
+				if *offset(ident_text, cvt(i64, self_index)) != *offset(parser.active_function_name, cvt(i64, self_index)):
+					self_match = false
+				self_index = self_index + 1
+			if self_match:
+				parser.last_assignable = false
+				parser.last_name_local = false
+				ret emit_opcode(parser, chunk::OP_GET_SELF)
+		let local_index: i64 = resolve_local(parser, ident_text, ident_length)
+		if local_index >= 0:
+			if ident_length == 4:
+				if *ident_text == 116 && (*offset(ident_text, 1) == 104 && (*offset(ident_text, 2) == 105 && *offset(ident_text, 3) == 115)):
+					parser.last_assignable = false
+			if parser.locals[cvt(u64, local_index)].depth < 0:
+				parser.cursor = ident_start
+				report_parse_error(parser, "Can't read local variable in its own initializer.".data, 49)
+				ret false
+			parser.last_name_index = cvt(u64, local_index)
+			parser.last_name_local = true
+			parser.last_name_upvalue = false
+			if !emit_opcode(parser, chunk::OP_GET_LOCAL):
+				ret false
+			if !emit_opcode(parser, cvt(u8, local_index)):
+				ret false
+			ret true
+		let upvalue_index: i64 = resolve_upvalue(parser, ident_text, ident_length)
+		if upvalue_index < 0 && parser.upvalue_count >= 256:
+			parser.cursor = ident_start
+			report_parse_error(parser, "Too many closure variables in function.".data, 39)
+			ret false
+		if upvalue_index >= 0:
+			parser.last_name_index = cvt(u64, upvalue_index)
+			parser.last_name_local = false
+			parser.last_name_upvalue = true
+			if !emit_opcode(parser, chunk::OP_GET_UPVALUE):
+				ret false
+			if !emit_opcode(parser, cvt(u8, upvalue_index)):
+				ret false
+			ret true
+		if parser.active_class_name != null && ident_length == 4:
+			let this_name_match: bool = true
+			if *ident_text != 116:
+				this_name_match = false
+			if *offset(ident_text, 1) != 104:
+				this_name_match = false
+			if *offset(ident_text, 2) != 105:
+				this_name_match = false
+			if *offset(ident_text, 3) != 115:
+				this_name_match = false
+			if this_name_match:
+				parser.last_assignable = false
+				parser.last_name_local = false
+				ret emit_opcode(parser, chunk::OP_GET_LEXICAL_THIS)
+		parser.last_name_local = false
+		parser.last_name_upvalue = false
+		parser.last_name_index = parser.program.constant_count
+		if !add_name_constant(parser, ident_text, ident_length):
+			ret false
+		if !emit_opcode(parser, chunk::OP_GET_GLOBAL):
+			ret false
+		if !emit_opcode(parser, cvt(u8, parser.last_name_index)):
+			ret false
+		ret true
+	if opcode >= 48 && opcode <= 57:
+		let number_start: u64 = parser.cursor
+		let value: f64 = 0.0
+		while current(parser) >= 48 && current(parser) <= 57:
+			let digit: f64 = cvt(f64, cvt(u64, current(parser)) - 48)
+			value = value * 10.0 + digit
+			advance(parser)
+		if current(parser) == 46:
+			let after_dot: u8 = *offset(parser.source, cvt(i64, parser.cursor + 1))
+			if after_dot >= 48 && after_dot <= 57:
+				advance(parser)
+				let scale: f64 = 0.1
+				while current(parser) >= 48 && current(parser) <= 57:
+					let fraction_digit: f64 = cvt(f64, cvt(u64, current(parser)) - 48)
+					value = value + fraction_digit * scale
+					scale = scale / 10.0
+					advance(parser)
+		if parser.program.constant_count >= chunk::MAX_CONSTANTS:
+			parser.cursor = number_start
+			report_parse_error(parser, "Too many constants in one chunk.".data, 32)
+			ret false
+		ret emit_constant(parser, value)
+	report_parse_error(parser, "Expect expression.".data, 18)
+	ret false
+
+F parse_call(parser: *Parser) -> bool:
+	let argument_count: u64 = 0
+	skip_space(parser)
+	if current(parser) != 41:
+		while true:
+			skip_space(parser)
+			if argument_count >= 255:
+				report_parse_error(parser, "Can't have more than 255 arguments.".data, 35)
+				ret false
+			if current(parser) == 124:
+				report_scan_error(parser, "Unexpected character.".data, 21)
+				ret false
+			if !parse_expression(parser, 1):
+				ret false
+			argument_count = argument_count + 1
+			skip_space(parser)
+			if current(parser) == 124:
+				report_scan_error(parser, "Unexpected character.".data, 21)
+				ret false
+			if current(parser) != 44:
+				break
+			advance(parser)
+	if !consume(parser, 41):
+		ret false
+	if !emit_opcode(parser, chunk::OP_CALL):
+		ret false
+	ret emit_opcode(parser, cvt(u8, argument_count))
+
+F parse_logical(parser: *Parser, opcode: u8, level: u32) -> bool:
+	if opcode == chunk::OP_AND:
+		let end_jump: i64 = emit_jump(parser, chunk::OP_JUMP_IF_FALSE)
+		if end_jump < 0:
+			ret false
+		if !emit_opcode(parser, chunk::OP_POP):
+			ret false
+		if !parse_expression(parser, cvt(u32, level + 1)):
+			ret false
+		ret patch_jump(parser, end_jump)
+	let else_jump: i64 = emit_jump(parser, chunk::OP_JUMP_IF_FALSE)
+	if else_jump < 0:
+		ret false
+	let end_jump_or: i64 = emit_jump(parser, chunk::OP_JUMP)
+	if end_jump_or < 0:
+		ret false
+	if !patch_jump(parser, else_jump):
+		ret false
+	if !emit_opcode(parser, chunk::OP_POP):
+		ret false
+	if !parse_expression(parser, cvt(u32, level + 1)):
+		ret false
+	ret patch_jump(parser, end_jump_or)
+
+F parse_expression(parser: *Parser, minimum: u32) -> bool:
+	let expression_start: u64 = parser.program.count
+	if !parse_primary(parser):
+		ret false
+	skip_space(parser)
+	while current(parser) == 40 || current(parser) == 46:
+		if current(parser) == 40:
+			advance(parser)
+			if !parse_call(parser):
+				ret false
+			parser.last_assignable = false
+			parser.last_property = false
+		else:
+			advance(parser)
+			skip_space(parser)
+			if !is_identifier_start(current(parser)):
+				report_parse_error(parser, "Expect property name after '.'.".data, 31)
+				ret false
+			let property_emit_start: u64 = parser.program.count
+			let property_text_start: u64 = parser.cursor
+			while is_identifier_byte(current(parser)):
+				advance(parser)
+			let property_length: u64 = parser.cursor - property_text_start
+			let property_text: *const char = offset(parser.source, cvt(i64, property_text_start))
+			parser.last_property_index = parser.program.constant_count
+			parser.last_property_start = property_emit_start
+			if !add_name_constant(parser, property_text, property_length):
+				ret false
+			parser.last_property_index = parser.last_name_index
+			if !emit_opcode(parser, chunk::OP_GET_PROPERTY):
+				ret false
+			if !emit_opcode(parser, cvt(u8, parser.last_property_index)):
+				ret false
+			parser.last_property = true
+			parser.last_assignable = false
+		skip_space(parser)
+	let assignable: bool = parser.last_assignable
+	let name_index: u64 = parser.last_name_index
+	let name_local: bool = parser.last_name_local
+	let name_upvalue: bool = parser.last_name_upvalue
+	let property_assignable: bool = parser.last_property
+	let property_index: u64 = parser.last_property_index
+	let property_start: u64 = parser.last_property_start
+	skip_space(parser)
+	let opcode: u8 = infix(parser)
+	let level: u32 = precedence(opcode)
+	while level >= minimum:
+		assignable = false
+		if opcode == chunk::OP_CALL:
+			advance(parser)
+			if !parse_call(parser):
+				ret false
+		else:
+			if opcode == chunk::OP_AND:
+				if !match_word(parser, "and".data, 3):
+					ret false
+			elif opcode == chunk::OP_OR:
+				if !match_word(parser, "or".data, 2):
+					ret false
+			else:
+				advance(parser)
+				if opcode == chunk::OP_EQUAL || (opcode == chunk::OP_NOT_EQUAL || (opcode == chunk::OP_GREATER_EQUAL || opcode == chunk::OP_LESS_EQUAL)):
+					advance(parser)
+			if opcode == chunk::OP_AND || opcode == chunk::OP_OR:
+				if !parse_logical(parser, opcode, level):
+					ret false
+			elif opcode != chunk::OP_CALL:
+				if !parse_expression(parser, cvt(u32, level + 1)):
+					ret false
+				if opcode == 43:
+					if !emit_opcode(parser, chunk::OP_ADD):
+						ret false
+				if opcode == 45:
+					if !emit_opcode(parser, chunk::OP_SUBTRACT):
+						ret false
+				if opcode == 42:
+					if !emit_opcode(parser, chunk::OP_MULTIPLY):
+						ret false
+				if opcode == 47:
+					if !emit_opcode(parser, chunk::OP_DIVIDE):
+						ret false
+				if opcode == chunk::OP_EQUAL || (opcode == chunk::OP_NOT_EQUAL || (opcode == chunk::OP_GREATER || (opcode == chunk::OP_GREATER_EQUAL || (opcode == chunk::OP_LESS || opcode == chunk::OP_LESS_EQUAL)))):
+					if !emit_opcode(parser, opcode):
+						ret false
+			skip_space(parser)
+			opcode = infix(parser)
+			level = precedence(opcode)
+	if minimum == 1 && ((assignable || property_assignable) && current(parser) == 61):
+		if property_assignable:
+			parser.program.count = property_start
+		else:
+			parser.program.count = expression_start
+		advance(parser)
+		if !parse_expression(parser, 1):
+			ret false
+		if property_assignable:
+			if !emit_opcode(parser, chunk::OP_SET_PROPERTY):
+				ret false
+			if !emit_opcode(parser, cvt(u8, property_index)):
+				ret false
+		else:
+			if name_local:
+				if !emit_opcode(parser, chunk::OP_SET_LOCAL):
+					ret false
+			elif name_upvalue:
+				if !emit_opcode(parser, chunk::OP_SET_UPVALUE):
+					ret false
+			elif !emit_opcode(parser, chunk::OP_SET_GLOBAL):
+				ret false
+			if !emit_opcode(parser, cvt(u8, name_index)):
+				ret false
+	if minimum == 1 && (current(parser) != 0 && (current(parser) == 61 && (!assignable && !property_assignable))):
+		report_parse_error(parser, "Invalid assignment target.".data, 26)
+		ret false
+	ret true
+
+F consume(parser: *Parser, expected: u8) -> bool:
+	skip_space(parser)
+	if current(parser) != expected:
+		ret false
+	advance(parser)
+	ret true
+
+F emit_jump(parser: *Parser, opcode: u8) -> i64:
+	if !emit_opcode(parser, opcode):
+		ret -1
+	let operand: u64 = parser.program.count
+	if !emit_opcode(parser, 0):
+		ret -1
+	if !emit_opcode(parser, 0):
+		ret -1
+	ret cvt(i64, operand)
+
+F patch_jump(parser: *Parser, operand: i64) -> bool:
+	if operand < 0:
+		ret false
+	let distance: u64 = parser.program.count - (cvt(u64, operand) + 2)
+	if distance > 65535:
+		ret false
+	parser.program.code[cvt(u64, operand)] = cvt(u8, distance % 256)
+	parser.program.code[cvt(u64, operand) + 1] = cvt(u8, distance / 256)
+	ret true
+
+F emit_loop(parser: *Parser, target: u64) -> bool:
+	if !emit_opcode(parser, chunk::OP_LOOP):
+		ret false
+	let distance: u64 = parser.program.count - target + 2
+	if distance > 65535:
+		parser.cursor = parser.cursor - 1
+		report_parse_error(parser, "Loop body too large.".data, 20)
+		ret false
+	if !emit_opcode(parser, cvt(u8, distance % 256)):
+		ret false
+	ret emit_opcode(parser, cvt(u8, distance / 256))
+
+F parse_block(parser: *Parser) -> bool:
+	begin_scope(parser)
+	skip_space(parser)
+	while current(parser) != 125 && current(parser) != 0:
+		if !parse_declaration(parser, false):
+			ret false
+		skip_space(parser)
+	if current(parser) != 125:
+		report_parse_error(parser, "Expect '}' after block.".data, 23)
+		ret false
+	advance(parser)
+	ret end_scope(parser)
+
+F parse_if(parser: *Parser) -> bool:
+	if !consume(parser, 40):
+		ret false
+	if !parse_expression(parser, 1):
+		ret false
+	if !consume(parser, 41):
+		ret false
+	let else_jump: i64 = emit_jump(parser, chunk::OP_JUMP_IF_FALSE)
+	if else_jump < 0:
+		ret false
+	if !emit_opcode(parser, chunk::OP_POP):
+		ret false
+	if !parse_statement(parser, false):
+		ret false
+	let end_jump: i64 = emit_jump(parser, chunk::OP_JUMP)
+	if end_jump < 0:
+		ret false
+	if !patch_jump(parser, else_jump):
+		ret false
+	if !emit_opcode(parser, chunk::OP_POP):
+		ret false
+	skip_space(parser)
+	if current(parser) == 101:
+		if match_word(parser, "else".data, 4):
+			if !parse_statement(parser, false):
+				ret false
+	ret patch_jump(parser, end_jump)
+
+F parse_while(parser: *Parser) -> bool:
+	let loop_start: u64 = parser.program.count
+	if !consume(parser, 40):
+		ret false
+	if !parse_expression(parser, 1):
+		ret false
+	if !consume(parser, 41):
+		ret false
+	let exit_jump: i64 = emit_jump(parser, chunk::OP_JUMP_IF_FALSE)
+	if exit_jump < 0:
+		ret false
+	if !emit_opcode(parser, chunk::OP_POP):
+		ret false
+	if !parse_statement(parser, false):
+		ret false
+	if !emit_loop(parser, loop_start):
+		ret false
+	if !patch_jump(parser, exit_jump):
+		ret false
+	ret emit_opcode(parser, chunk::OP_POP)
+
+F parse_for(parser: *Parser) -> bool:
+	begin_scope(parser)
+	if !consume(parser, 40):
+		ret false
+	skip_space(parser)
+	if current(parser) == 123:
+		report_parse_error(parser, "Expect expression.".data, 18)
+		while current(parser) != 0 && current(parser) != 41:
+			advance(parser)
+		report_parse_error(parser, "Expect ';' after expression.".data, 28)
+		ret false
+	if current(parser) == 59:
+		advance(parser)
+	elif !parse_declaration(parser, false):
+		ret false
+	let loop_start: u64 = parser.program.count
+	let exit_jump: i64 = -1
+	skip_space(parser)
+	if current(parser) != 59:
+		if !parse_expression(parser, 1):
+			while current(parser) != 0 && current(parser) != 41:
+				advance(parser)
+			report_parse_error(parser, "Expect ';' after expression.".data, 28)
+			ret false
+		if !consume(parser, 59):
+			ret false
+		exit_jump = emit_jump(parser, chunk::OP_JUMP_IF_FALSE)
+		if exit_jump < 0:
+			ret false
+		if !emit_opcode(parser, chunk::OP_POP):
+			ret false
+	else:
+		advance(parser)
+	skip_space(parser)
+	if current(parser) != 41:
+		let body_jump: i64 = emit_jump(parser, chunk::OP_JUMP)
+		if body_jump < 0:
+			ret false
+		let increment_start: u64 = parser.program.count
+		if !parse_expression(parser, 1):
+			ret false
+		if !consume(parser, 41):
+			ret false
+		if !emit_opcode(parser, chunk::OP_POP):
+			ret false
+		if !emit_loop(parser, loop_start):
+			ret false
+		loop_start = increment_start
+		if !patch_jump(parser, body_jump):
+			ret false
+	else:
+		advance(parser)
+	if !parse_statement(parser, false):
+		ret false
+	if !emit_loop(parser, loop_start):
+		ret false
+	if exit_jump >= 0:
+		if !patch_jump(parser, exit_jump):
+			ret false
+		if !emit_opcode(parser, chunk::OP_POP):
+			ret false
+	ret end_scope(parser)
+
+F parse_statement(parser: *Parser, top_level: bool) -> bool:
+	skip_space(parser)
+	if !top_level:
+		if current(parser) == 118:
+			let var_cursor: u64 = parser.cursor
+			if match_word(parser, "var".data, 3):
+				parser.cursor = var_cursor
+				report_parse_error(parser, "Expect expression.".data, 18)
+				ret false
+		if current(parser) == 102:
+			let fun_cursor: u64 = parser.cursor
+			if match_word(parser, "fun".data, 3):
+				parser.cursor = fun_cursor
+				report_parse_error(parser, "Expect expression.".data, 18)
+				ret false
+		if current(parser) == 99:
+			let class_cursor: u64 = parser.cursor
+			if match_word(parser, "class".data, 5):
+				parser.cursor = class_cursor
+				report_parse_error(parser, "Expect expression.".data, 18)
+				ret false
+	if current(parser) == 123:
+		advance(parser)
+		ret parse_block(parser)
+	if current(parser) == 105:
+		if match_word(parser, "if".data, 2):
+			ret parse_if(parser)
+	if current(parser) == 119:
+		if match_word(parser, "while".data, 5):
+			ret parse_while(parser)
+	if current(parser) == 102:
+		if match_word(parser, "for".data, 3):
+			ret parse_for(parser)
+	if current(parser) == 114:
+		let return_start: u64 = parser.cursor
+		if match_word(parser, "return".data, 6):
+			if parser.scope_depth <= 0:
+				parser.cursor = return_start
+				report_parse_error(parser, "Can't return from top-level code.".data, 33)
+				ret false
+			skip_space(parser)
+			if current(parser) == 59:
+				advance(parser)
+				if !emit_opcode(parser, chunk::OP_NIL):
+					ret false
+			else:
+				if parser.active_initializer:
+					let initializer_name: bool = true
+					if *parser.active_function_name != 105:
+						initializer_name = false
+					if *offset(parser.active_function_name, 1) != 110:
+						initializer_name = false
+					if *offset(parser.active_function_name, 2) != 105:
+						initializer_name = false
+					if *offset(parser.active_function_name, 3) != 116:
+						initializer_name = false
+					if initializer_name:
+						parser.cursor = return_start
+						report_parse_error(parser, "Can't return a value from an initializer.".data, 41)
+						ret false
+				if !parse_expression(parser, 1):
+					ret false
+				if !consume(parser, 59):
+					ret false
+			ret emit_opcode(parser, chunk::OP_RETURN)
+	let printing: bool = false
+	if current(parser) == 112:
+		if match_word(parser, "print".data, 5):
+			printing = true
+	if !parse_expression(parser, 1):
+		ret false
+	if !consume(parser, 59):
+		ret false
+	if printing:
+		ret emit_opcode(parser, chunk::OP_PRINT)
+	skip_space(parser)
+	if top_level && current(parser) == 0:
+		parser.leave_value = true
+		ret true
+	ret emit_opcode(parser, chunk::OP_POP)
+
+F parse_function(parser: *Parser) -> bool:
+	let method_function: bool = parser.in_class_method
+	if !consume_name(parser):
+		ret false
+	if method_function && parser.last_name_local:
+		let method_local_slot: u64 = parser.last_name_index
+		let method_local_name: Local = parser.locals[method_local_slot]
+		parser.local_count = method_local_slot
+		if !add_name_constant(parser, method_local_name.name, method_local_name.length):
+			ret false
+		parser.last_name_local = false
+	let local_function: bool = parser.last_name_local
+	let local_slot: u64 = parser.last_name_index
+	let function_name: u64 = parser.last_name_index
+	let function_text: *const char = null
+	let function_length: u64 = 0
+	if local_function:
+		let local_name: Local = parser.locals[local_slot]
+		function_text = local_name.name
+		function_length = local_name.length
+		if !add_name_constant(parser, local_name.name, local_name.length):
+			ret false
+		function_name = parser.last_name_index
+	else:
+		let global_name: chunk::Value = parser.program.constants[function_name]
+		function_text = global_name.text
+		function_length = global_name.length
+	let skip_function: i64 = emit_jump(parser, chunk::OP_JUMP)
+	if skip_function < 0:
+		ret false
+	let function_start: u64 = parser.program.count
+	let saved_locals: [256]Local = parser.locals
+	let saved_count: u64 = parser.local_count
+	let saved_depth: i32 = parser.scope_depth
+	let saved_function_name: *const char = parser.active_function_name
+	let saved_function_length: u64 = parser.active_function_length
+	let saved_local_function: bool = parser.active_local_function
+	let saved_initializer: bool = parser.active_initializer
+	let saved_in_class_method: bool = parser.in_class_method
+	let saved_upvalues: [256]Upvalue = parser.upvalues
+	let saved_upvalue_count: u64 = parser.upvalue_count
+	let parent_depth: u64 = parser.function_depth
+	if parent_depth >= 8:
+		ret false
+	parser.enclosing[parent_depth] = CompilerContext{locals: saved_locals, local_count: saved_count, upvalues: saved_upvalues, upvalue_count: saved_upvalue_count}
+	parser.function_depth = parent_depth + 1
+	parser.upvalues = zero([256]Upvalue)
+	parser.upvalue_count = 0
+	parser.locals = zero([256]Local)
+	parser.local_count = 0
+	parser.scope_depth = 0
+	begin_scope(parser)
+	if parser.in_class_method:
+		parser.locals[0] = Local{name: "this".data, length: 4, depth: parser.scope_depth}
+		parser.local_count = 1
+	if !consume(parser, 40):
+		ret false
+	let arity: u64 = 0
+	parser.parsing_parameters = true
+	skip_space(parser)
+	if current(parser) != 41:
+		while true:
+			skip_space(parser)
+			skip_space(parser)
+			if arity >= 255:
+				report_parse_error(parser, "Can't have more than 255 parameters.".data, 36)
+				ret false
+			if !consume_name(parser):
+				ret false
+			parser.locals[parser.last_name_index].depth = cvt(i32, parser.scope_depth + 1)
+			arity = arity + 1
+			skip_space(parser)
+			if current(parser) == 124:
+				report_scan_error(parser, "Unexpected character.".data, 21)
+				ret false
+			if current(parser) != 44:
+				break
+			advance(parser)
+	skip_space(parser)
+	if current(parser) != 41:
+		report_parse_error(parser, "Expect ')' after parameters.".data, 28)
+		report_missing_block_end(parser)
+		ret false
+	advance(parser)
+	parser.parsing_parameters = false
+	skip_space(parser)
+	if current(parser) != 123:
+		report_parse_error(parser, "Expect '{' before function body.".data, 32)
+		report_missing_block_end(parser)
+		ret false
+	advance(parser)
+	parser.active_function_name = function_text
+	parser.active_function_length = function_length
+	parser.active_local_function = local_function
+	let active_initializer: bool = false
+	if method_function && function_length == 4:
+		if *function_text == 105 && (*offset(function_text, 1) == 110 && (*offset(function_text, 2) == 105 && *offset(function_text, 3) == 116)):
+			active_initializer = true
+	parser.active_initializer = active_initializer
+	parser.in_class_method = false
+	if !parse_block(parser):
+		ret false
+	if !emit_opcode(parser, chunk::OP_NIL):
+		ret false
+	if !emit_opcode(parser, chunk::OP_RETURN):
+		ret false
+	let function_end: u64 = parser.program.count
+	let function_upvalues: [256]Upvalue = parser.upvalues
+	let function_upvalue_count: u64 = parser.upvalue_count
+	parser.active_function_name = saved_function_name
+	parser.active_function_length = saved_function_length
+	parser.active_local_function = saved_local_function
+	parser.active_initializer = saved_initializer
+	parser.in_class_method = saved_in_class_method
+	parser.locals = saved_locals
+	parser.local_count = saved_count
+	let restored_context: CompilerContext = parser.enclosing[parent_depth]
+	parser.upvalues = restored_context.upvalues
+	parser.upvalue_count = restored_context.upvalue_count
+	parser.function_depth = parent_depth
+	parser.scope_depth = saved_depth
+	if local_function:
+		parser.locals[local_slot].depth = saved_depth
+	if !patch_jump(parser, skip_function):
+		ret false
+	if local_function:
+		if local_slot >= 255:
+			ret false
+		if !emit_opcode(parser, chunk::OP_DEFINE_LOCAL_FUNCTION):
+			ret false
+		if !emit_opcode(parser, cvt(u8, local_slot)):
+			ret false
+		if !emit_opcode(parser, cvt(u8, function_name)):
+			ret false
+	else:
+		if method_function:
+			if !emit_opcode(parser, chunk::OP_METHOD):
+				ret false
+		elif !emit_opcode(parser, chunk::OP_DEFINE_FUNCTION):
+			ret false
+		if !emit_opcode(parser, cvt(u8, function_name)):
+			ret false
+	if !emit_opcode(parser, cvt(u8, function_start % 256)):
+		ret false
+	if !emit_opcode(parser, cvt(u8, function_start / 256)):
+		ret false
+	if !emit_opcode(parser, cvt(u8, function_end % 256)):
+		ret false
+	if !emit_opcode(parser, cvt(u8, function_end / 256)):
+		ret false
+	if !emit_opcode(parser, cvt(u8, arity)):
+		ret false
+	if !emit_opcode(parser, cvt(u8, function_upvalue_count)):
+		ret false
+	let upvalue_index: u64 = 0
+	while upvalue_index < function_upvalue_count:
+		let upvalue: Upvalue = function_upvalues[upvalue_index]
+		if upvalue.is_local:
+			if !emit_opcode(parser, 1):
+				ret false
+		elif !emit_opcode(parser, 0):
+			ret false
+		if !emit_opcode(parser, upvalue.index):
+			ret false
+		upvalue_index = upvalue_index + 1
+	ret true
+
+F parse_class(parser: *Parser) -> bool:
+	if !consume_name(parser):
+		ret false
+	let local_class: bool = parser.last_name_local
+	let local_slot: u64 = parser.last_name_index
+	let class_name_index: u64 = parser.last_name_index
+	let class_text: *const char = null
+	let class_length: u64 = 0
+	if local_class:
+		let class_name: Local = parser.locals[local_slot]
+		class_text = class_name.name
+		class_length = class_name.length
+		if !add_name_constant(parser, class_name.name, class_name.length):
+			ret false
+		class_name_index = parser.last_name_index
+	else:
+		let class_name_value: chunk::Value = parser.program.constants[class_name_index]
+		class_text = class_name_value.text
+		class_length = class_name_value.length
+	skip_space(parser)
+	let class_inherits: bool = false
+	if current(parser) == 60:
+		advance(parser)
+		skip_space(parser)
+		if !is_identifier_start(current(parser)):
+			report_parse_error(parser, "Expect superclass name.".data, 23)
+			ret false
+		if is_identifier_start(current(parser)):
+			let superclass_start: u64 = parser.cursor
+			while is_identifier_byte(current(parser)):
+				advance(parser)
+			let superclass_length: u64 = parser.cursor - superclass_start
+			if superclass_length == class_length:
+				if same_name(class_text, offset(parser.source, cvt(i64, superclass_start)), class_length):
+					parser.cursor = superclass_start
+					report_parse_error(parser, "A class can't inherit from itself.".data, 34)
+					if parser.scope_depth > 0:
+						report_missing_block_end(parser)
+					ret false
+			parser.cursor = superclass_start
+		if !parse_expression(parser, 1):
+			ret false
+		class_inherits = true
+	if !consume(parser, 123):
+		ret false
+	if !emit_opcode(parser, chunk::OP_CLASS):
+		ret false
+	if !emit_opcode(parser, cvt(u8, class_name_index)):
+		ret false
+	if class_inherits:
+		if !emit_opcode(parser, chunk::OP_INHERIT):
+			ret false
+	skip_space(parser)
+	let saved_class_text: *const char = parser.active_class_name
+	let saved_class_length: u64 = parser.active_class_length
+	let saved_class_has_super: bool = parser.active_class_has_super
+	parser.active_class_name = class_text
+	parser.active_class_length = class_length
+	parser.active_class_has_super = class_inherits
+	parser.in_class_method = true
+	while current(parser) != 125:
+		if current(parser) == 0:
+			ret false
+		if !parse_function(parser):
+			ret false
+		skip_space(parser)
+	parser.in_class_method = false
+	parser.active_class_name = saved_class_text
+	parser.active_class_length = saved_class_length
+	parser.active_class_has_super = saved_class_has_super
+	advance(parser)
+	if local_class:
+		parser.locals[local_slot].depth = parser.scope_depth
+	else:
+		if !emit_opcode(parser, chunk::OP_DEFINE_GLOBAL):
+			ret false
+		if !emit_opcode(parser, cvt(u8, class_name_index)):
+			ret false
+	ret true
+
+F parse_declaration(parser: *Parser, top_level: bool) -> bool:
+	skip_space(parser)
+	if current(parser) == 99:
+		if match_word(parser, "class".data, 5):
+			ret parse_class(parser)
+	if current(parser) == 102:
+		if match_word(parser, "fun".data, 3):
+			ret parse_function(parser)
+	if current(parser) == 118:
+		if match_word(parser, "var".data, 3):
+			if !consume_name(parser):
+				ret false
+			let variable_name: u64 = parser.last_name_index
+			let variable_local: bool = parser.last_name_local
+			skip_space(parser)
+			if current(parser) == 61:
+				advance(parser)
+				if !parse_expression(parser, 1):
+					ret false
+			elif !emit_opcode(parser, chunk::OP_NIL):
+				ret false
+			if !consume(parser, 59):
+				ret false
+			if variable_local:
+				parser.locals[variable_name].depth = parser.scope_depth
+			else:
+				if !emit_opcode(parser, chunk::OP_DEFINE_GLOBAL):
+					ret false
+				if !emit_opcode(parser, cvt(u8, variable_name)):
+					ret false
+			skip_space(parser)
+			ret true
+	ret parse_statement(parser, top_level)
+
+pub F compile(source: *const char, program: *chunk::Chunk) -> bool:
+	let parser_memory: *void = malloc(524288)
+	if parser_memory == null:
+		ret false
+	let parser: *Parser = ptrcast(*Parser, parser_memory)
+	memset(parser_memory, 0, 524288)
+	parser.source = source
+	parser.line = 1
+	parser.program = program
+	program.count = 0
+	program.constant_count = 0
+	skip_space(parser)
+	while current(parser) != 0:
+		if !parse_declaration(parser, true):
+			ret false
+		skip_space(parser)
+	if !parser.leave_value:
+		if !emit_opcode(parser, chunk::OP_NIL):
+			ret false
+	if !emit_opcode(parser, chunk::OP_RETURN):
+		ret false
+	ret true

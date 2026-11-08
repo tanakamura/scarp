@@ -1,0 +1,242 @@
+unit parser
+
+use root::Node
+use root::NodePtr
+use root::Parser
+
+pub F parse(p: *Parser) -> *Node:
+	skip_ws(p)
+	let result: NodePtr = value(p, 0)
+	skip_ws(p)
+	if p.pos != p.length:
+		p.failed = true
+	ret result
+
+F skip_ws(p: *Parser):
+	let v: NodePtr = node(super::STRING_KIND)
+	let done: bool = false
+	while true:
+		if p.pos >= p.length:
+			break
+		let c: u8 = *offset(p.input, cvt(i64, p.pos))
+		if c == 32 || (c == 9 || (c == 10 || c == 13)):
+			p.pos = p.pos + 1
+		else:
+			break
+	ret
+
+F node(kind: u32) -> *Node:
+	let n: NodePtr = ptrcast(NodePtr, super::malloc(sizeof(Node)))
+	if n == null:
+		ret null
+	*n = zero(Node)
+	n.kind = kind
+	ret n
+
+F value(p: *Parser, depth: u32) -> *Node:
+	skip_ws(p)
+	if depth > 256:
+		p.failed = true
+		ret null
+	if p.pos >= p.length:
+		p.failed = true
+		ret null
+	let c: u8 = *offset(p.input, cvt(i64, p.pos))
+	if c == 110:
+		ret keyword(p, "null".data, 4, super::NULL_KIND, false)
+	if c == 116:
+		ret keyword(p, "true".data, 4, super::BOOL_KIND, true)
+	if c == 102:
+		ret keyword(p, "false".data, 5, super::BOOL_KIND, false)
+	if c == 34:
+		ret string_node(p, null, 0)
+	if c == 91:
+		ret array_node(p, depth)
+	if c == 123:
+		ret object_node(p, depth)
+	ret number_node(p)
+
+F keyword(p: *Parser, s: *const char, n: u64, k: u32, b: bool) -> *Node:
+	let i: u64 = 0
+	while i < n:
+		if p.pos >= p.length:
+			p.failed = true
+			ret null
+		if *offset(p.input, cvt(i64, p.pos)) != *offset(s, cvt(i64, i)):
+			p.failed = true
+			ret null
+		p.pos = p.pos + 1
+		i = i + 1
+	let v: NodePtr = node(k)
+	if k == super::BOOL_KIND:
+		v.boolean = b
+	ret v
+
+F string_node(p: *Parser, key: *const u8, key_len: u64) -> *Node:
+	p.pos = p.pos + 1
+	let start: u64 = p.pos
+	let v: NodePtr = node(super::STRING_KIND)
+	while true:
+		if p.pos >= p.length:
+			p.failed = true
+			ret null
+		let c: u8 = *offset(p.input, cvt(i64, p.pos))
+		if c == 34:
+			v.bytes = offset(p.input, cvt(i64, start))
+			v.length = p.pos - start
+			v.key = key
+			v.key_length = key_len
+			p.pos = p.pos + 1
+			ret v
+		if c < 32:
+			p.failed = true
+			ret null
+		if c == 92:
+			p.pos = p.pos + 1
+			if p.pos >= p.length:
+				p.failed = true
+				ret null
+			let e: u8 = *offset(p.input, cvt(i64, p.pos))
+			if e == 117:
+				let j: u32 = 0
+				while j < 4:
+					p.pos = p.pos + 1
+					if p.pos >= p.length:
+						p.failed = true
+						ret null
+					if !hex(*offset(p.input, cvt(i64, p.pos))):
+						p.failed = true
+						ret null
+					j = cvt(u32, j + 1)
+				if !escape(e):
+					if e != 117:
+						p.failed = true
+						ret null
+		p.pos = p.pos + 1
+	ret null
+
+F escape(c: u8) -> bool:
+	ret c == 34 || (c == 92 || (c == 47 || (c == 98 || (c == 102 || (c == 110 || (c == 114 || c == 116))))))
+
+F hex(c: u8) -> bool:
+	ret c >= 48 && c <= 57 || (c >= 65 && c <= 70 || c >= 97 && c <= 102)
+
+F array_node(p: *Parser, depth: u32) -> *Node:
+	let v: NodePtr = node(super::ARRAY_KIND)
+	p.pos = p.pos + 1
+	skip_ws(p)
+	if p.pos < p.length && *offset(p.input, cvt(i64, p.pos)) == 93:
+		p.pos = p.pos + 1
+		ret v
+	while true:
+		let child: NodePtr = value(p, cvt(u32, depth + 1))
+		if child == null:
+			ret null
+		append(v, child)
+		skip_ws(p)
+		if p.pos >= p.length:
+			p.failed = true
+			ret null
+		let c: u8 = *offset(p.input, cvt(i64, p.pos))
+		if c == 93:
+			p.pos = p.pos + 1
+			ret v
+		if c != 44:
+			p.failed = true
+			ret null
+		p.pos = p.pos + 1
+	ret null
+
+F object_node(p: *Parser, depth: u32) -> *Node:
+	let v: NodePtr = node(super::OBJECT_KIND)
+	p.pos = p.pos + 1
+	skip_ws(p)
+	if p.pos < p.length && *offset(p.input, cvt(i64, p.pos)) == 125:
+		p.pos = p.pos + 1
+		ret v
+	while true:
+		if p.pos >= p.length || *offset(p.input, cvt(i64, p.pos)) != 34:
+			p.failed = true
+			ret null
+		let key: NodePtr = string_node(p, null, 0)
+		skip_ws(p)
+		if p.pos >= p.length || *offset(p.input, cvt(i64, p.pos)) != 58:
+			p.failed = true
+			ret null
+		p.pos = p.pos + 1
+		let child: NodePtr = value(p, cvt(u32, depth + 1))
+		if child == null:
+			ret null
+		child.key = key.bytes
+		child.key_length = key.length
+		append(v, child)
+		skip_ws(p)
+		if p.pos >= p.length:
+			p.failed = true
+			ret null
+		let c: u8 = *offset(p.input, cvt(i64, p.pos))
+		if c == 125:
+			p.pos = p.pos + 1
+			ret v
+		if c != 44:
+			p.failed = true
+			ret null
+		p.pos = p.pos + 1
+		skip_ws(p)
+	ret null
+
+F append(parent: *Node, child: *Node):
+	if parent.first == null:
+		parent.first = child
+	else:
+		let last: NodePtr = parent.last
+		last.next = child
+	parent.last = child
+	ret
+
+F number_node(p: *Parser) -> *Node:
+	let start: u64 = p.pos
+	if *offset(p.input, cvt(i64, p.pos)) == 45:
+		p.pos = p.pos + 1
+	if p.pos >= p.length:
+		p.failed = true
+		ret null
+	if *offset(p.input, cvt(i64, p.pos)) == 48:
+		p.pos = p.pos + 1
+		if p.pos < p.length && digit(*offset(p.input, cvt(i64, p.pos))):
+			p.failed = true
+			ret null
+	else:
+		if !digit_nonzero(*offset(p.input, cvt(i64, p.pos))):
+			p.failed = true
+			ret null
+		digits(p)
+	if p.pos < p.length && *offset(p.input, cvt(i64, p.pos)) == 46:
+		p.pos = p.pos + 1
+		if !digit(*offset(p.input, cvt(i64, p.pos))):
+			p.failed = true
+			ret null
+		digits(p)
+	if p.pos < p.length && (*offset(p.input, cvt(i64, p.pos)) == 101 || *offset(p.input, cvt(i64, p.pos)) == 69):
+		p.pos = p.pos + 1
+		if p.pos < p.length && (*offset(p.input, cvt(i64, p.pos)) == 43 || *offset(p.input, cvt(i64, p.pos)) == 45):
+			p.pos = p.pos + 1
+		if !digit(*offset(p.input, cvt(i64, p.pos))):
+			p.failed = true
+			ret null
+		digits(p)
+	let v: NodePtr = node(super::NUMBER_KIND)
+	v.bytes = offset(p.input, cvt(i64, start))
+	v.length = p.pos - start
+	ret v
+
+F digits(p: *Parser):
+	while p.pos < p.length && digit(*offset(p.input, cvt(i64, p.pos))):
+		p.pos = p.pos + 1
+	ret
+
+F digit(c: u8) -> bool:
+	ret c >= 48 && c <= 57
+
+F digit_nonzero(c: u8) -> bool:
+	ret c >= 49 && c <= 57

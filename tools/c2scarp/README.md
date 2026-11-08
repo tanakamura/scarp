@@ -144,9 +144,9 @@ its tests keep this generation case separate from the executable compiler cases.
 ## Tests
 
 ```sh
-make c2scarp-test
+make test   # c2scarp is one of its suites
 # Or use an already-built compiler:
-python3 tests/c2scarp.py --compiler out/scarpc2/scarpc
+python3 tests/c2scarp.py --compiler out/scarpc
 ```
 
 The suite checks deterministic generation, qualifiers, dependency naming and

@@ -1,0 +1,98 @@
+unit clox
+
+mod chunk
+mod compiler
+mod vm
+F fopen(path: *const char, mode: *const char) -> *void extern "fopen"
+F fread(destination: *void, size: usize, count: usize, stream: *void) -> usize extern "fread"
+F fclose(stream: *void) -> i32 extern "fclose"
+F malloc(bytes: usize) -> *void extern "malloc"
+F memset(destination: *void, value: i32, length: usize) -> *void extern "memset"
+F getrlimit(resource: i32, limits: *u64) -> i32 extern "getrlimit"
+F setrlimit(resource: i32, limits: *u64) -> i32 extern "setrlimit"
+
+F verify(source: *const char, expected: i32) -> bool:
+	let program_memory: *void = malloc(524288)
+	if program_memory == null:
+		ret false
+	let program: *chunk::Chunk = ptrcast(*chunk::Chunk, program_memory)
+	memset(program_memory, 0, 524288)
+	if !compiler::compile(source, program):
+		ret false
+	ret vm::run(program, true) == expected
+
+F rejects(source: *const char) -> bool:
+	let program_memory: *void = malloc(524288)
+	if program_memory == null:
+		ret false
+	let program: *chunk::Chunk = ptrcast(*chunk::Chunk, program_memory)
+	memset(program_memory, 0, 524288)
+	ret !compiler::compile(source, program)
+
+F run_source(source: *const char) -> i32:
+	let program_memory: *void = malloc(524288)
+	if program_memory == null:
+		ret 74
+	let program: *chunk::Chunk = ptrcast(*chunk::Chunk, program_memory)
+	memset(program_memory, 0, 524288)
+	if !compiler::compile(source, program):
+		ret 65
+	ret vm::run(program, false)
+
+F self_test() -> i32:
+	if !verify("50 - 2 * 4;\0".data, 42):
+		ret 70
+	if !verify("-1 + 43;\0".data, 42):
+		ret 71
+	if !verify("(10 + 4) * 3;\0".data, 42):
+		ret 72
+	if !verify("true;\0".data, 1):
+		ret 73
+	if !verify("false;\0".data, 0):
+		ret 74
+	if !verify("nil;\0".data, 0):
+		ret 75
+	if !verify("!false;\0".data, 1):
+		ret 76
+	if !verify("!0;\0".data, 0):
+		ret 77
+	if !rejects("2 + ;\0".data):
+		ret 78
+	if !rejects("var = ;\0".data):
+		ret 79
+	if !verify("print 42;\0".data, 0):
+		ret 80
+	if !verify("print -42;\0".data, 0):
+		ret 81
+	if !verify("print true;\0".data, 0):
+		ret 82
+	if !verify("print false;\0".data, 0):
+		ret 83
+	if !verify("print nil;\0".data, 0):
+		ret 84
+	ret 0
+
+F main(argc: i32, argv: **u8) -> i32 export "main":
+	let stack_limit: [2]u64 = zero([2]u64)
+	if getrlimit(3, &stack_limit[0]) == 0:
+		if stack_limit[0] < 16777216:
+			stack_limit[0] = 16777216
+			setrlimit(3, &stack_limit[0])
+	if argc == 1:
+		ret self_test()
+	if argc != 2:
+		ret 64
+	let input_memory: *void = malloc(524288)
+	if input_memory == null:
+		ret 74
+	let input: *u8 = ptrcast(*u8, input_memory)
+	memset(input_memory, 0, 262144)
+	let stream: *void = fopen(ptrcast(*const char, *offset(argv, 1)), "rb\0".data)
+	if stream == null:
+		ret 74
+	let length: u64 = fread(ptrcast(*void, input), 1, 262143, stream)
+	fclose(stream)
+	if length == 262143:
+		ret 65
+	*offset(input, cvt(i64, length)) = 0
+	ret run_source(input)

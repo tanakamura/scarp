@@ -2,7 +2,7 @@
 """A source rewritten while scarpc builds: the build ends with SourceChanged (exit 2) and writes no object,
 and the cache it fills gives, for the new text, the object of a build with --no-cache. The rewrite lands at
 a point of a long one-thread build, found from a first build's time; a rewrite that misses the build (it
-ended before, or read the new text) is tried again later or sooner. Only scarpc v1 (make scarpc-test)."""
+ended before, or read the new text) is tried again later or sooner. Only scarpc v1 (make test)."""
 import argparse
 from pathlib import Path
 import subprocess

@@ -1,0 +1,67 @@
+unit serializer
+
+use root::Node
+use root::NodePtr
+use root::io::write_byte
+use root::io::write_bytes
+
+pub F write(n: *Node, mode: u32, depth: u32):
+	if n.kind == super::NULL_KIND:
+		write_bytes("null".data, 4)
+		ret
+	if n.kind == super::BOOL_KIND:
+		if n.boolean:
+			write_bytes("true".data, 4)
+		else:
+			write_bytes("false".data, 5)
+		ret
+	if n.kind == super::NUMBER_KIND:
+		write_bytes(n.bytes, n.length)
+		ret
+	if n.kind == super::STRING_KIND:
+		write_byte(34)
+		write_bytes(n.bytes, n.length)
+		write_byte(34)
+		ret
+	let object: bool = n.kind == super::OBJECT_KIND
+	if object:
+		write_byte(123)
+	else:
+		write_byte(91)
+	let child: NodePtr = n.first
+	if child != null && mode == 0:
+		write_byte(10)
+	let first: bool = true
+	while child != null:
+		if !first:
+			write_byte(44)
+			if mode == 0:
+				write_byte(10)
+		first = false
+		if mode == 0:
+			indent(cvt(u32, depth + 1))
+		let current: NodePtr = child
+		if object:
+			write_byte(34)
+			write_bytes(current.key, current.key_length)
+			write_byte(34)
+			write_byte(58)
+			if mode == 0:
+				write_byte(32)
+		write(current, mode, cvt(u32, depth + 1))
+		child = current.next
+	if !first && mode == 0:
+		write_byte(10)
+		indent(depth)
+	if object:
+		write_byte(125)
+	else:
+		write_byte(93)
+	ret
+
+F indent(depth: u32):
+	let i: u32 = 0
+	while i < cvt(u32, depth * 2):
+		write_byte(32)
+		i = cvt(u32, i + 1)
+	ret

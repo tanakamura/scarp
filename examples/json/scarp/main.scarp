@@ -1,0 +1,70 @@
+unit jsonfmt
+
+mod parser
+mod serializer
+pub mod io
+T BytePtr = *u8
+T Memory = *void
+pub T NodePtr = *Node
+
+pub R Node:
+	kind: u32
+	boolean: bool
+	bytes: *const u8
+	length: u64
+	key: *const u8
+	key_length: u64
+	first: *Node
+	last: *Node
+	next: *Node
+
+pub R Parser:
+	input: *const u8
+	length: u64
+	pos: u64
+	failed: bool
+
+C MAX_INPUT: u64 = 33554432
+pub C NULL_KIND: u32 = 0
+pub C BOOL_KIND: u32 = 1
+pub C NUMBER_KIND: u32 = 2
+pub C STRING_KIND: u32 = 3
+pub C ARRAY_KIND: u32 = 4
+pub C OBJECT_KIND: u32 = 5
+
+F main(argc: i32, argv: **u8) -> i32 export "main":
+	if argc < 2:
+		io::usage()
+		ret 2
+	let mode: u32 = 0
+	let path_index: i32 = 1
+	if argc == 3:
+		if io::same(*offset(argv, 1), "--compact\0".data):
+			mode = 1
+		elif io::same(*offset(argv, 1), "--check\0".data):
+			mode = 2
+		else:
+			io::usage()
+			ret 2
+		path_index = 2
+	if argc != cvt(i32, path_index + 1):
+		io::usage()
+		ret 2
+	let length: u64 = 0
+	let input: BytePtr = io::read_file(*offset(argv, cvt(i64, path_index)), &length)
+	if input == null:
+		ret 2
+	*offset(input, cvt(i64, length)) = 0
+	let state: Parser = Parser{input: input, length: length, pos: 0, failed: false}
+	let document: NodePtr = parser::parse(&state)
+	if state.failed || document == null:
+		io::diagnostic(state.pos)
+		ret 1
+	if mode == 2:
+		ret 0
+	serializer::write(document, mode, 0)
+	io::write_byte(10)
+	ret 0
+
+F malloc(bytes: usize) -> Memory extern "malloc"
+F free(p: Memory) extern "free"

@@ -2,7 +2,7 @@
 """The compile cache (docs/implementation_note/scarpc_v1_fastcompile_design.md, "test と検証"): after each
 edit of a small program, a build that takes from the cache gives the object of a build with --no-cache,
 --verify-cache finds every saved fragment equal to the one its Body makes again, and the functions whose
-Body runs (red, in --task-log) are those the edit reaches. Only scarpc v1 has the cache (make scarpc-test)."""
+Body runs (red, in --task-log) are those the edit reaches. Only scarpc v1 has the cache (make test)."""
 import argparse
 from pathlib import Path
 import re

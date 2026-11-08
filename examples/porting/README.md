@@ -5,7 +5,7 @@ Language meaning belongs to the linked SPEC rules. These are combined recipes, s
 normative examples in [specs](../specs/README.md).
 
 The headers use the same Spec/Kind/Expect/Syntax/Tags/Focus/Companion metadata as
-spec examples. `make porting_examples-test` (also in `make test`) checks, compiles,
+spec examples. `python3 tests/porting_examples.py` (also in `make test`) checks, compiles,
 links and runs every recipe with the shared spec-case runner. A nonzero exit is a
 failure. `out/porting-examples.json` records commands and diagnostic output.
 

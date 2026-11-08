@@ -1,0 +1,39 @@
+unit program_runtime
+
+T byte_ptr = *u8
+T u64_ptr = *u64
+T byte_ptr_ptr = *byte_ptr
+T u32_ptr = *u32
+T i32_ptr = *i32
+
+F strdata(s: []const char) -> byte_ptr:
+	ret ptrcast(byte_ptr, s.data)
+
+F scarp_print_i64(value: i64) export "scarp_print_i64":
+	if value < 0:
+		putchar(45)
+		scarp_print_u64(0 - cvt(u64, value))
+	else:
+		scarp_print_u64(cvt(u64, value))
+	ret
+
+F scarp_print_u64(value: u64) export "scarp_print_u64":
+	if value >= 10:
+		scarp_print_u64(value / 10)
+	putchar(cvt(i32, value % 10 + 48))
+	ret
+
+F scarp_print_char(character: i32) export "scarp_print_char":
+	putchar(character)
+	ret
+
+F scarp_newline() export "scarp_newline":
+	putchar(10)
+	ret
+
+F scarp_exit(status: i32) export "scarp_exit":
+	exit(status)
+	ret
+
+F putchar(character: i32) -> i32 extern "putchar"
+F exit(status: i32) extern "exit"

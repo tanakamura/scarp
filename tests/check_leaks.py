@@ -4,7 +4,7 @@ takes is given back by its owner when the run ends. Each command runs with --che
 when something is still held) and --poison-free (which fills what is given back, so that a use after it breaks),
 and must end as it does without them: the spec examples checked and built, scarpc itself built on 1 and 8 threads,
 with and without the cache, -S, --verify-debug, and the tools (refs, stmt, debug, fmt). Only scarpc v1 has the
-layer (make scarpc-test)."""
+layer (make test)."""
 import argparse
 from pathlib import Path
 import subprocess

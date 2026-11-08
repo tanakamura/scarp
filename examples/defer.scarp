@@ -1,0 +1,50 @@
+# defer at the end of blocks, on ret from nested loops, with break and continue, and in loops.
+unit defer_example
+
+V depth: i64
+V log: i64
+
+F record(digit: i64):
+	log = log * 10 + digit
+
+F main() -> i32 export "main":
+	if find(3) != 7 || log != 221:
+		ret 1
+	log = 0
+	if find(9) != -1 || log != 21:
+		ret 2
+	if depth != 0:
+		ret 3
+	log = 0
+	if sum_odd(6) != 9 || log != 123456:
+		ret 4
+	ret 0
+
+# A ret from inside two loops runs the bodies of both loop bodies, then the function's.
+F find(wanted: i64) -> i64:
+	depth = depth + 1
+	defer depth = depth - 1
+	defer record(1)
+	let row: i64 = 0
+	while row < 3:
+		defer record(2)
+		let column: i64 = 0
+		while column < 3:
+			if row * 3 + column == wanted + 4:
+				ret wanted + 4
+			column = column + 1
+		row = row + 1
+		log = 0
+	ret -1
+
+# continue and the end of an iteration both run the iteration's body.
+F sum_odd(limit: i64) -> i64:
+	let i: i64 = 0
+	let total: i64 = 0
+	while i < limit:
+		i = i + 1
+		defer record(i)
+		if i % 2 == 0:
+			continue
+		total = total + i
+	ret total

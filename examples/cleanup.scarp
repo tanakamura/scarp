@@ -1,0 +1,51 @@
+# Releasing resources on every path with defer.
+# main copies cleanup-input.bin to cleanup-output.bin in the working directory.
+unit cleanup_example
+
+R File
+T Memory = *void
+C BUFFER_BYTES: usize = 4096
+C FAILED: i32 = 1
+C OK: i32 = 0
+
+F main() -> i32 export "main":
+	ret copy_file("cleanup-input.bin\0".data, "cleanup-output.bin\0".data)
+
+# Each defer follows the acquisition it releases, so a failure releases only what was taken,
+# in reverse order. A close error of the output turns the result into FAILED.
+F copy_file(input_path: *const char, output_path: *const char) -> i32:
+	let input_file = fopen(input_path, "rb\0".data)
+	if input_file == null:
+		ret FAILED
+	defer fclose(input_file)
+	let buffer = malloc(BUFFER_BYTES)
+	if buffer == null:
+		ret FAILED
+	defer free(buffer)
+	let output_file = fopen(output_path, "wb\0".data)
+	if output_file == null:
+		ret FAILED
+	let result: i32 = copy_all(input_file, output_file, buffer)
+	if fclose(output_file) != 0:
+		result = FAILED
+	ret result
+
+F copy_all(input_file: *File, output_file: *File, buffer: Memory) -> i32:
+	while true:
+		let read_count: usize = fread(buffer, 1, BUFFER_BYTES, input_file)
+		if read_count > 0:
+			let output_memory: *const u8 = ptrcast(*const u8, buffer)
+			if fwrite(output_memory, 1, read_count, output_file) != read_count:
+				ret FAILED
+		if read_count < BUFFER_BYTES:
+			if ferror(input_file) != 0:
+				ret FAILED
+			ret OK
+
+F fopen(path: *const char, mode: *const char) -> *File extern "fopen"
+F malloc(bytes: usize) -> Memory extern "malloc"
+F free(allocation: Memory) extern "free"
+F fread(data: Memory, size: usize, count: usize, file: *File) -> usize extern "fread"
+F fwrite(data: *const u8, size: usize, count: usize, file: *File) -> usize extern "fwrite"
+F ferror(file: *File) -> i32 extern "ferror"
+F fclose(file: *File) -> i32 extern "fclose"
