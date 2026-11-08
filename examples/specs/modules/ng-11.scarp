@@ -1,0 +1,13 @@
+# Spec: SPEC-static-if
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: static_if, conditional, bool
+# Focus: A condition is a bool constant; an integer constant alone is not one.
+unit spec_example
+
+C DEBUG = 1
+
+static_if DEBUG:
+	F debug() -> i32:
+		ret 1

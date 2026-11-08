@@ -1,0 +1,90 @@
+unit control_test
+
+F scarp_print_i64(p0: i64) extern "scarp_print_i64"
+F scarp_newline() extern "scarp_newline"
+
+F f10(p0: i64) -> bool:
+	let v0: i64 = p0
+	if v0 == 0:
+		ret true
+	ret f11(v0 - 1)
+
+F f11(p0: i64) -> bool:
+	let v0: i64 = p0
+	if v0 == 0:
+		ret false
+	ret f10(v0 - 1)
+
+F f12(p0: i64) -> i64:
+	let v0: i64 = p0
+	let v1: i64 = 0
+	let v2: i64 = 1
+	while v2 < v0:
+		v2 = v2 + 1
+		if v2 < 2:
+			continue
+		let v3: i64 = 2
+		let v4: bool = true
+		while v3 * v3 <= v2:
+			if v2 % v3 == 0:
+				v4 = false
+				break
+			v3 = v3 + 1
+		if v4 && v2 < v0:
+			v1 = v1 + 1
+	ret v1
+
+F f13(p0: i64) -> i64:
+	let v0: i64 = p0
+	let v1: i64 = 0
+	while true:
+		if v1 * v1 > v0:
+			ret v1
+		v1 = v1 + 1
+
+F f14(p0: i64) -> i64:
+	let v0: i64 = p0
+	if v0 < 0:
+		ret -1
+	elif v0 == 0:
+		ret 0
+	elif v0 < 100:
+		ret 1
+	else:
+		ret 2
+
+F f15(p0: i64, p1: i64) -> i64:
+	let v0: i64 = p0
+	let v1: i64 = p1
+	let v2: i64 = 0
+	while v0 != 1:
+		if v0 & 1 == 0:
+			v0 = v0 / 2
+		else:
+			v0 = v0 * 3 + 1
+		v2 = v2 + v1
+	ret v2
+
+F main() -> i32 export "main":
+	if f10(10):
+		scarp_print_i64(1)
+	else:
+		scarp_print_i64(0)
+	scarp_newline()
+	if f11(7):
+		scarp_print_i64(1)
+	else:
+		scarp_print_i64(0)
+	scarp_newline()
+	scarp_print_i64(f12(100))
+	scarp_newline()
+	scarp_print_i64(f13(1000))
+	scarp_newline()
+	scarp_print_i64(f14(-5))
+	scarp_print_i64(f14(0))
+	scarp_print_i64(f14(50))
+	scarp_print_i64(f14(500))
+	scarp_newline()
+	scarp_print_i64(f15(27, 1))
+	scarp_newline()
+	ret 0

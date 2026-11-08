@@ -1,0 +1,62 @@
+# Fannkuch-redux (Computer Language Benchmarks Game), one thread: the checksum and the most flips.
+unit fannkuch_redux
+
+C N: u64 = 10
+
+F main() -> i32 export "main":
+	let perm: [16]u64 = zero([16]u64)
+	let perm1: [16]u64 = zero([16]u64)
+	let count: [16]u64 = zero([16]u64)
+	let max_flips: u64 = 0
+	let checksum: i64 = 0
+	let perm_count: u64 = 0
+	let i: u64 = 0
+	while i < N:
+		perm1[i] = i
+		i = i + 1
+	let r: u64 = N
+	while true:
+		while r != 1:
+			count[r - 1] = r
+			r = r - 1
+		i = 0
+		while i < N:
+			perm[i] = perm1[i]
+			i = i + 1
+		let flips: u64 = 0
+		let k: u64 = perm[0]
+		while k != 0:
+			let lo: u64 = 0
+			let hi: u64 = k
+			while lo < hi:
+				let t: u64 = perm[lo]
+				perm[lo] = perm[hi]
+				perm[hi] = t
+				lo = lo + 1
+				hi = hi - 1
+			flips = flips + 1
+			k = perm[0]
+		if flips > max_flips:
+			max_flips = flips
+		if perm_count % 2 == 0:
+			checksum = checksum + cvt(i64, flips)
+		else:
+			checksum = checksum - cvt(i64, flips)
+		while true:
+			if r == N:
+				printf("%lld\nPfannkuchen(%d) = %lld\n\0".data, checksum, N, max_flips)
+				ret 0
+			let perm0: u64 = perm1[0]
+			i = 0
+			while i < r:
+				perm1[i] = perm1[i + 1]
+				i = i + 1
+			perm1[r] = perm0
+			count[r] = count[r] - 1
+			if count[r] > 0:
+				break
+			r = r + 1
+		perm_count = perm_count + 1
+	ret 0
+
+F printf(format: *const char, ...) -> i32 extern "printf"

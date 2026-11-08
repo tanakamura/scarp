@@ -1,0 +1,12 @@
+# Spec: SPEC-aggregate-aref
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: storage, aref
+# Focus: A stored value that is not an array, slice or pointer cannot be indexed.
+# Pair: ok-3.scarp
+unit spec_example
+
+F main() -> i32 export "main":
+	let number: i32 = 42
+	ret number[0]

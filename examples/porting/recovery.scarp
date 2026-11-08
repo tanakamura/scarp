@@ -1,0 +1,26 @@
+# Spec: SPEC-attribute-returns-twice
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: returns_twice, noreturn, lifetime, recovery
+# Focus: Keep a glibc x86-64 recovery buffer and its invocation live until protected work finishes.
+# Companion: linux-layout.c
+unit recovery
+
+R Jump:
+	words: [25]u64
+
+F save(context: *Jump) -> i32 attr(returns_twice) extern "_setjmp"
+F jump(context: *Jump, status: i32) attr(noreturn) extern "longjmp"
+
+F protected_work(context: *Jump):
+	jump(context, 2)
+
+F main() -> i32 export "main":
+	let context: Jump = zero(Jump)
+	let status: i32 = save(&context)
+	if status == 0:
+		protected_work(&context)
+	if status != 2:
+		ret 1
+	ret 0

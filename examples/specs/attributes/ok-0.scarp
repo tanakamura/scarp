@@ -1,0 +1,19 @@
+# Spec: SPEC-attribute-returns-twice
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: returns_twice, lifetime, return
+# Focus: A second return resumes the same live call and initializes its result again.
+# Companion: returns_twice.c
+unit spec_example
+
+R Context
+V context: Context extern "spec_context"
+F save(p: *Context) -> i32 attr(returns_twice) extern "_setjmp"
+F resume() attr(noreturn) extern "spec_resume"
+
+F main() -> i32 export "main":
+	let status: i32 = save(&context)
+	if status == 0:
+		resume()
+	ret cvt(i32, status - 2)

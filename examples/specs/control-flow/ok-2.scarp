@@ -1,0 +1,20 @@
+# Spec: SPEC-flow-lifetime
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: lifetime, while, defer, initialization
+# Focus: A while body is entered anew each iteration: its let starts a new lifetime, and the body's defer reads that iteration's local at the iteration's end.
+unit spec_example
+
+V trace: i64
+
+F main() -> i32 export "main":
+	let i: i64 = 0
+	while i < 3:
+		i = i + 1
+		let square = i * i
+		defer trace = trace * 10 + square
+		square = square - 1
+	if trace != 38:
+		ret 1
+	ret 0

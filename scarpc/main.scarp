@@ -1,0 +1,177 @@
+unit main
+
+# Port of bootstrap/go/main.go: a thin entry that runs the CLI (compiler.scarp) and exits with its status.
+
+mod base
+mod syntax
+mod check
+mod ir
+mod backend
+mod build
+mod query
+
+# USES-BEGIN
+use base::Arena
+use base::Buf
+use base::Err
+use base::MEM_PROGRAM
+use base::Str
+use base::Vec
+use base::arena_alloc
+use base::arena_free
+use base::arena_new
+use base::buf_byte
+use base::buf_bytes_of
+use base::buf_free
+use base::buf_hex
+use base::buf_int
+use base::buf_new
+use base::buf_str
+use base::buf_text
+use base::buf_uint
+use base::cstr
+use base::err_is
+use base::err_none
+use base::getwd
+use base::heap_buf_new
+use base::imax
+use base::imin
+use base::itoa
+use base::mem_gives_back
+use base::mem_held
+use base::mem_report
+use base::mem_set_counting
+use base::mem_set_give_back
+use base::mem_set_poison
+use base::mem_stats_json
+use base::read_file
+use base::realpath
+use base::slen
+use base::str_cat
+use base::str_cat3
+use base::str_count
+use base::str_empty
+use base::str_eq
+use base::str_from
+use base::str_has_prefix
+use base::str_index_byte
+use base::str_last_index_byte
+use base::str_split
+use base::str_sub
+use base::str_trim_right
+use base::str_trim_suffix
+use base::vec_at
+use base::vec_new
+use base::vec_push
+use check::Diagnostic
+use check::Token
+use check::VProgram
+use check::VSource
+use check::is_diag
+use check::path_clean
+use check::path_dir
+use check::type_arena_free
+use check::vcontext
+use check::width
+use build::frontend_build
+use build::frontend_format
+use build::frontend_free
+use build::frontend_sources_checked
+use build::sched_log
+use build::sched_trace_events
+use build::vsources_unchanged
+use query::JArr
+use query::JObj
+use query::JVal
+use query::Query
+use query::jarr_new
+use query::jarr_val
+use query::jobj_get
+use query::jobj_new
+use query::jobj_set
+use query::jobj_val
+use query::json_marshal
+use query::jstr
+use query::query_add
+use query::query_answer
+use query::query_new
+use query::req_number
+use query::req_str
+use query::utoa_hex
+# USES-END
+
+
+source compiler
+source query
+
+# main runs the CLI with an arena of its own. With --check-leaks (any command) it gives back all it holds at the end
+# and checks that every byte taken was given back; --poison-free fills what is given back with a fixed byte, and gives
+# back all at the end too. Otherwise the process's exit gives the memory back.
+F main(argc: i32, argv: **u8) -> i32 export "main":
+	raise_stack_limit()
+	let check_leaks = false
+	let poison = false
+	let stats = false
+	let i: isize = 1
+	while i < cvt(isize, argc):
+		let flag = arg_text(*offset(argv, i))
+		if str_eq(flag, "--poison-free"):
+			mem_set_poison(true)
+			poison = true
+		if str_eq(flag, "--check-leaks"):
+			check_leaks = true
+		if str_eq(flag, "--stats"):
+			stats = true
+		i = i + 1
+	# The memory is counted only for what reads the counts.
+	mem_set_counting(check_leaks || stats)
+	let mem = arena_new(MEM_PROGRAM)
+	let args: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+	i = 1
+	while i < cvt(isize, argc):
+		let arg = arg_text(*offset(argv, i))
+		if !str_eq(arg, "--poison-free") && !str_eq(arg, "--check-leaks"):
+			vec_push(&args, &arg)
+		i = i + 1
+	mem_set_give_back(check_leaks || poison)
+	let status = main_entry(mem, args)
+	if !mem_gives_back():
+		exit(cvt(i32, status))
+	arena_free(mem)
+	type_arena_free()
+	if check_leaks && mem_held() != 0:
+		let report = heap_buf_new()
+		buf_str(&report, "scarpc: memory not given back: ")
+		mem_report(&report)
+		buf_byte(&report, 10)
+		write(2, ptrcast(*const u8, report.data), cvt(usize, report.len))
+		exit(3)
+	exit(cvt(i32, status))
+	ret 0
+
+
+F exit(status: i32) attr(noreturn) extern "exit"
+
+F strlen_main(s: *const u8) -> usize extern "strlen"
+
+# arg_text is one NUL-terminated command-line argument (argv lives as long as the process).
+F arg_text(p: *u8) -> Str:
+	let made_arg = []const char{len: strlen_main(p), data: ptrcast(*const char, p)}
+	ret made_arg
+
+F getrlimit(resource: i32, limit: *u64) -> i32 extern "getrlimit"
+F setrlimit(resource: i32, limit: *u64) -> i32 extern "setrlimit"
+
+# raise_stack_limit raises the soft stack limit to 1 GiB (or the hard limit): the parser and checker recurse
+# once per nesting level, with large frames, so a deep expression needs more than the default 8 MiB.
+F raise_stack_limit():
+	let lim = zero([2]u64)
+	if getrlimit(3, &lim[0]) != 0:
+		ret
+	let want: u64 = 1073741824
+	if lim[1] < want:
+		want = lim[1]
+	if lim[0] < want:
+		lim[0] = want
+		setrlimit(3, &lim[0])
+	ret

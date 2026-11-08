@@ -1,0 +1,48 @@
+# Spec: SPEC-values-access
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: storage, get, set, pointer, field, array, view
+# Focus: Exercise each binding/access row in the first-page guide.
+unit access
+
+R Pair:
+	item: i32
+
+F read(value: i32, p: *Pair, v: ^Pair) -> i32:
+	p.item = cvt(i32, p.item + value)
+	ret (^v).item
+
+F main() -> i32 export "main":
+	let initial: i32 = 40
+	let counter: i32 = initial
+	let address: *i32 = &counter
+	*address = cvt(i32, *address + 1)
+	let saved: *i32 = address
+	*saved = cvt(i32, *saved + 1)
+	if counter != 42:
+		ret 1
+	let pair: Pair = Pair{item: 1}
+	let pair_address: *Pair = &pair
+	let frozen: Pair = pair
+	let observed: ^Pair = $@frozen
+	if read(initial, pair_address, observed) != frozen.item:
+		ret 2
+	if pair.item != 41:
+		ret 3
+	let field_address: *i32 = &pair.item
+	*field_address = 42
+	let items: [2]i32 = zero([2]i32)
+	items[0] = pair.item
+	let element: *i32 = &items[0]
+	if *element != 42:
+		ret 4
+	let descriptor: []i32 = []i32{10, 20}
+	descriptor[1] = 42
+	let pointer: *i32 = descriptor.data
+	if pointer[1] != 42:
+		ret 5
+	let values: [2]i32 = items
+	if values[0] != 42:
+		ret 6
+	ret 0

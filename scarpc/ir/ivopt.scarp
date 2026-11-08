@@ -1,0 +1,386 @@
+unit
+
+# Induction-variable strength reduction (iter1/optimization-001-go/ivopt.go). In a loop with a preheader and one
+# latch, an 8-byte value that is an affine function inv + i * s of a basic induction variable i (a header phi
+# stepping by a constant) becomes a new induction variable that starts at inv + init * s and steps by s * step.
+# 8-byte integer and pointer arithmetic wraps modulo 2^64, so the identities hold exactly.
+
+# Form is an affine form: c0 + scale * iv + the sum of terms[k] * coefs[k] (invariant values). ops counts the loop's
+# operations it replaces; mul says it holds a product or a shift no memory operand can express.
+pub R Form:
+	iv: *IrValue
+	scale: i64
+	c0: i64
+	terms: Vec[*IrValue]
+	coefs: Vec[i64]
+	ops: isize
+	mul: bool
+
+pub R IvLoop:
+	f: *IrFunc
+	l: *Loop
+	ivs: Vec[*IrValue]
+	inits: Vec[*IrValue]
+	steps: Vec[i64]
+	memo: Vec[*Form]
+	done: Vec[bool]
+	visiting: Vec[bool]
+
+pub F iv_form_new(f: *IrFunc) -> *Form:
+	let a = ptrcast(*Form, arena_alloc(f.arena, sizeof(Form)))
+	a.terms = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	a.coefs = vec_new(f.arena, cvt(isize, sizeof(i64)))
+	ret a
+
+pub F iv_add_term(a: *Form, v: *IrValue, coef: i64):
+	let i: isize = 0
+	while i < a.terms.len:
+		if a.terms.data[i] == v:
+			let c = &a.coefs.data[i]
+			*c = *c + coef
+			ret
+		i = i + 1
+	vec_push(&a.terms, &v)
+	vec_push(&a.coefs, &coef)
+	ret
+
+pub F iv_combine(f: *IrFunc, x: *Form, y: *Form, sign: i64) -> *Form:
+	if x == null || y == null:
+		ret null
+	if x.iv != null && y.iv != null && x.iv != y.iv:
+		ret null
+	let r = iv_form_new(f)
+	r.iv = x.iv
+	if r.iv == null:
+		r.iv = y.iv
+	r.scale = x.scale + sign * y.scale
+	r.c0 = x.c0 + sign * y.c0
+	r.ops = x.ops + y.ops + 1
+	r.mul = x.mul || y.mul
+	let i: isize = 0
+	while i < x.terms.len:
+		iv_add_term(r, x.terms.data[i], x.coefs.data[i])
+		i = i + 1
+	i = 0
+	while i < y.terms.len:
+		iv_add_term(r, y.terms.data[i], sign * y.coefs.data[i])
+		i = i + 1
+	ret r
+
+pub F iv_scale(f: *IrFunc, x: *Form, c: i64, mul: bool) -> *Form:
+	if x == null:
+		ret null
+	let r = iv_form_new(f)
+	r.iv = x.iv
+	r.scale = x.scale * c
+	r.c0 = x.c0 * c
+	r.ops = x.ops + 1
+	r.mul = x.mul || mul
+	let i: isize = 0
+	while i < x.terms.len:
+		iv_add_term(r, x.terms.data[i], x.coefs.data[i] * c)
+		i = i + 1
+	ret r
+
+pub F iv_in_loop(l: *Loop, v: *IrValue) -> bool:
+	ret !opt_location(v) && opt_in_loop(l, v.block)
+
+pub F iv_index(il: *IvLoop, v: *IrValue) -> isize:
+	let i: isize = 0
+	while i < il.ivs.len:
+		if il.ivs.data[i] == v:
+			ret i
+		i = i + 1
+	ret -1
+
+# iv_form is v's affine form in the loop, or null.
+pub F iv_form(il: *IvLoop, v: *IrValue) -> *Form:
+	if v.id < il.done.len && il.done.data[v.id]:
+		ret il.memo.data[v.id]
+	if v.id >= il.done.len || il.visiting.data[v.id]:
+		ret null
+	il.visiting.data[v.id] = true
+	let f = il.f
+	let r: *Form = null
+	let wide = !ik_float(v.kind) && ik_width(v.kind) == 8
+	if v.op == IR_CONST:
+		if !ik_float(v.kind):
+			r = iv_form_new(f)
+			r.c0 = v.aux
+	elif !iv_in_loop(il.l, v):
+		if wide:
+			r = iv_form_new(f)
+			iv_add_term(r, v, 1)
+	elif iv_index(il, v) >= 0:
+		r = iv_form_new(f)
+		r.iv = v
+		r.scale = 1
+	elif !wide:
+		r = null
+	elif v.op == IR_ADD:
+		r = iv_combine(f, iv_form(il, inline ir_arg(v, 0)), iv_form(il, inline ir_arg(v, 1)), 1)
+	elif v.op == IR_SUB:
+		r = iv_combine(f, iv_form(il, inline ir_arg(v, 0)), iv_form(il, inline ir_arg(v, 1)), -1)
+	elif v.op == IR_OFF_PTR:
+		let x = iv_form(il, inline ir_arg(v, 0))
+		if x != null:
+			r = iv_scale(f, x, 1, false)
+			r.c0 = r.c0 + v.aux
+	elif v.op == IR_MUL && inline ir_arg(v, 1).op == IR_CONST:
+		r = iv_scale(f, iv_form(il, inline ir_arg(v, 0)), inline ir_arg(v, 1).aux, true)
+	elif v.op == IR_SHL && inline ir_arg(v, 1).op == IR_CONST && inline ir_arg(v, 1).aux >= 0 && inline ir_arg(v, 1).aux < 63:
+		let c = inline ir_arg(v, 1).aux
+		r = iv_scale(f, iv_form(il, inline ir_arg(v, 0)), cvt(i64, cvt(u64, 1) << cvt(u64, c)), c > 3)
+	il.visiting.data[v.id] = false
+	il.done.data[v.id] = true
+	il.memo.data[v.id] = r
+	ret r
+
+pub F iv_affine_op(v: *IrValue) -> bool:
+	ret v.op == IR_ADD || v.op == IR_SUB || v.op == IR_OFF_PTR || v.op == IR_MUL || v.op == IR_SHL
+
+pub F opt_ivopt(f: *IrFunc) -> bool:
+	ssa_dominators(f)
+	let loops = opt_loops(f)
+	let changed = false
+	let i: isize = 0
+	while i < loops.len:
+		if iv_reduce(f, loops.data[i]):
+			changed = true
+		i = i + 1
+	if changed:
+		ssa_copy_prop(f)
+		ssa_dce(f)
+	ret changed
+
+# iv_reduce reduces the affine values of loop l; it reports a change.
+pub F iv_reduce(f: *IrFunc, l: *Loop) -> bool:
+	let h = l.header
+	let latch: *IrBlock = null
+	let pre: *IrBlock = null
+	let p: isize = 0
+	while p < h.preds.len:
+		let pred = h.preds.data[p]
+		p = p + 1
+		if opt_in_loop(l, pred):
+			if latch != null:
+				ret false
+			latch = pred
+		else:
+			if pre != null:
+				ret false
+			pre = pred
+	if latch == null || pre == null || pre.succs.len != 1 || latch.kind == BK_RET:
+		ret false
+	let pi = ssa_pred_index(h, pre)
+	let li = ssa_pred_index(h, latch)
+	let n = f.next_id
+	let il = IvLoop{f: f, l: l, ivs: vec_new(f.arena, cvt(isize, sizeof(*IrValue))), inits: vec_new(f.arena, cvt(isize, sizeof(*IrValue))),
+		steps: vec_new(f.arena, cvt(isize, sizeof(i64))), memo: vec_new(f.arena, cvt(isize, sizeof(*Form))),
+		done: vec_new(f.arena, cvt(isize, sizeof(bool))), visiting: vec_new(f.arena, cvt(isize, sizeof(bool)))}
+	let k: isize = 0
+	while k < h.values.len && (h.values.data[k]).op == IR_PHI:
+		let phi = h.values.data[k]
+		k = k + 1
+		if ik_float(phi.kind) || ik_width(phi.kind) != 8:
+			continue
+		let next = inline ir_arg(phi, li)
+		let step: i64 = 0
+		let ok = false
+		if next.op == IR_ADD && inline ir_arg(next, 0) == phi && inline ir_arg(next, 1).op == IR_CONST:
+			step = inline ir_arg(next, 1).aux
+			ok = true
+		if next.op == IR_OFF_PTR && inline ir_arg(next, 0) == phi:
+			step = next.aux
+			ok = true
+		if ok:
+			vec_push(&il.ivs, &phi)
+			vec_push(&il.inits, &phi.args.data[pi])
+			vec_push(&il.steps, &step)
+	if il.ivs.len == 0:
+		ret false
+	k = 0
+	while k < n:
+		let none: *Form = null
+		let no = false
+		vec_push(&il.memo, &none)
+		vec_push(&il.done, &no)
+		vec_push(&il.visiting, &no)
+		k = k + 1
+	# Who uses each value: inside the loop, by a value that is no affine operation of the induction variable (or by
+	# a branch); outside the loop at all.
+	let ends: Vec[bool] = vec_new(f.arena, cvt(isize, sizeof(bool)))
+	let outside: Vec[bool] = vec_new(f.arena, cvt(isize, sizeof(bool)))
+	k = 0
+	while k < n:
+		let no = false
+		vec_push(&ends, &no)
+		vec_push(&outside, &no)
+		k = k + 1
+	let body: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	let bi: isize = 0
+	while bi < f.blocks.len:
+		let b = f.blocks.data[bi]
+		bi = bi + 1
+		let inside = opt_in_loop(l, b)
+		let vi: isize = 0
+		while vi < b.values.len:
+			let v = b.values.data[vi]
+			vi = vi + 1
+			if inside:
+				vec_push(&body, &v)
+			let a: isize = 0
+			while a < v.args.len:
+				let x = inline ir_arg(v, a)
+				a = a + 1
+				if x.id >= n:
+					continue
+				if !inside:
+					outside.data[x.id] = true
+				elif !iv_affine_op(v) || iv_form(&il, v) == null || (iv_form(&il, v)).iv == null:
+					ends.data[x.id] = true
+		if b.control != null && b.control.id < n:
+			ends.data[b.control.id] = true
+			if !inside:
+				outside.data[b.control.id] = true
+		let r: isize = 0
+		while r < b.rets.len:
+			let rv = b.rets.data[r]
+			r = r + 1
+			if rv.id < n:
+				ends.data[rv.id] = true
+				outside.data[rv.id] = true
+	# The roots: the largest affine values that are worth a register of their own.
+	let roots: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	k = 0
+	while k < body.len && roots.len < 8:
+		let v = body.data[k]
+		k = k + 1
+		if !iv_affine_op(v) || v.id >= n || outside.data[v.id] || !ends.data[v.id]:
+			continue
+		let a = iv_form(&il, v)
+		if a == null || a.iv == null || a.scale == 0 || a.terms.len > 3 || !(a.mul || a.ops >= 3):
+			continue
+		vec_push(&roots, &v)
+	if roots.len == 0:
+		ret false
+	let made: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	k = 0
+	while k < roots.len:
+		let v = roots.data[k]
+		k = k + 1
+		let a = iv_form(&il, v)
+		# The same induction variable plus a constant: an offset of one already made.
+		let reused = false
+		let m: isize = 0
+		while m < made.len && !reused:
+			let other = made.data[m]
+			m = m + 1
+			if other == null:
+				continue
+			let b = iv_form(&il, roots.data[m - 1])
+			if iv_same_shape(a, b):
+				let delta = a.c0 - b.c0
+				iv_rewrite(f, v, other, delta)
+				reused = true
+		if reused:
+			let none: *IrValue = null
+			vec_push(&made, &none)
+			continue
+		let x = iv_index(&il, a.iv)
+		let init = il.inits.data[x]
+		let step = il.steps.data[x]
+		# The start: the terms, init * scale and c0, in the preheader.
+		let acc: *IrValue = null
+		let t: isize = 0
+		while t < a.terms.len:
+			let term = a.terms.data[t]
+			let coef = a.coefs.data[t]
+			t = t + 1
+			if coef == 1:
+				acc = iv_sum(f, pre, v, acc, term)
+			elif coef != 0:
+				acc = iv_sum(f, pre, v, acc, iv_emit2(f, pre, v, IR_MUL, IK_U64, term, iv_const(f, v, cvt(u64, coef))))
+		acc = iv_sum(f, pre, v, acc, iv_emit2(f, pre, v, IR_MUL, IK_U64, init, iv_const(f, v, cvt(u64, a.scale))))
+		if a.c0 != 0:
+			acc = iv_sum(f, pre, v, acc, iv_const(f, v, cvt(u64, a.c0)))
+		if acc.kind != v.kind:
+			acc = iv_emit1(f, pre, v, IR_EXT, v.kind, acc)
+		let phi = ir_value_new(f, IR_PHI, v.kind)
+		phi.block = h
+		phi.ctx = h.ctx
+		p = 0
+		while p < h.preds.len:
+			let none: *IrValue = null
+			vec_push(&phi.args, &none)
+			p = p + 1
+		let phis: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+		vec_push(&phis, &phi)
+		let q: isize = 0
+		while q < h.values.len:
+			vec_push(&phis, &h.values.data[q])
+			q = q + 1
+		h.values = phis
+		let next = iv_emit2(f, latch, v, IR_ADD, v.kind, phi, iv_const(f, v, cvt(u64, a.scale * step)))
+		phi.args.data[pi] = acc
+		phi.args.data[li] = next
+		opt_copy(v, phi)
+		vec_push(&made, &phi)
+	ret true
+
+pub F iv_same_shape(a: *Form, b: *Form) -> bool:
+	if a.iv != b.iv || a.scale != b.scale || a.terms.len != b.terms.len:
+		ret false
+	let i: isize = 0
+	while i < a.terms.len:
+		if a.terms.data[i] != b.terms.data[i] || a.coefs.data[i] != b.coefs.data[i]:
+			ret false
+		i = i + 1
+	ret true
+
+# iv_rewrite makes v the induction variable phi plus delta.
+pub F iv_rewrite(f: *IrFunc, v: *IrValue, phi: *IrValue, delta: i64):
+	if delta == 0:
+		opt_copy(v, phi)
+		ret
+	if v.kind == IK_PTR && isel_fits32(delta):
+		opt_copy(v, phi)
+		v.op = IR_OFF_PTR
+		v.aux = delta
+		ret
+	opt_copy(v, phi)
+	v.op = IR_ADD
+	let c = iv_const(f, v, cvt(u64, delta))
+	vec_push(&v.args, &c)
+	ret
+
+pub F iv_const(f: *IrFunc, model: *IrValue, bits: u64) -> *IrValue:
+	let c = ir_value_new(f, IR_CONST, IK_U64)
+	c.aux = cvt(i64, bits)
+	c.block = model.block
+	c.node = model.node
+	c.ctx = model.ctx
+	ret c
+
+pub F iv_emit1(f: *IrFunc, b: *IrBlock, model: *IrValue, op: isize, kind: isize, x: *IrValue) -> *IrValue:
+	let v = ir_value_new(f, op, kind)
+	v.block = b
+	v.node = model.node
+	v.ctx = model.ctx
+	vec_push(&v.args, &x)
+	vec_push(&b.values, &v)
+	ret v
+
+pub F iv_emit2(f: *IrFunc, b: *IrBlock, model: *IrValue, op: isize, kind: isize, x: *IrValue, y: *IrValue) -> *IrValue:
+	let v = iv_emit1(f, b, model, op, kind, x)
+	vec_push(&v.args, &y)
+	ret v
+
+# iv_sum is acc + x in block b (x when there is no acc yet); a pointer makes the sum a pointer.
+pub F iv_sum(f: *IrFunc, b: *IrBlock, model: *IrValue, acc: *IrValue, x: *IrValue) -> *IrValue:
+	if acc == null:
+		ret x
+	let kind = IK_U64
+	if acc.kind == IK_PTR || x.kind == IK_PTR:
+		kind = IK_PTR
+	ret iv_emit2(f, b, model, IR_ADD, kind, acc, x)

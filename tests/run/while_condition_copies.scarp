@@ -1,0 +1,29 @@
+# Each test of a while condition is its own block: the copies of the record and
+# string arguments it passes end at the next test, so a long loop keeps a flat stack.
+unit while_condition_copies
+
+F scarp_print_i64(p0: i64) extern "scarp_print_i64"
+F scarp_newline() extern "scarp_newline"
+
+R Pair:
+	a: i64
+	b: i64
+
+F below(p: Pair, limit: i64) -> bool:
+	ret p.a + p.b < limit
+
+F short(s: []const u8, n: i64) -> bool:
+	ret n < cvt(i64, s.len) + 20000000
+
+F main() -> i32 export "main":
+	let p: Pair = zero(Pair)
+	let n: i64 = 0
+	while below(p, 20000000) && short("abc", n):
+		p.a = p.a + 1
+		n = n + 1
+		if n % 7 == 0:
+			continue
+		p.b = p.b
+	scarp_print_i64(n)
+	scarp_newline()
+	ret 0

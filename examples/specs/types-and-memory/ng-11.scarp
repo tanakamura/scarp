@@ -1,0 +1,16 @@
+# Spec: SPEC-types-enums
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: enum, variant
+# Focus: A variant is named through its enum.
+# Pair: ok-6.scarp
+unit spec_example
+
+E Color:
+	RED
+	GREEN
+	BLUE
+
+F f() -> Color:
+	ret RED

@@ -1,0 +1,12 @@
+# Spec: SPEC-memory-pointers
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: pointer, ptrcast, string, type
+# Focus: A string slice is not a data pointer for ptrcast.
+# Pair: ok-0.scarp
+unit spec_example
+
+F main() -> i32 export "main":
+	let p: *const char = ptrcast(*const char, "abc")
+	ret 0

@@ -1,0 +1,15 @@
+# Spec: SPEC-flow-defer
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: defer, scope, name
+# Focus: The body names the locals of the defer statement's position; a let after it is not one of them.
+unit spec_example
+
+F free(p: *void) extern "free"
+F malloc(n: usize) -> *void extern "malloc"
+
+F main() -> i32 export "main":
+	defer free(buffer)
+	let buffer = malloc(16)
+	ret 0

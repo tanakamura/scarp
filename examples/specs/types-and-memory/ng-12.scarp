@@ -1,0 +1,12 @@
+# Spec: SPEC-types-enums
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: enum, generic
+# Focus: T of a generic enum stands behind a pointer.
+# Pair: ok-7.scarp
+unit spec_example
+
+E Option[T]:
+	SOME(T)
+	NONE

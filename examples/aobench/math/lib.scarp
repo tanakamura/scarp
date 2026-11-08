@@ -1,0 +1,40 @@
+# Vector API shared by the renderer and the scene; native v2 implements f64.
+unit math
+
+pub R Vec3:
+	x: f64
+	y: f64
+	z: f64
+
+# vec3 — Vec3 は通常の値。返すときも値をコピーする。
+pub F vec3(x: f64, y: f64, z: f64) -> Vec3 attr(inline):
+	ret Vec3{x: x, y: y, z: z}
+
+# vec_add — 成分の型は Vec3 の宣言から決まる。
+pub F vec_add(left: ^Vec3, right: ^Vec3) -> Vec3 attr(inline):
+	ret inline vec3((^left).x + (^right).x, (^left).y + (^right).y, (^left).z + (^right).z)
+
+# vec_sub — 呼び出し元の値は変更しない。
+pub F vec_sub(left: ^Vec3, right: ^Vec3) -> Vec3 attr(inline):
+	ret inline vec3((^left).x - (^right).x, (^left).y - (^right).y, (^left).z - (^right).z)
+
+# vec_scale — Vec3 ^引数と scalar 引数を混在させる。
+pub F vec_scale(vector: ^Vec3, factor: f64) -> Vec3 attr(inline):
+	ret inline vec3((^vector).x * factor, (^vector).y * factor, (^vector).z * factor)
+
+# dot — 内積。演算の順序は明示する。
+pub F dot(left: ^Vec3, right: ^Vec3) -> f64 attr(inline):
+	ret (^left).x * (^right).x + (^left).y * (^right).y + (^left).z * (^right).z
+
+# cross — 外積。vector operator の overload は使わない。
+pub F cross(left: ^Vec3, right: ^Vec3) -> Vec3 attr(inline):
+	ret inline vec3((^left).y * (^right).z - (^left).z * (^right).y, (^left).z * (^right).x - (^left).x * (^right).z, (^left).x * (^right).y - (^left).y * (^right).x)
+
+# normalize — この例では非ゼロ vector にだけ使う。
+pub F normalize(vector: ^Vec3) -> Vec3 attr(inline):
+	ret inline vec_scale(vector, 1.0 / sqrt(inline dot(vector, vector)))
+
+pub F sqrt(value: f64) -> f64 extern "sqrt"
+
+# sincos は sin と cos を 1 回で求める（glibc）。
+pub F sincos(value: f64, sine: *f64, cosine: *f64) extern "sincos"

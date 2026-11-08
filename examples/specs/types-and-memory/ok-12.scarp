@@ -1,0 +1,43 @@
+# Spec: SPEC-types-unions
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: union, layout, sizeof, reinterpret
+# Focus: Every field of a union stands at offset 0; a field reads the bytes another wrote, and a write changes only its own bytes.
+# Pair: ng-25.scarp
+unit spec_example
+
+U Word:
+	bits: u64
+	value: f64
+	low: u32
+	bytes: [8]u8
+
+U Wide attr(align(16)):
+	word: u64
+
+R Holder:
+	tag: u8
+	word: Word
+
+F main() -> i32 export "main":
+	if sizeof(Word) != 8 || alignof(Word) != 8:
+		ret 1
+	if sizeof(Wide) != 16 || alignof(Wide) != 16:
+		ret 2
+	if sizeof(Holder) != 16:
+		ret 3
+	let w = Word{value: 1.0}
+	if w.bits != 0x3ff0000000000000 || w.bytes[7] != 0x3f:
+		ret 4
+	w.low = 7
+	if w.bits != 0x3ff0000000000007:
+		ret 5
+	let copy = w
+	if copy.value <= 1.0 || copy.bytes[0] != 7:
+		ret 6
+	let h = Holder{tag: 1, word: Word{bytes: zero([8]u8)}}
+	h.word.bytes[1] = 2
+	if h.word.bits != 512:
+		ret 7
+	ret 0

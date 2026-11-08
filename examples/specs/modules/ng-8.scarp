@@ -1,0 +1,14 @@
+# Spec: SPEC-module-use
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: module, use, private, alias
+# Focus: A private use alias is not a public re-export to its parent.
+# Pair: ok-7.scarp
+unit spec_example
+
+mod child
+mod imports
+
+F main() -> i32 export "main":
+	ret imports::hidden()

@@ -1,0 +1,40 @@
+# Spec: SPEC-expression-integers
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: integer, cvt, float, pointer, control-flow, buffer
+# Focus: Distinguish numeric conversion from object-byte copying and translate loop/switch control flow.
+unit zig_idioms
+
+F copy(dst: *void, src: *void, count: usize) -> *void extern "memcpy"
+
+F main() -> i32 export "main":
+	let negative: i32 = -1
+	if cvt(u32, negative) != 4294967295:
+		ret 1
+	let narrowed: u8 = cvt(u8, 258)
+	if narrowed != 2:
+		ret 2
+	let number: f32 = 1.0
+	let bits: u32 = 0
+	copy(ptrcast(*void, &bits), ptrcast(*void, &number), sizeof(f32))
+	if bits != 1065353216:
+		ret 3
+	if cvt(u32, number) != 1:
+		ret 4
+	let index: usize = 0
+	let sum: i32 = 0
+	while index < 4:
+		let current: usize = index
+		index = current + 1
+		if current == 1:
+			continue
+		if current == 0:
+			sum = cvt(i32, sum + 10)
+		elif current == 2:
+			sum = cvt(i32, sum + 20)
+		else:
+			sum = cvt(i32, sum + 30)
+	if sum != 60:
+		ret 5
+	ret 0

@@ -1,0 +1,15 @@
+# Spec: SPEC-values-copy
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: record, view, zero
+# Focus: zero cannot manufacture a view in an aggregate.
+# Pair: ok-6.scarp
+unit spec_example
+
+R Holder:
+	value: ^i32
+
+F main() -> i32 export "main":
+	let holder: Holder = zero(Holder)
+	ret 0

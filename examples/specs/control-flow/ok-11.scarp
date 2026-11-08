@@ -1,0 +1,47 @@
+# Spec: SPEC-flow-defer
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: defer, ret, break, string, subslice
+# Focus: A body runs at each exit of its block; a string and a subslice in it give the same value at every exit.
+unit spec_example
+
+V total: i64
+
+F tally(s: []const u8):
+	total = total * 10 + cvt(i64, s.len)
+
+F first(n: i64) -> i64:
+	defer:
+		let tail = subslice("abc", 1, 3)
+		tally(tail)
+		tally("defg")
+	let i: i64 = 0
+	while i < 3:
+		i = i + 1
+		if i == n:
+			ret 70 + i
+	ret 5
+
+F loop(n: i64) -> i64:
+	let i: i64 = 0
+	while i < n:
+		i = i + 1
+		defer tally(subslice("abcde", 0, cvt(usize, i)))
+		if i == 2:
+			break
+	ret i
+
+F main() -> i32 export "main":
+	if first(2) != 72:
+		ret 1
+	if first(9) != 5:
+		ret 2
+	if total != 2424:
+		ret 3
+	total = 0
+	if loop(5) != 2:
+		ret 4
+	if total != 12:
+		ret 5
+	ret 0

@@ -1,0 +1,34 @@
+# Spec: SPEC-flow-match
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: match, reachability
+# Focus: A match whose cases all return ends the function, and its bodies do not fall through.
+# Pair: ng-9.scarp
+unit spec_example
+
+R Rect:
+	w: i64
+	h: i64
+
+E Shape:
+	RECT(Rect)
+	CIRCLE(i64)
+	EMPTY
+
+F area(s: Shape) -> i64:
+	match s:
+		case Shape::RECT(r):
+			ret r.w * r.h
+		case Shape::CIRCLE(c):
+			ret c * 3
+		case Shape::EMPTY:
+			ret 0
+
+F make() -> Shape:
+	ret Shape::CIRCLE(2)
+
+F main() -> i32 export "main":
+	if area(make()) != 6 || area(Shape::EMPTY) != 0:
+		ret 1
+	ret 0

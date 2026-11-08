@@ -1,0 +1,9 @@
+# Spec: SPEC-module-visibility
+# Kind: fixture-entry
+# Syntax: accept
+# Tags: module, fixture
+# Focus: Supporting declarations; load only through the numbered entry that needs them.
+unit open
+
+pub F value() -> i32:
+	ret 42

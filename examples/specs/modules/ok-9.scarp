@@ -1,0 +1,21 @@
+# Spec: SPEC-static-if
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: static_if, conditional, mod, use, module
+# Focus: A chosen mod and use act as if written outside the static_if; the files of a branch not chosen are not read.
+unit spec_example
+
+C FAST = 1
+
+static_if FAST != 0:
+	mod sif_fast
+	use sif_fast::speed
+else:
+	mod absent
+	use absent::speed
+
+F main() -> i32 export "main":
+	if speed() != 1000:
+		ret 1
+	ret 0

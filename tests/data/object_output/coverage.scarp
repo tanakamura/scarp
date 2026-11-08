@@ -1,0 +1,77 @@
+# Instruction-encoding coverage: SSE f32/f64 arithmetic, every int/float conversion
+# family with explicit rounding modes, signed comparisons and shifts, and each integer width.
+unit encoding_coverage
+
+F f32_ops(a: f32, b: f32) -> f32:
+	ret (a + b - 0.5) * b / a
+
+F f64_ops(a: f64, b: f64) -> f64:
+	ret (a + b - 0.5) * b / a
+
+F signed_i64(a: i64, b: i64) -> i64:
+	let q: i64 = a / b
+	let r: i64 = a % b
+	let s: i64 = -a >> 3
+	let below: bool = a < b
+	let at_most: bool = b <= a
+	let above: bool = s > b
+	let at_least: bool = q >= r
+	if below && (at_most && (above && at_least)):
+		ret 99
+	if a < b:
+		ret ~q
+	if a <= b:
+		ret r
+	if s > b:
+		ret s
+	if q >= r:
+		ret q + r
+	ret 0
+
+F narrow(a: i8, b: i16, c: i32, d: u8, e: u16, f: u32) -> i32:
+	let x: i8 = cvt(i8, -a >> 1)
+	let y: i16 = cvt(i16, ~b * 3)
+	let z: i32 = cvt(i32, cvt(i32, c - 7) % 5)
+	let u: u8 = cvt(u8, d / 3)
+	let v: u16 = cvt(u16, e >> 2)
+	let w: u32 = cvt(u32, f % 9)
+	if x > 0:
+		ret 1
+	if y >= 0:
+		ret 2
+	if z <= -5:
+		ret 3
+	ret cvt(i32, cvt(i32, u) + cvt(i32, v) + cvt(i32, w))
+
+F conversions(a: f64, b: f32, c: i64, d: u64) -> i64:
+	let f1: f32 = cvt(f32, a)
+	let f2: f64 = cvt(f64, b)
+	let f3: f32 = cvt(f32, a, rup)
+	let f4: f64 = cvt(f64, c)
+	let f5: f32 = cvt(f32, c, rtz)
+	let f6: f64 = cvt(f64, d)
+	let f7: f32 = cvt(f32, d, rdn)
+	let i1: i64 = cvt(i64, a, rtz)
+	let i2: i64 = cvt(i64, b, rne)
+	let i3: i32 = cvt(i32, f2)
+	let i4: u64 = cvt(u64, f4, rup)
+	let i5: u64 = cvt(u64, f1, rtz)
+	let i6: i8 = cvt(i8, f3, rdn)
+	if f6 < f4:
+		ret 1
+	if f7 < f5:
+		ret 2
+	ret i1 + i2 + (cvt(i64, i3) + cvt(i64, cvt(i32, i6)))
+
+F main() -> i32 export "main":
+	if f32_ops(2.0, 4.0) != 11.0:
+		ret 1
+	if f64_ops(2.0, 4.0) != 11.0:
+		ret 2
+	if signed_i64(-17, 5) != 2:
+		ret 3
+	if narrow(4, 5, 3, 9, 8, 20) != 7:
+		ret 4
+	if conversions(2.5, 1.5, 3, 4) != 8:
+		ret 5
+	ret 0

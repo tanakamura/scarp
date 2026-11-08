@@ -1,0 +1,96 @@
+# Open-addressing hash table of u64 keys with FNV-1a over the key bytes; inserts then looks up; prints counts.
+unit hash_table
+
+C CAPACITY: u64 = 4194304
+C KEYS: u64 = 2000000
+C LOOKUPS: u64 = 8000000
+
+F main() -> i32 export "main":
+	let slots: *u64 = ptrcast(*u64, calloc(CAPACITY, 8))
+	let values: *u64 = ptrcast(*u64, calloc(CAPACITY, 8))
+	let state: u64 = 88172645463325252
+	let inserted: u64 = 0
+	let i: u64 = 0
+	while i < KEYS:
+		state = xorshift(state)
+		let key: u64 = state & 16777215 | 1
+		if insert(slots, values, key, i):
+			inserted = inserted + 1
+		i = i + 1
+	let found: u64 = 0
+	let sum: u64 = 0
+	let j: u64 = 0
+	while j < LOOKUPS:
+		state = xorshift(state)
+		let probe: u64 = state & 16777215 | 1
+		let at: u64 = find(slots, probe)
+		if at != CAPACITY:
+			found = found + 1
+			sum = sum + values[cvt(i64, at)]
+		j = j + 1
+	print_u64(inserted)
+	print_u64(found)
+	print_u64(sum)
+	ret 0
+
+F xorshift(value: u64) -> u64:
+	let x: u64 = value
+	x = x ^ x << 13
+	x = x ^ x >> 7
+	x = x ^ x << 17
+	ret x
+
+# FNV-1a over the eight little-endian bytes of KEY.
+F hash(key: u64) -> u64:
+	let h: u64 = 14695981039346656037
+	let byte: u64 = 0
+	while byte < 8:
+		h = (h ^ key >> (byte * 8) & 255) * 1099511628211
+		byte = byte + 1
+	ret h
+
+# Store VALUE under KEY (non-zero); false when KEY was already present.
+F insert(slots: *u64, values: *u64, key: u64, value: u64) -> bool:
+	let at: u64 = hash(key) & (CAPACITY - 1)
+	while true:
+		let current: u64 = slots[cvt(i64, at)]
+		if current == 0:
+			slots[cvt(i64, at)] = key
+			values[cvt(i64, at)] = value
+			ret true
+		if current == key:
+			ret false
+		at = (at + 1) & (CAPACITY - 1)
+	ret false
+
+# The slot holding KEY, or CAPACITY when it is absent.
+F find(slots: *u64, key: u64) -> u64:
+	let at: u64 = hash(key) & (CAPACITY - 1)
+	while true:
+		let current: u64 = slots[cvt(i64, at)]
+		if current == key:
+			ret at
+		if current == 0:
+			ret CAPACITY
+		at = (at + 1) & (CAPACITY - 1)
+	ret CAPACITY
+
+# Write VALUE in decimal followed by a newline.
+F print_u64(value: u64):
+	let digits: [24]u8 = zero([24]u8)
+	let at: u64 = 23
+	digits[23] = 10
+	let rest: u64 = value
+	at = at - 1
+	digits[at] = cvt(u8, 48 + rest % 10)
+	rest = rest / 10
+	while rest != 0:
+		at = at - 1
+		digits[at] = cvt(u8, 48 + rest % 10)
+		rest = rest / 10
+	write(1, ptrcast(*void, &digits[at]), 24 - at)
+	ret
+
+F calloc(count: usize, size: usize) -> *void extern "calloc"
+F free(memory: *void) extern "free"
+F write(fd: i32, data: *void, count: usize) -> i64 extern "write"

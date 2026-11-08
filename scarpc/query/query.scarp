@@ -1,0 +1,1918 @@
+unit
+
+# Port of bootstrap/go/frontend/query.go: questions about a SCARP program (docs/iter2/query.md). The Go
+# reflection that walks the AST is replaced by per-node accessors (node_children, node_tokens) that list
+# the fields of each node in the order of its Go struct, so the walks visit the same nodes in the same
+# order. A node is a NodeRef: an enum over the node classes of tree.scarp.
+
+# NodeRef is any AST node (Go's `any`): the interfaces hold their enums, the others their pointers.
+pub E NodeRef:
+	NIL
+	DECL(AstDecl)
+	STMT(AstStmt)
+	EXPR(AstExpr)
+	TYPE(AstType)
+	BLOCK(*AstBlock)
+	PARAM(*AstParam)
+	ATTR(*AstAttr)
+	FINIT(*FieldInit)
+	VARIANT(*Variant)
+	CASE(*Case)
+	UNIT(*CompilationUnit)
+
+# ChildRef is a child node with the field it sits in and its index in a list (-1 for a single node).
+pub R ChildRef:
+	node: NodeRef
+	field: isize
+	index: isize
+
+# Link is where a node sits: its parent, the field of the parent and the index in a list.
+pub R Link:
+	parent: NodeRef
+	field: isize
+	index: isize
+
+# QuerySource is one file the query has read.
+pub R QuerySource:
+	path: Str
+	canonical: Str
+	tree: *CompilationUnit
+	text: Str
+	read: *VProgram
+
+# Analysis is what the check found.
+pub R Analysis:
+	types: Table
+	refs: Table
+	modules: Table
+	programs: Table
+	diagnostics: isize
+
+# Query holds one program, read from its entry file; arena holds what it makes, until the tool ends.
+pub R Query:
+	arena: *Arena
+	root_dir: Str
+	sources: Vec[*QuerySource]
+	parents: Table
+	owners: Table
+	roots: Vec[Str]
+	debug: Table
+	current: *QueryDebug
+	reached: Table
+	has_reached: bool
+	last: *Analysis
+
+# ---------------------------------------------------------------- node identity and names
+
+pub F node_ptr(n: NodeRef) -> *u8:
+	match n:
+		case NodeRef::NIL:
+			ret null
+		case NodeRef::DECL(d):
+			ret decl_ptr(d)
+		case NodeRef::STMT(s):
+			ret stmt_ptr(s)
+		case NodeRef::EXPR(e):
+			ret expr_ptr(e)
+		case NodeRef::TYPE(t):
+			ret type_node_ptr(t)
+		case NodeRef::BLOCK(x):
+			ret ptrcast(*u8, x)
+		case NodeRef::PARAM(x):
+			ret ptrcast(*u8, x)
+		case NodeRef::ATTR(x):
+			ret ptrcast(*u8, x)
+		case NodeRef::FINIT(x):
+			ret ptrcast(*u8, x)
+		case NodeRef::VARIANT(x):
+			ret ptrcast(*u8, x)
+		case NodeRef::CASE(x):
+			ret ptrcast(*u8, x)
+		case NodeRef::UNIT(x):
+			ret ptrcast(*u8, x)
+	ret null
+
+pub F is_nil_node(n: NodeRef) -> bool:
+	match n:
+		case NodeRef::NIL:
+			ret true
+		else:
+			ret false
+	ret false
+
+pub F decl_ptr(d: AstDecl) -> *u8:
+	match d:
+		case AstDecl::FUNC(x):
+			ret ptrcast(*u8, x)
+		case AstDecl::EXTERN_FUNC(x):
+			ret ptrcast(*u8, x)
+		case AstDecl::RECORD(x):
+			ret ptrcast(*u8, x)
+		case AstDecl::ENUM(x):
+			ret ptrcast(*u8, x)
+		case AstDecl::OPAQUE(x):
+			ret ptrcast(*u8, x)
+		case AstDecl::ALIAS(x):
+			ret ptrcast(*u8, x)
+		case AstDecl::CONST(x):
+			ret ptrcast(*u8, x)
+		case AstDecl::EXTERN_DATA(x):
+			ret ptrcast(*u8, x)
+		case AstDecl::TOP_COMMENT(x):
+			ret ptrcast(*u8, x)
+		case AstDecl::MOD(x):
+			ret ptrcast(*u8, x)
+		case AstDecl::FRAGMENT(x):
+			ret ptrcast(*u8, x)
+		case AstDecl::USE(x):
+			ret ptrcast(*u8, x)
+		case AstDecl::STATIC_IF(x):
+			ret ptrcast(*u8, x)
+	ret null
+
+pub F stmt_ptr(s: AstStmt) -> *u8:
+	match s:
+		case AstStmt::NIL:
+			ret null
+		case AstStmt::LET(x):
+			ret ptrcast(*u8, x)
+		case AstStmt::SET(x):
+			ret ptrcast(*u8, x)
+		case AstStmt::RET(x):
+			ret ptrcast(*u8, x)
+		case AstStmt::IF(x):
+			ret ptrcast(*u8, x)
+		case AstStmt::STATIC_IF(x):
+			ret ptrcast(*u8, x)
+		case AstStmt::WHILE(x):
+			ret ptrcast(*u8, x)
+		case AstStmt::MATCH(x):
+			ret ptrcast(*u8, x)
+		case AstStmt::TRAP(x):
+			ret ptrcast(*u8, x)
+		case AstStmt::BREAK(x):
+			ret ptrcast(*u8, x)
+		case AstStmt::CONTINUE(x):
+			ret ptrcast(*u8, x)
+		case AstStmt::DEFER(x):
+			ret ptrcast(*u8, x)
+		case AstStmt::NESTED(x):
+			ret ptrcast(*u8, x)
+		case AstStmt::DISCARD(x):
+			ret ptrcast(*u8, x)
+		case AstStmt::COMMENT(x):
+			ret ptrcast(*u8, x)
+		case AstStmt::FENCE(x):
+			ret ptrcast(*u8, x)
+	ret null
+
+pub F expr_ptr(e: AstExpr) -> *u8:
+	match e:
+		case AstExpr::NIL:
+			ret null
+		case AstExpr::LIT(x):
+			ret ptrcast(*u8, x)
+		case AstExpr::NAME(x):
+			ret ptrcast(*u8, x)
+		case AstExpr::ADDR_OF(x):
+			ret ptrcast(*u8, x)
+		case AstExpr::DEREF(x):
+			ret ptrcast(*u8, x)
+		case AstExpr::VIEW_OF(x):
+			ret ptrcast(*u8, x)
+		case AstExpr::NO_VIEW(x):
+			ret ptrcast(*u8, x)
+		case AstExpr::GET(x):
+			ret ptrcast(*u8, x)
+		case AstExpr::FIELD(x):
+			ret ptrcast(*u8, x)
+		case AstExpr::INDEX(x):
+			ret ptrcast(*u8, x)
+		case AstExpr::OFFSET(x):
+			ret ptrcast(*u8, x)
+		case AstExpr::PTR_CAST(x):
+			ret ptrcast(*u8, x)
+		case AstExpr::SIZE_OF(x):
+			ret ptrcast(*u8, x)
+		case AstExpr::ALIGN_OF(x):
+			ret ptrcast(*u8, x)
+		case AstExpr::RECORD_LIT(x):
+			ret ptrcast(*u8, x)
+		case AstExpr::SLICE_LIT(x):
+			ret ptrcast(*u8, x)
+		case AstExpr::ZERO(x):
+			ret ptrcast(*u8, x)
+		case AstExpr::SUBSLICE(x):
+			ret ptrcast(*u8, x)
+		case AstExpr::CVT(x):
+			ret ptrcast(*u8, x)
+		case AstExpr::UNARY(x):
+			ret ptrcast(*u8, x)
+		case AstExpr::BINARY(x):
+			ret ptrcast(*u8, x)
+		case AstExpr::CALL(x):
+			ret ptrcast(*u8, x)
+		case AstExpr::TUPLE_LIT(x):
+			ret ptrcast(*u8, x)
+	ret null
+
+# kind_name is the ASDL constructor or product name of a node (kindName).
+pub F kind_name(n: NodeRef) -> Str:
+	match n:
+		case NodeRef::NIL:
+			ret "nil"
+		case NodeRef::BLOCK(x):
+			ret "block"
+		case NodeRef::PARAM(x):
+			ret "param"
+		case NodeRef::ATTR(x):
+			ret "attr"
+		case NodeRef::FINIT(x):
+			ret "field_init"
+		case NodeRef::VARIANT(x):
+			ret "variant"
+		case NodeRef::CASE(x):
+			ret "case"
+		case NodeRef::UNIT(x):
+			ret "compilation_unit"
+		case NodeRef::DECL(d):
+			ret decl_kind_name(d)
+		case NodeRef::STMT(s):
+			ret stmt_kind_name(s)
+		case NodeRef::EXPR(e):
+			ret expr_kind_name(e)
+		case NodeRef::TYPE(t):
+			ret type_kind_name(t)
+	ret ""
+
+pub F decl_kind_name(d: AstDecl) -> Str:
+	match d:
+		case AstDecl::FUNC(x):
+			ret "Func"
+		case AstDecl::EXTERN_FUNC(x):
+			ret "ExternFunc"
+		case AstDecl::RECORD(x):
+			ret "Record"
+		case AstDecl::ENUM(x):
+			ret "Enum"
+		case AstDecl::OPAQUE(x):
+			ret "Opaque"
+		case AstDecl::ALIAS(x):
+			ret "Alias"
+		case AstDecl::CONST(x):
+			ret "Const"
+		case AstDecl::EXTERN_DATA(x):
+			if x.defined:
+				ret "Data"
+			ret "ExternData"
+		case AstDecl::TOP_COMMENT(x):
+			ret "TopComment"
+		case AstDecl::MOD(x):
+			ret "Mod"
+		case AstDecl::FRAGMENT(x):
+			ret "Fragment"
+		case AstDecl::USE(x):
+			ret "Use"
+		case AstDecl::STATIC_IF(x):
+			ret "StaticIfItems"
+	ret ""
+
+pub F stmt_kind_name(s: AstStmt) -> Str:
+	match s:
+		case AstStmt::NIL:
+			ret ""
+		case AstStmt::LET(x):
+			ret "Let"
+		case AstStmt::SET(x):
+			ret "Set"
+		case AstStmt::RET(x):
+			ret "Ret"
+		case AstStmt::IF(x):
+			ret "If"
+		case AstStmt::STATIC_IF(x):
+			ret "StaticIf"
+		case AstStmt::WHILE(x):
+			ret "While"
+		case AstStmt::MATCH(x):
+			ret "Match"
+		case AstStmt::TRAP(x):
+			ret "TrapStmt"
+		case AstStmt::BREAK(x):
+			ret "Break"
+		case AstStmt::CONTINUE(x):
+			ret "Continue"
+		case AstStmt::DEFER(x):
+			ret "Defer"
+		case AstStmt::NESTED(x):
+			ret "Nested"
+		case AstStmt::DISCARD(x):
+			ret "Discard"
+		case AstStmt::COMMENT(x):
+			ret "Comment"
+		case AstStmt::FENCE(x):
+			ret "Fence"
+	ret ""
+
+pub F type_kind_name(t: AstType) -> Str:
+	match t:
+		case AstType::NIL:
+			ret ""
+		case AstType::PRIM(x):
+			ret "Prim"
+		case AstType::NAMED(x):
+			ret "Named"
+		case AstType::PTR(x):
+			ret "Ptr"
+		case AstType::VIEW(x):
+			ret "View"
+		case AstType::STORAGE(x):
+			ret "Storage"
+		case AstType::CONST_OF(x):
+			ret "ConstOf"
+		case AstType::SLICE(x):
+			ret "Slice"
+		case AstType::ARRAY(x):
+			ret "Array"
+		case AstType::FN(x):
+			ret "Fn"
+		case AstType::TUPLE(x):
+			ret "Tuple"
+	ret ""
+
+pub F expr_kind_name(e: AstExpr) -> Str:
+	match e:
+		case AstExpr::NIL:
+			ret ""
+		case AstExpr::LIT(x):
+			ret "Lit"
+		case AstExpr::NAME(x):
+			ret "Name"
+		case AstExpr::ADDR_OF(x):
+			ret "AddrOf"
+		case AstExpr::DEREF(x):
+			ret "Deref"
+		case AstExpr::VIEW_OF(x):
+			ret "ViewOf"
+		case AstExpr::NO_VIEW(x):
+			ret "NoView"
+		case AstExpr::GET(x):
+			ret "Get"
+		case AstExpr::FIELD(x):
+			ret "Field"
+		case AstExpr::INDEX(x):
+			ret "Index"
+		case AstExpr::OFFSET(x):
+			ret "Offset"
+		case AstExpr::PTR_CAST(x):
+			ret "PtrCast"
+		case AstExpr::SIZE_OF(x):
+			ret "SizeOf"
+		case AstExpr::ALIGN_OF(x):
+			ret "AlignOf"
+		case AstExpr::RECORD_LIT(x):
+			ret "RecordLit"
+		case AstExpr::SLICE_LIT(x):
+			ret "SliceLit"
+		case AstExpr::ZERO(x):
+			ret "Zero"
+		case AstExpr::SUBSLICE(x):
+			ret "Subslice"
+		case AstExpr::CVT(x):
+			ret "Cvt"
+		case AstExpr::UNARY(x):
+			ret "Unary"
+		case AstExpr::BINARY(x):
+			ret "Binary"
+		case AstExpr::CALL(x):
+			ret "Call"
+		case AstExpr::TUPLE_LIT(x):
+			ret "TupleLit"
+	ret ""
+
+# node_token is the token a node spans (nodeToken): its Token field, when it has one.
+pub F node_token(n: NodeRef) -> *Token:
+	match n:
+		case NodeRef::DECL(d):
+			ret decl_token(d)
+		case NodeRef::STMT(s):
+			ret stmt_token(s)
+		case NodeRef::EXPR(e):
+			ret expr_token(e)
+		case NodeRef::TYPE(t):
+			ret type_token(t)
+		case NodeRef::BLOCK(x):
+			ret x.token
+		case NodeRef::PARAM(x):
+			ret null
+		case NodeRef::ATTR(x):
+			ret x.token
+		case NodeRef::FINIT(x):
+			ret null
+		case NodeRef::VARIANT(x):
+			ret null
+		case NodeRef::CASE(x):
+			ret null
+		case NodeRef::UNIT(x):
+			ret null
+		else:
+			ret null
+	ret null
+
+# node_name is the Name field of a node (declName), or null.
+pub F node_name(n: NodeRef) -> *Token:
+	match n:
+		case NodeRef::DECL(d):
+			ret decl_name_field(d)
+		case NodeRef::STMT(s):
+			ret stmt_name_field(s)
+		case NodeRef::PARAM(x):
+			ret x.name
+		case NodeRef::FINIT(x):
+			ret x.name
+		case NodeRef::VARIANT(x):
+			ret x.name
+		else:
+			ret null
+	ret null
+
+pub F decl_name_field(d: AstDecl) -> *Token:
+	match d:
+		case AstDecl::FUNC(x):
+			ret x.name
+		case AstDecl::EXTERN_FUNC(x):
+			ret x.name
+		case AstDecl::RECORD(x):
+			ret x.name
+		case AstDecl::ENUM(x):
+			ret x.name
+		case AstDecl::OPAQUE(x):
+			ret x.name
+		case AstDecl::ALIAS(x):
+			ret x.name
+		case AstDecl::CONST(x):
+			ret x.name
+		case AstDecl::EXTERN_DATA(x):
+			ret x.name
+		case AstDecl::MOD(x):
+			ret x.name
+		case AstDecl::FRAGMENT(x):
+			ret x.name
+		else:
+			ret null
+	ret null
+
+pub F stmt_name_field(s: AstStmt) -> *Token:
+	match s:
+		case AstStmt::LET(x):
+			ret x.name
+		else:
+			ret null
+	ret null
+
+# ---------------------------------------------------------------- children and tokens
+
+pub F cref(out: *Vec[ChildRef], n: NodeRef, field: isize, index: isize):
+	if is_nil_node(n):
+		ret
+	let c = ChildRef{node: n, field: field, index: index}
+	vec_push(out, &c)
+	ret
+
+pub F cref_type(out: *Vec[ChildRef], t: AstType, field: isize):
+	match t:
+		case AstType::NIL:
+			ret
+		else:
+			cref(out, NodeRef::TYPE(t), field, -1)
+	ret
+
+pub F cref_expr(out: *Vec[ChildRef], e: AstExpr, field: isize):
+	match e:
+		case AstExpr::NIL:
+			ret
+		else:
+			cref(out, NodeRef::EXPR(e), field, -1)
+	ret
+
+pub F cref_block(out: *Vec[ChildRef], b: *AstBlock, field: isize):
+	if b != null:
+		cref(out, NodeRef::BLOCK(b), field, -1)
+	ret
+
+pub F cref_decls(out: *Vec[ChildRef], list: *Vec[AstDecl], field: isize):
+	let i: isize = 0
+	while i < list.len:
+		cref(out, NodeRef::DECL(list.data[i]), field, i)
+		i = i + 1
+	ret
+
+pub F cref_stmts(out: *Vec[ChildRef], list: *Vec[AstStmt], field: isize):
+	let i: isize = 0
+	while i < list.len:
+		cref(out, NodeRef::STMT(list.data[i]), field, i)
+		i = i + 1
+	ret
+
+pub F cref_types(out: *Vec[ChildRef], list: *Vec[AstType], field: isize):
+	let i: isize = 0
+	while i < list.len:
+		cref(out, NodeRef::TYPE(list.data[i]), field, i)
+		i = i + 1
+	ret
+
+pub F cref_exprs(out: *Vec[ChildRef], list: *Vec[AstExpr], field: isize):
+	let i: isize = 0
+	while i < list.len:
+		cref(out, NodeRef::EXPR(list.data[i]), field, i)
+		i = i + 1
+	ret
+
+pub F cref_params(out: *Vec[ChildRef], list: *Vec[*AstParam], field: isize):
+	let i: isize = 0
+	while i < list.len:
+		cref(out, NodeRef::PARAM(list.data[i]), field, i)
+		i = i + 1
+	ret
+
+pub F cref_attrs(out: *Vec[ChildRef], list: *Vec[*AstAttr], field: isize):
+	let i: isize = 0
+	while i < list.len:
+		cref(out, NodeRef::ATTR(list.data[i]), field, i)
+		i = i + 1
+	ret
+
+pub F cref_variants(out: *Vec[ChildRef], list: *Vec[*Variant], field: isize):
+	let i: isize = 0
+	while i < list.len:
+		cref(out, NodeRef::VARIANT(list.data[i]), field, i)
+		i = i + 1
+	ret
+
+pub F cref_cases(out: *Vec[ChildRef], list: *Vec[*Case], field: isize):
+	let i: isize = 0
+	while i < list.len:
+		cref(out, NodeRef::CASE(list.data[i]), field, i)
+		i = i + 1
+	ret
+
+pub F cref_inits(out: *Vec[ChildRef], list: *Vec[*FieldInit], field: isize):
+	let i: isize = 0
+	while i < list.len:
+		cref(out, NodeRef::FINIT(list.data[i]), field, i)
+		i = i + 1
+	ret
+
+# node_children lists the child nodes of n in the order of the fields of its Go struct.
+pub F node_children_ref(mem: *Arena, n: NodeRef) -> Vec[ChildRef]:
+	let out: Vec[ChildRef] = vec_new(mem, cvt(isize, sizeof(ChildRef)))
+	match n:
+		case NodeRef::UNIT(x):
+			cref_decls(&out, &x.header, 1)
+			cref_decls(&out, &x.decls, 3)
+		case NodeRef::PARAM(x):
+			cref_type(&out, x.type_ref, 1)
+		case NodeRef::ATTR(x):
+			# Nothing to do.
+		case NodeRef::FINIT(x):
+			cref_expr(&out, x.value, 1)
+		case NodeRef::VARIANT(x):
+			cref_type(&out, x.payload, 1)
+		case NodeRef::CASE(x):
+			cref_block(&out, x.body, 2)
+		case NodeRef::BLOCK(x):
+			cref_stmts(&out, &x.stmts, 1)
+		case NodeRef::DECL(d):
+			decl_children(&out, d)
+		case NodeRef::STMT(s):
+			stmt_children(&out, s)
+		case NodeRef::EXPR(e):
+			expr_children(&out, e)
+		case NodeRef::TYPE(t):
+			type_children(&out, t)
+		case NodeRef::NIL:
+			# Nothing to do.
+	ret out
+
+pub F decl_children(out: *Vec[ChildRef], d: AstDecl):
+	match d:
+		case AstDecl::FUNC(x):
+			cref_params(out, &x.params, 2)
+			cref_type(out, x.ret, 3)
+			cref_attrs(out, &x.attrs, 4)
+			cref_block(out, x.body, 6)
+		case AstDecl::EXTERN_FUNC(x):
+			cref_params(out, &x.params, 1)
+			cref_type(out, x.ret, 2)
+			cref_attrs(out, &x.attrs, 3)
+		case AstDecl::RECORD(x):
+			cref_attrs(out, &x.attrs, 2)
+			cref_params(out, &x.fields, 3)
+		case AstDecl::ENUM(x):
+			cref_variants(out, &x.variants, 3)
+		case AstDecl::ALIAS(x):
+			cref_type(out, x.target, 2)
+		case AstDecl::CONST(x):
+			cref_type(out, x.type_ref, 2)
+		case AstDecl::EXTERN_DATA(x):
+			cref_type(out, x.type_ref, 2)
+		case AstDecl::STATIC_IF(x):
+			# Only the branch the check chose is part of the program (SPEC-static-if).
+			cref_expr(out, x.cond, 1)
+			if x.chosen == 1:
+				cref_decls(out, &x.then_items, 2)
+			elif x.chosen == 2:
+				cref_decls(out, &x.else_items, 3)
+		else:
+			# Nothing to do.
+	ret
+
+pub F stmt_children(out: *Vec[ChildRef], s: AstStmt):
+	match s:
+		case AstStmt::LET(x):
+			cref_type(out, x.type_ref, 2)
+			cref_expr(out, x.init, 3)
+		case AstStmt::SET(x):
+			cref_expr(out, x.place, 1)
+			cref_expr(out, x.value, 2)
+		case AstStmt::RET(x):
+			cref_expr(out, x.value, 1)
+		case AstStmt::IF(x):
+			cref_expr(out, x.cond, 1)
+			cref_block(out, x.then_block, 2)
+			cref_block(out, x.orelse, 3)
+		case AstStmt::STATIC_IF(x):
+			# Only the branch the check chose is part of the program (SPEC-static-if).
+			cref_expr(out, x.cond, 1)
+			if x.chosen == 1:
+				cref_block(out, x.then_block, 2)
+			elif x.chosen == 2:
+				cref_block(out, x.orelse, 3)
+		case AstStmt::WHILE(x):
+			cref_expr(out, x.cond, 1)
+			cref_block(out, x.body, 2)
+		case AstStmt::MATCH(x):
+			cref_expr(out, x.value, 1)
+			cref_cases(out, &x.cases, 2)
+			cref_block(out, x.orelse, 3)
+		case AstStmt::NESTED(x):
+			cref_block(out, x.body, 1)
+		case AstStmt::DEFER(x):
+			cref_block(out, x.body, 1)
+		case AstStmt::DISCARD(x):
+			cref_expr(out, x.call, 1)
+		else:
+			# Nothing to do.
+	ret
+
+pub F expr_children(out: *Vec[ChildRef], e: AstExpr):
+	match e:
+		case AstExpr::ADDR_OF(x):
+			cref_expr(out, x.operand, 1)
+		case AstExpr::DEREF(x):
+			cref_expr(out, x.operand, 1)
+		case AstExpr::VIEW_OF(x):
+			cref_expr(out, x.operand, 1)
+		case AstExpr::NO_VIEW(x):
+			cref_expr(out, x.operand, 1)
+		case AstExpr::GET(x):
+			cref_expr(out, x.operand, 1)
+		case AstExpr::FIELD(x):
+			cref_expr(out, x.base, 1)
+		case AstExpr::INDEX(x):
+			cref_expr(out, x.base, 1)
+			cref_expr(out, x.index, 2)
+		case AstExpr::OFFSET(x):
+			cref_expr(out, x.pointer, 1)
+			cref_expr(out, x.count, 2)
+		case AstExpr::PTR_CAST(x):
+			cref_type(out, x.target, 1)
+			cref_expr(out, x.operand, 2)
+		case AstExpr::SIZE_OF(x):
+			cref_type(out, x.type_ref, 1)
+		case AstExpr::ALIGN_OF(x):
+			cref_type(out, x.type_ref, 1)
+		case AstExpr::ZERO(x):
+			cref_type(out, x.type_ref, 1)
+		case AstExpr::RECORD_LIT(x):
+			cref_type(out, x.type_ref, 1)
+			cref_inits(out, &x.inits, 2)
+		case AstExpr::SLICE_LIT(x):
+			cref_type(out, x.elem, 1)
+			cref_exprs(out, &x.elems, 2)
+		case AstExpr::SUBSLICE(x):
+			cref_expr(out, x.base, 1)
+			cref_expr(out, x.start, 2)
+			cref_expr(out, x.end, 3)
+		case AstExpr::CVT(x):
+			cref_type(out, x.target, 1)
+			cref_expr(out, x.operand, 2)
+		case AstExpr::UNARY(x):
+			cref_expr(out, x.operand, 1)
+		case AstExpr::BINARY(x):
+			cref_expr(out, x.lhs, 1)
+			cref_expr(out, x.rhs, 2)
+		case AstExpr::CALL(x):
+			cref_expr(out, x.callee, 1)
+			cref_exprs(out, &x.args, 2)
+		case AstExpr::TUPLE_LIT(x):
+			cref_exprs(out, &x.elems, 1)
+		else:
+			# Nothing to do.
+	ret
+
+pub F type_children(out: *Vec[ChildRef], t: AstType):
+	match t:
+		case AstType::NAMED(x):
+			cref_types(out, &x.args, 1)
+		case AstType::PTR(x):
+			cref_type(out, x.target, 1)
+		case AstType::VIEW(x):
+			cref_type(out, x.target, 1)
+		case AstType::STORAGE(x):
+			cref_type(out, x.target, 1)
+		case AstType::CONST_OF(x):
+			cref_type(out, x.target, 1)
+		case AstType::SLICE(x):
+			cref_type(out, x.elem, 1)
+		case AstType::ARRAY(x):
+			cref_type(out, x.elem, 1)
+		case AstType::FN(x):
+			cref_types(out, &x.params, 1)
+			cref_type(out, x.ret, 2)
+			cref_attrs(out, &x.attrs, 3)
+		case AstType::TUPLE(x):
+			cref_types(out, &x.elems, 1)
+		else:
+			# Nothing to do.
+	ret
+
+# node_tokens lists the tokens a node holds directly, in the order of its fields.
+pub F node_tokens(mem: *Arena, n: NodeRef) -> Vec[*Token]:
+	let out: Vec[*Token] = vec_new(mem, cvt(isize, sizeof(*Token)))
+	match n:
+		case NodeRef::PARAM(x):
+			tok_add(&out, x.name)
+		case NodeRef::ATTR(x):
+			tok_add(&out, x.token)
+		case NodeRef::FINIT(x):
+			tok_add(&out, x.name)
+		case NodeRef::VARIANT(x):
+			tok_add(&out, x.name)
+		case NodeRef::CASE(x):
+			tok_add(&out, x.variant)
+			tok_add(&out, x.binding)
+		case NodeRef::BLOCK(x):
+			tok_add(&out, x.token)
+		case NodeRef::UNIT(x):
+			tok_add(&out, x.name)
+		case NodeRef::DECL(d):
+			decl_tokens(&out, d)
+		case NodeRef::STMT(s):
+			stmt_tokens(&out, s)
+		case NodeRef::EXPR(e):
+			expr_tokens(&out, e)
+		case NodeRef::TYPE(t):
+			type_tokens(&out, t)
+		case NodeRef::NIL:
+			# Nothing to do.
+	ret out
+
+pub F tok_add(out: *Vec[*Token], t: *Token):
+	if t != null:
+		vec_push(out, &t)
+	ret
+
+pub F tok_list(out: *Vec[*Token], list: *Vec[*Token]):
+	let i: isize = 0
+	while i < list.len:
+		let t = list.data[i]
+		vec_push(out, &t)
+		i = i + 1
+	ret
+
+pub F decl_tokens(out: *Vec[*Token], d: AstDecl):
+	match d:
+		case AstDecl::FUNC(x):
+			tok_add(out, x.token)
+			tok_add(out, x.name)
+			tok_list(out, &x.type_params)
+			tok_add(out, x.export)
+		case AstDecl::EXTERN_FUNC(x):
+			tok_add(out, x.token)
+			tok_add(out, x.name)
+			tok_add(out, x.symbol)
+		case AstDecl::RECORD(x):
+			tok_add(out, x.token)
+			tok_list(out, &x.type_params)
+			tok_add(out, x.name)
+		case AstDecl::ENUM(x):
+			tok_add(out, x.token)
+			tok_list(out, &x.type_params)
+			tok_add(out, x.name)
+		case AstDecl::OPAQUE(x):
+			tok_add(out, x.token)
+			tok_add(out, x.name)
+		case AstDecl::ALIAS(x):
+			tok_add(out, x.token)
+			tok_add(out, x.name)
+		case AstDecl::CONST(x):
+			tok_add(out, x.token)
+			tok_add(out, x.name)
+		case AstDecl::EXTERN_DATA(x):
+			tok_add(out, x.token)
+			tok_add(out, x.name)
+			tok_add(out, x.symbol)
+		case AstDecl::TOP_COMMENT(x):
+			tok_add(out, x.token)
+		case AstDecl::MOD(x):
+			tok_add(out, x.token)
+			tok_add(out, x.name)
+		case AstDecl::FRAGMENT(x):
+			tok_add(out, x.token)
+			tok_add(out, x.name)
+		case AstDecl::USE(x):
+			tok_add(out, x.token)
+			tok_add(out, x.path)
+			tok_add(out, x.alias)
+		case AstDecl::STATIC_IF(x):
+			tok_add(out, x.token)
+	ret
+
+pub F stmt_tokens(out: *Vec[*Token], s: AstStmt):
+	match s:
+		case AstStmt::LET(x):
+			tok_add(out, x.token)
+			tok_add(out, x.name)
+		case AstStmt::SET(x):
+			tok_add(out, x.token)
+		case AstStmt::RET(x):
+			tok_add(out, x.token)
+		case AstStmt::IF(x):
+			tok_add(out, x.token)
+		case AstStmt::STATIC_IF(x):
+			tok_add(out, x.token)
+		case AstStmt::WHILE(x):
+			tok_add(out, x.token)
+		case AstStmt::MATCH(x):
+			tok_add(out, x.token)
+		case AstStmt::TRAP(x):
+			tok_add(out, x.token)
+		case AstStmt::BREAK(x):
+			tok_add(out, x.token)
+		case AstStmt::CONTINUE(x):
+			tok_add(out, x.token)
+		case AstStmt::DEFER(x):
+			tok_add(out, x.token)
+		case AstStmt::NESTED(x):
+			tok_add(out, x.token)
+		case AstStmt::DISCARD(x):
+			tok_add(out, x.token)
+		case AstStmt::COMMENT(x):
+			tok_add(out, x.token)
+		case AstStmt::FENCE(x):
+			tok_add(out, x.token)
+		else:
+			# Nothing to do.
+	ret
+
+pub F expr_tokens(out: *Vec[*Token], e: AstExpr):
+	match e:
+		case AstExpr::LIT(x):
+			tok_add(out, x.token)
+		case AstExpr::NAME(x):
+			tok_add(out, x.token)
+		case AstExpr::FIELD(x):
+			tok_add(out, x.token)
+			tok_list(out, &x.path)
+		else:
+			expr_token_only(out, e)
+	ret
+
+# expr_token_only lists the Token of an expression node that has one (the cases above take the rest).
+pub F expr_token_only(out: *Vec[*Token], e: AstExpr):
+	let t = expr_token(e)
+	tok_add(out, t)
+	ret
+
+pub F type_tokens(out: *Vec[*Token], t: AstType):
+	match t:
+		case AstType::ARRAY(x):
+			tok_add(out, x.token)
+			tok_add(out, x.count)
+		case AstType::NIL:
+			# Nothing to do.
+		else:
+			tok_add(out, type_token(t))
+	ret
+
+# ---------------------------------------------------------------- spans and text
+
+# node_span is the text a node is written as: its source, and the byte range (span).
+pub R NodeSpan:
+	source: *VSource
+	start: isize
+	end: isize
+
+pub F node_span(mem: *Arena, n: NodeRef) -> NodeSpan:
+	let t = node_token(n)
+	let end: isize = 0
+	if t == null:
+		# A parameter or a field initializer starts at its name and ends with its type or value.
+		let nm = node_name(n)
+		if nm != null:
+			t = nm
+			end = t.end
+			let kids = node_children_ref(mem, n)
+			let k: isize = 0
+			while k < kids.len:
+				let child = kids.data[k]
+				k = k + 1
+				let sp = node_span(mem, child.node)
+				if sp.source != null && sp.end > end:
+					end = sp.end
+	if t == null || t.source == null:
+		ret NodeSpan{source: null, start: 0, end: 0}
+	ret NodeSpan{source: t.source, start: t.offset, end: inline imax(t.end, end)}
+
+# node_code is a node's text on one line.
+pub F node_code(mem: *Arena, n: NodeRef) -> Str:
+	let sp = node_span(mem, n)
+	if sp.source == null:
+		ret kind_name(n)
+	ret join_fields(mem, str_sub(sp.source.data, sp.start, sp.end))
+
+# join_fields joins the white-space separated fields of s with single spaces (strings.Fields + Join).
+pub F join_fields(mem: *Arena, s: Str) -> Str:
+	let b = buf_new(mem)
+	let i: usize = 0
+	let pending = false
+	while i < s.len:
+		let c = s[i]
+		if is_space(c):
+			pending = true
+		else:
+			if pending && b.len > 0:
+				buf_byte(&b, 32)
+			pending = false
+			buf_byte(&b, c)
+		i = i + 1
+	ret buf_text(&b)
+
+# query_position is position (query.go): line and column of an offset, clamped to the data.
+pub F query_position(data: Str, offset_in: isize, line: *isize, column: *isize):
+	let offset = offset_in
+	if offset > slen(data):
+		offset = slen(data)
+	let before = str_sub(data, 0, offset)
+	*line = str_count(before, "\n") + 1
+	*column = offset - (str_last_index_byte(before, 10) + 1) + 1
+	ret
+
+# where names a node by where it is written: file:line:column.
+pub F query_where(mem: *Arena, n: NodeRef) -> Str:
+	let t = node_token(n)
+	if t == null:
+		t = node_name(n)
+	if t == null || t.source == null:
+		ret kind_name(n)
+	let line: isize = 0
+	let column: isize = 0
+	query_position(t.source.data, t.offset, &line, &column)
+	ret str_cat3(mem, t.source.path, ":", str_cat3(mem, itoa(mem, line), ":", itoa(mem, column)))
+
+# numbered writes the lines of source that hold [start, end) with their numbers, marked lines with
+# "> " (none when mark is false). mark is the offset test of the lines to mark (see query_stmt).
+pub F numbered(mem: *Arena, source: *VSource, start: isize, end: isize, mark_on: bool, mark_from: isize, mark_to: isize) -> Vec[Str]:
+	let out: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+	let first = str_last_index_byte(str_sub(source.data, 0, start), 10) + 1
+	let last = end
+	let rest = str_sub(source.data, inline imax(end - 1, 0), slen(source.data))
+	let ni = str_index_byte(rest, 10)
+	if ni >= 0:
+		last = end - 1 + ni
+	else:
+		last = slen(source.data)
+	let line: isize = 0
+	let column: isize = 0
+	query_position(source.data, first, &line, &column)
+	let offset = first
+	while offset <= last && offset < slen(source.data):
+		let tail = str_from(source.data, offset)
+		let next = str_index_byte(tail, 10)
+		if next < 0:
+			next = slen(source.data) - offset
+		let prefix = "  "
+		if mark_on && offset >= mark_from && offset < mark_to:
+			prefix = "> "
+		let line_text = str_sub(source.data, offset, offset + next)
+		let numtxt = str_cat3(mem, prefix, pad_left_q(mem, itoa(mem, line), 5), str_cat(mem, "  ", line_text))
+		vec_push(&out, &numtxt)
+		offset = offset + next + 1
+		line = line + 1
+	ret out
+
+# ---------------------------------------------------------------- indexing
+
+pub F query_index(s: *Query):
+	s.parents = table_new(s.arena, 0, 8, cvt(isize, sizeof(Link)))
+	s.owners = table_new(s.arena, 0, 8, 8)
+	let i: isize = 0
+	while i < s.sources.len:
+		let src = s.sources.data[i]
+		i = i + 1
+		let unit_ref = NodeRef::UNIT(src.tree)
+		query_walk(s, unit_ref)
+	ret
+
+pub F query_walk(s: *Query, node: NodeRef):
+	let toks = node_tokens(s.arena, node)
+	let k: isize = 0
+	while k < toks.len:
+		let t = toks.data[k]
+		k = k + 1
+		let owner = ptrcast(*NodeRef, arena_alloc(s.arena, sizeof(NodeRef)))
+		*owner = node
+		tab_put_of(&s.owners, &t, ptrcast(*u8, &owner))
+	let kids = node_children_ref(s.arena, node)
+	let c: isize = 0
+	while c < kids.len:
+		let child = kids.data[c]
+		c = c + 1
+		let lk = Link{parent: node, field: child.field, index: child.index}
+		let key = node_ptr(child.node)
+		tab_put_of(&s.parents, &key, ptrcast(*u8, &lk))
+		query_walk(s, child.node)
+	ret
+
+# owner_of_token returns the node that owns a token (the deepest node that holds it), or NIL.
+pub F owner_get(s: *Query, t: *Token) -> NodeRef:
+	let p = tab_get_of(&s.owners, &t)
+	if p != null:
+		let owner = *ptrcast(**NodeRef, p)
+		ret *owner
+	ret NodeRef::NIL
+
+# parent_link gives the link of a node (a Go map lookup that may miss).
+pub F parent_link(s: *Query, n: NodeRef, out: *Link) -> bool:
+	let key = node_ptr(n)
+	if key == null:
+		ret false
+	let p = tab_get_of(&s.parents, &key)
+	if p == null:
+		ret false
+	*out = *ptrcast(*Link, p)
+	ret true
+
+# inside reports whether node is scope or lies inside it (query.go inside).
+pub F query_inside(s: *Query, node: NodeRef, scope: NodeRef) -> bool:
+	let cur = node
+	while !is_nil_node(cur):
+		if node_ptr(cur) == node_ptr(scope) && !is_nil_node(scope):
+			ret true
+		let lk = Link{parent: NodeRef::NIL, field: 0, index: 0}
+		if !parent_link(s, cur, &lk):
+			ret false
+		cur = lk.parent
+	ret false
+
+# owner_of finds the node that holds a token, or the smallest node spanning it (ownerOf).
+pub F query_owner_of(s: *Query, t: *Token) -> NodeRef:
+	let direct = owner_get(s, t)
+	if !is_nil_node(direct):
+		ret direct
+	let best = NodeRef::NIL
+	let size: isize = -1
+	let i: isize = 0
+	while i < s.owners.count:
+		let token = *ptrcast(**Token, tab_key_at(&s.owners, i))
+		let node = **ptrcast(**NodeRef, tab_val_at(&s.owners, i))
+		i = i + 1
+		if token.source == t.source && token.offset <= t.offset && t.end <= token.end && (size < 0 || token.end - token.offset < size):
+			best = node
+			size = token.end - token.offset
+	ret best
+
+# pad_left_q right-aligns s in a field of width (the %Nd of fmt).
+pub F pad_left_q(mem: *Arena, s: Str, width: isize) -> Str:
+	let b = buf_new(mem)
+	let n = slen(s)
+	while n < width:
+		buf_byte(&b, 32)
+		n = n + 1
+	buf_str(&b, s)
+	ret buf_text(&b)
+
+# ---------------------------------------------------------------- sources and loading
+
+# resolve_path resolves a path of a request against cwd (filepath.Join unless absolute).
+pub F resolve_path(s: *Query, path: Str, cwd_in: Str) -> Str:
+	if slen(path) > 0 && path[0] == 47:
+		ret path
+	let cwd = cwd_in
+	if slen(cwd) == 0:
+		cwd = s.root_dir
+	ret path_join(s.arena, cwd, path)
+
+# display_path shows a path relative to the rootp when it lies under it (displayPath).
+pub F display_path(s: *Query, abs: Str) -> Str:
+	let rootp = s.root_dir
+	if slen(abs) > slen(rootp) && str_has_prefix(abs, rootp) && abs[cvt(usize, slen(rootp))] == 47:
+		ret str_from(abs, slen(rootp) + 1)
+	ret abs
+
+# parse_text reads a file's text; the items that do not read are left out, and the program holds their
+# diagnostics. out_read is the program with the diagnostics.
+pub F parse_text(mem: *Arena, path: Str, text: Str, out_unit: **CompilationUnit, out_program: **VProgram) -> Err:
+	let program: *VProgram = null
+	let e = vcontext(mem, &program)
+	if err_is(e):
+		*out_unit = null
+		*out_program = null
+		ret e
+	let source = ptrcast(*VSource, arena_alloc(mem, sizeof(VSource)))
+	*source = VSource{path: path, canonical: path, data: text, lazy: false}
+	let unit: *CompilationUnit = null
+	let e2 = vparse(program, source, &unit)
+	if err_is(e2) && !is_diag(e2):
+		*out_unit = null
+		*out_program = null
+		ret e2
+	*out_unit = unit
+	*out_program = program
+	ret err_none()
+
+# query_load returns the source of a file, reading and converting it on first use (loader of the
+# query): the source the program reads, with the query's tree of the file.
+pub F query_load(s: *Query, path: Str, source_out: **VSource, tree_out: **CompilationUnit) -> Err:
+	let src: *QuerySource = null
+	let e = load_source(s, path, &src)
+	if err_is(e):
+		*source_out = null
+		*tree_out = null
+		ret e
+	if s.has_reached:
+		let yes = true
+		table_put_str(&s.reached, src.canonical, ptrcast(*u8, &yes))
+	let vs = ptrcast(*VSource, arena_alloc(s.arena, sizeof(VSource)))
+	*vs = VSource{path: src.path, canonical: src.canonical, data: src.text, lazy: false}
+	*source_out = vs
+	*tree_out = src.tree
+	ret err_none()
+
+# load_source returns the source of a file, reading and converting it on first use (load).
+pub F load_source(s: *Query, path: Str, out: **QuerySource) -> Err:
+	let canonical = str_empty()
+	let e = realpath(s.arena, path, &canonical)
+	if err_is(e):
+		*out = null
+		ret qfail(s.arena, "NOT_FOUND", str_cat(s.arena, "cannot read ", display_path(s, path)))
+	let i: isize = 0
+	while i < s.sources.len:
+		let src = s.sources.data[i]
+		i = i + 1
+		if str_eq(src.canonical, canonical):
+			*out = src
+			ret err_none()
+	let data = str_empty()
+	let e2 = read_file(s.arena, canonical, &data)
+	if err_is(e2):
+		*out = null
+		ret qfail(s.arena, "NOT_FOUND", str_cat(s.arena, "cannot read ", display_path(s, path)))
+	let shown = display_path(s, path)
+	let unit: *CompilationUnit = null
+	let read: *VProgram = null
+	let e3 = parse_text(s.arena, shown, data, &unit, &read)
+	if err_is(e3):
+		*out = null
+		ret e3
+	let src2 = ptrcast(*QuerySource, arena_alloc(s.arena, sizeof(QuerySource)))
+	*src2 = QuerySource{path: shown, canonical: canonical, tree: unit, text: data, read: read}
+	vec_push(&s.sources, &src2)
+	query_index(s)
+	*out = src2
+	ret err_none()
+
+# discover reads every file the roots' modules name, as a compile would.
+pub F discover(s: *Query) -> Err:
+	s.reached = table_new(s.arena, 1, 16, 1)
+	s.has_reached = true
+	let i: isize = 0
+	while i < s.roots.len:
+		let rootp = s.roots.data[i]
+		i = i + 1
+		let program: *VProgram = null
+		let e = vcontext(s.arena, &program)
+		if err_is(e):
+			ret e
+		let loader = Loader{context: program, load: &query_loader, data: ptrcast(*u8, s)}
+		let e2 = vload_program(program, rootp, &loader)
+		if err_is(e2) && !is_diag(e2):
+			ret e2
+	ret err_none()
+
+# add reads the program of an entry file and the files its directives name (Query.add).
+pub F query_add(s: *Query, path: Str) -> Err:
+	let abs = resolve_path(s, path, str_empty())
+	let info_is_dir = false
+	let st = zero([18]u64)
+	if stat_path(cstr(s.arena, abs), &st[0]) == 0 && (st[3] & 4294967295) & 61440 == 16384:
+		info_is_dir = true
+	if info_is_dir:
+		abs = str_cat3(s.arena, abs, "/", "main.scarp")
+		let st2 = zero([18]u64)
+		if stat_path(cstr(s.arena, abs), &st2[0]) != 0:
+			abs = str_cat(s.arena, path_dir(s.arena, abs), "/lib.scarp")
+	let canonical = str_empty()
+	let e = realpath(s.arena, abs, &canonical)
+	if err_is(e):
+		ret qfail(s.arena, "NOT_FOUND", str_cat(s.arena, "cannot read ", path))
+	vec_push(&s.roots, &canonical)
+	ret discover(s)
+
+# ---------------------------------------------------------------- checks
+
+# query_check reads and checks the program of one rootp in a fresh program (check).
+pub F query_check(s: *Query, rootp: Str, out: **VProgram) -> Err:
+	let program: *VProgram = null
+	let e = vcontext(s.arena, &program)
+	if err_is(e):
+		*out = null
+		ret e
+	let loader = Loader{context: program, load: &query_loader, data: ptrcast(*u8, s)}
+	let e2 = vload_program(program, rootp, &loader)
+	if err_is(e2) && !is_diag(e2):
+		*out = null
+		ret e2
+	let e3 = vprogram_resolve(program)
+	if err_is(e3) && !is_diag(e3):
+		*out = null
+		ret e3
+	let e4 = vcheck_program(program)
+	if err_is(e4) && !is_diag(e4):
+		*out = null
+		ret e4
+	*out = program
+	ret err_none()
+
+# analyzed returns the analysis of the program, checking it the first time.
+pub F analyzed(s: *Query) -> *Analysis:
+	if s.last == null:
+		type_check(s)
+	ret s.last
+
+# type_check checks every program: the forms' errors come first, the rest is checked without them.
+pub F type_check(s: *Query):
+	let a = ptrcast(*Analysis, arena_alloc(s.arena, sizeof(Analysis)))
+	a.types = table_new(s.arena, 0, 8, 16)
+	a.refs = table_new(s.arena, 0, 8, 8)
+	a.modules = table_new(s.arena, 0, 8, 8)
+	a.programs = table_new(s.arena, 1, 16, 8)
+	s.last = a
+	let forms: isize = 0
+	let i: isize = 0
+	while i < s.sources.len:
+		let src = s.sources.data[i]
+		i = i + 1
+		if !unreached(s, src):
+			forms = forms + diagnostics_count(src.read)
+	a.diagnostics = forms
+	s.reached = table_new(s.arena, 1, 16, 1)
+	s.has_reached = true
+	let r: isize = 0
+	while r < s.roots.len:
+		let rootp = s.roots.data[r]
+		r = r + 1
+		let program: *VProgram = null
+		let e = query_check(s, rootp, &program)
+		# the check chose the static_if branches that the index walks (SPEC-static-if)
+		query_index(s)
+		if err_is(e):
+			a.diagnostics = a.diagnostics + 1
+			continue
+		let k: isize = 0
+		while k < program.references.count:
+			let ref = *ptrcast(**Token, tab_key_at(&program.references, k))
+			let target = *ptrcast(**Token, tab_val_at(&program.references, k))
+			tab_put_of(&a.refs, &ref, ptrcast(*u8, &target))
+			k = k + 1
+		let mi: isize = 0
+		while mi < program.modules.len:
+			let module = program.modules.data[mi]
+			mi = mi + 1
+			record_module_tokens(a, module)
+		let found = diagnostics_count(program)
+		if found == 0 && forms == 0:
+			table_put_str(&a.programs, rootp, ptrcast(*u8, &program))
+		a.diagnostics = a.diagnostics + found
+	ret
+
+# record_module_tokens records the module of each declaration token (the analysis' modules).
+pub F record_module_tokens(a: *Analysis, module: *VModule):
+	let i: isize = 0
+	while i < module.types.len:
+		let t = module.types.data[i]
+		i = i + 1
+		module_put(a, t.token, module)
+	i = 0
+	while i < module.functions.len:
+		let f = module.functions.data[i]
+		i = i + 1
+		module_put(a, f.token, module)
+	i = 0
+	while i < module.constant_values.len:
+		let c = module.constant_values.data[i]
+		i = i + 1
+		module_put(a, c.token, module)
+	i = 0
+	while i < module.external_data.len:
+		let e = module.external_data.data[i]
+		i = i + 1
+		module_put(a, e.token, module)
+	ret
+
+pub F module_put(a: *Analysis, t: *Token, module: *VModule):
+	tab_put_of(&a.modules, &t, ptrcast(*u8, &module))
+	ret
+
+# unreached reports a source no program reads since its directive went away.
+pub F unreached(s: *Query, src: *QuerySource) -> bool:
+	if !s.has_reached:
+		ret false
+	ret table_get_str(&s.reached, src.canonical) == null
+
+# diagnostics_count is the number of diagnostics of a program (its diagnostics, as the query lists them).
+pub F diagnostics_count(p: *VProgram) -> isize:
+	if p == null:
+		ret 0
+	ret p.diagnostics.len
+
+# placeOf finds the source and the name of the declaration that contain node.
+pub R PlaceRes:
+	source: *QuerySource
+	decl: Str
+
+pub F place_of(s: *Query, node: NodeRef) -> PlaceRes:
+	let source: *QuerySource = null
+	let decl = str_empty()
+	let cur = node
+	while !is_nil_node(cur):
+		match cur:
+			case NodeRef::DECL(d):
+				let nm = decl_name_field(d)
+				if nm != null:
+					decl = nm.data
+			else:
+				# Nothing to do.
+		match cur:
+			case NodeRef::UNIT(u):
+				let i: isize = 0
+				while i < s.sources.len:
+					let ss = s.sources.data[i]
+					i = i + 1
+					if ss.tree == u:
+						source = ss
+			else:
+				# Nothing to do.
+		let lk = Link{parent: NodeRef::NIL, field: 0, index: 0}
+		if !parent_link(s, cur, &lk):
+			break
+		cur = lk.parent
+	ret PlaceRes{source: source, decl: decl}
+
+
+# ---------------------------------------------------------------- names, paths and requests
+
+# symbol finds the declaration named name (a path may name a module's): symbol.
+pub F query_symbol(s: *Query, name: Str, out: *NodeRef) -> Err:
+	let last = name
+	let module = str_empty()
+	let cut = str_last_index(name, "::")
+	if cut >= 0:
+		last = str_from(name, cut + 2)
+		module = str_sub(name, 0, cut)
+	let found: Vec[NodeRef] = vec_new(s.arena, cvt(isize, sizeof(NodeRef)))
+	let i: isize = 0
+	while i < s.sources.len:
+		let src = s.sources.data[i]
+		i = i + 1
+		decls_named(&found, &src.tree.decls, last)
+	if found.len > 1 || (slen(module) != 0 && found.len > 0):
+		let a = analyzed(s)
+		let matching: Vec[NodeRef] = vec_new(s.arena, cvt(isize, sizeof(NodeRef)))
+		let paths: Vec[Str] = vec_new(s.arena, cvt(isize, sizeof(Str)))
+		let fi: isize = 0
+		while fi < found.len:
+			let dnode = found.data[fi]
+			fi = fi + 1
+			let path = str_empty()
+			let key_name = node_name(dnode)
+			let mp = tab_get_of(&a.modules, &key_name)
+			if mp == null:
+				let key_decl = node_token_of_decl(dnode)
+				mp = tab_get_of(&a.modules, &key_decl)
+			if mp != null:
+				path = vmodule_path(s.arena, *ptrcast(**VModule, mp))
+			let entry_text = str_cat3(s.arena, path, "::", str_cat(s.arena, last, str_cat3(s.arena, " (", query_where(s.arena, dnode), ")")))
+			vec_push(&paths, &entry_text)
+			if slen(module) == 0 || str_eq(path, module) || str_eq(path, str_cat(s.arena, "root::", module)) || str_has_suffix(path, str_cat(s.arena, "::", module)):
+				vec_push(&matching, &dnode)
+		if matching.len == 1:
+			*out = matching.data[0]
+			ret err_none()
+		if matching.len > 1:
+			*out = NodeRef::NIL
+			let plist = buf_new(s.arena)
+			let pj: isize = 0
+			while pj < paths.len:
+				if pj > 0:
+					buf_str(&plist, ", ")
+				buf_str(&plist, paths.data[pj])
+				pj = pj + 1
+			ret qfail(s.arena, "AMBIGUOUS_SYMBOL", str_cat3(s.arena, str_cat3(s.arena, name, " names ", itoa(s.arena, matching.len)), " declarations: ", str_cat3(s.arena, buf_text(&plist), "; name one by its module, as math::", str_cat(s.arena, last, ", or by its file:line:col"))))
+		found.len = 0
+	if found.len == 1:
+		*out = found.data[0]
+		ret err_none()
+	*out = NodeRef::NIL
+	ret qfail(s.arena, "UNKNOWN_SYMBOL", str_cat(s.arena, "no declaration named ", name))
+
+# decls_named adds the declarations named name among decls, and among those of the static_if branches the
+# check chose (SPEC-static-if).
+pub F decls_named(found: *Vec[NodeRef], decls: *Vec[AstDecl], name: Str):
+	let di: isize = 0
+	while di < decls.len:
+		let d = decls.data[di]
+		di = di + 1
+		match d:
+			case AstDecl::STATIC_IF(x):
+				if x.chosen == 1:
+					decls_named(found, &x.then_items, name)
+				elif x.chosen == 2:
+					decls_named(found, &x.else_items, name)
+			else:
+				let dn = NodeRef::DECL(d)
+				let n = node_name(dn)
+				if n != null && str_eq(n.data, name):
+					vec_push(found, &dn)
+
+# node_token_of_decl is the token of a declaration (the modules map is also keyed by it).
+pub F node_token_of_decl(n: NodeRef) -> *Token:
+	ret node_token(n)
+
+# query_named finds the node a name names: a declaration, or else the one parameter, let or storage of that
+# name (named).
+pub F query_named(s: *Query, name: Str, out: *NodeRef) -> Err:
+	let decl = NodeRef::NIL
+	let e = query_symbol(s, name, &decl)
+	if !err_is(e) || !str_has_prefix(e, "\x02UNKNOWN_SYMBOL") || str_index(name, "::") >= 0:
+		*out = decl
+		ret e
+	let found: Vec[NodeRef] = vec_new(s.arena, cvt(isize, sizeof(NodeRef)))
+	let i: isize = 0
+	while i < s.sources.len:
+		let src = s.sources.data[i]
+		i = i + 1
+		let di: isize = 0
+		while di < src.tree.decls.len:
+			let top = src.tree.decls.data[di]
+			di = di + 1
+			collect_named(s.arena, &found, NodeRef::DECL(top), name)
+	if found.len == 0:
+		*out = NodeRef::NIL
+		ret e
+	if found.len == 1:
+		*out = found.data[0]
+		ret err_none()
+	*out = NodeRef::NIL
+	let clist = buf_new(s.arena)
+	let ci2: isize = 0
+	while ci2 < found.len:
+		if ci2 > 0:
+			buf_str(&clist, ", ")
+		let where_text = query_where(s.arena, found.data[ci2])
+		let pl = place_of(s, found.data[ci2])
+		buf_str(&clist, str_cat3(s.arena, where_text, " in ", pl.decl))
+		ci2 = ci2 + 1
+	ret qfail(s.arena, "AMBIGUOUS_SYMBOL", str_cat3(s.arena, str_cat3(s.arena, name, " names ", itoa(s.arena, found.len)), " parameters, fields and locals: ", str_cat(s.arena, buf_text(&clist), "; name one by its file:line:col")))
+
+# collect_named adds the parameters, lets and variants named name below node (the walk of named).
+pub F collect_named(mem: *Arena, found: *Vec[NodeRef], node: NodeRef, name: Str):
+	match node:
+		case NodeRef::PARAM(x):
+			if str_eq(x.name.data, name):
+				vec_push(found, &node)
+		case NodeRef::STMT(s2):
+			match s2:
+				case AstStmt::LET(x):
+					if str_eq(x.name.data, name):
+						vec_push(found, &node)
+				else:
+					# Nothing to do.
+		case NodeRef::VARIANT(x):
+			if str_eq(x.name.data, name):
+				vec_push(found, &node)
+		else:
+			# Nothing to do.
+	let kids = node_children_ref(mem, node)
+	let k: isize = 0
+	while k < kids.len:
+		let child = kids.data[k]
+		k = k + 1
+		collect_named(mem, found, child.node, name)
+	ret
+
+# query_subject is the one node a request names: "file:line[:col]", or a name or module path (subject).
+pub F query_subject(s: *Query, r: *JObj, out: *NodeRef) -> Err:
+	let spec = req_str(s.arena, r, "subject")
+	if slen(spec) == 0:
+		*out = NodeRef::NIL
+		ret qfail(s.arena, "BAD_REQUEST", str_cat3(s.arena, req_str(s.arena, r, "op"), " needs a subject: a name or file:line[:col]", ""))
+	let i = str_last_index_byte(spec, 58)
+	if i > 0 && spec[cvt(usize, i - 1)] != 58:
+		ret query_at(s, spec, out)
+	ret query_named(s, spec, out)
+
+# query_at finds the node at "path:line" or "path:line:column" of a file as it was read (at).
+pub F query_at(s: *Query, spec: Str, out: *NodeRef) -> Err:
+	let parts = str_split(s.arena, spec, ":")
+	let numbers: Vec[isize] = vec_new(s.arena, cvt(isize, sizeof(isize)))
+	while parts.len > 1 && numbers.len < 2:
+		let n: i64 = 0
+		if !atoi_text(parts.data[parts.len - 1], &n):
+			break
+		let front: Vec[isize] = vec_new(s.arena, cvt(isize, sizeof(isize)))
+		inline vec_push_isize(&front, cvt(isize, n))
+		let q: isize = 0
+		while q < numbers.len:
+			inline vec_push_isize(&front, numbers.data[q])
+			q = q + 1
+		numbers = front
+		parts.len = parts.len - 1
+	if numbers.len == 0:
+		*out = NodeRef::NIL
+		ret qfail(s.arena, "BAD_REQUEST", str_cat3(s.arena, "at is path:line or path:line:column, got ", spec, ""))
+	let path = str_join(s.arena, &parts, ":")
+	let src: *QuerySource = null
+	let canonical = str_empty()
+	realpath(s.arena, resolve_path(s, path, str_empty()), &canonical)
+	let ci: isize = 0
+	while ci < s.sources.len:
+		let candidate = s.sources.data[ci]
+		ci = ci + 1
+		if str_eq(candidate.path, path) || str_eq(candidate.canonical, canonical) || str_has_suffix(candidate.path, str_cat(s.arena, "/", path)):
+			src = candidate
+	if src == null:
+		*out = NodeRef::NIL
+		ret qfail(s.arena, "NOT_FOUND", str_cat(s.arena, path, " is not a registered source"))
+	let offset: isize = 0
+	let line: isize = 1
+	while line < numbers.data[0]:
+		let next = str_index_byte(str_from(src.text, offset), 10)
+		if next < 0:
+			*out = NodeRef::NIL
+			ret qfail(s.arena, "NOT_FOUND", str_cat3(s.arena, path, " has ", str_cat(s.arena, itoa(s.arena, line), " lines")))
+		offset = offset + next + 1
+		line = line + 1
+	if numbers.len == 2:
+		offset = offset + numbers.data[1] - 1
+	else:
+		while offset < slen(src.text) && (src.text[cvt(usize, offset)] == 32 || src.text[cvt(usize, offset)] == 9):
+			offset = offset + 1
+	let best = NodeRef::NIL
+	let size: isize = -1
+	let oi: isize = 0
+	while oi < s.owners.count:
+		let token = *ptrcast(**Token, tab_key_at(&s.owners, oi))
+		let node = **ptrcast(**NodeRef, tab_val_at(&s.owners, oi))
+		oi = oi + 1
+		if token.source == null || !str_eq(token.source.data, src.text) || token.offset > offset || offset >= token.end:
+			continue
+		let span = token.end - token.offset
+		if size < 0 || span < size || (span == size && query_inside(s, node, best)):
+			best = node
+			size = span
+	if is_nil_node(best):
+		*out = NodeRef::NIL
+		ret qfail(s.arena, "NOT_FOUND", str_cat(s.arena, str_cat3(s.arena, "no node read from ", path, " is at "), spec))
+	# A node written as the same text as its parent (a while and its body) is the parent.
+	while true:
+		let lk = Link{parent: NodeRef::NIL, field: 0, index: 0}
+		if !parent_link(s, best, &lk):
+			break
+		let inner = node_token(best)
+		let outer = node_token(lk.parent)
+		if inner == null || outer == null || inner.offset != outer.offset || inner.end != outer.end:
+			break
+		best = lk.parent
+	if numbers.len == 1:
+		while true:
+			let lk2 = Link{parent: NodeRef::NIL, field: 0, index: 0}
+			if !parent_link(s, best, &lk2):
+				break
+			match lk2.parent:
+				case NodeRef::BLOCK(b):
+					break
+				else:
+					# Nothing to do.
+			let t2 = node_token(lk2.parent)
+			if t2 == null || t2.source == null || !str_eq(t2.source.data, src.text) || t2.offset != offset:
+				break
+			best = lk2.parent
+	*out = best
+	ret err_none()
+
+# query_declaration resolves the subject of refs to the node that declares a name, and its name token
+# (declaration).
+pub F query_declaration(s: *Query, node: NodeRef, out_decl: *NodeRef, out_name: **Token) -> Err:
+	match node:
+		case NodeRef::DECL(d):
+			let nm = node_name(node)
+			if nm != null:
+				*out_decl = node
+				*out_name = nm
+				ret err_none()
+		case NodeRef::PARAM(x):
+			*out_decl = node
+			*out_name = x.name
+			ret err_none()
+		case NodeRef::VARIANT(x):
+			*out_decl = node
+			*out_name = x.name
+			ret err_none()
+		case NodeRef::STMT(s2):
+			match s2:
+				case AstStmt::LET(x):
+					*out_decl = node
+					*out_name = x.name
+					ret err_none()
+				else:
+					# Nothing to do.
+		else:
+			# Nothing to do.
+	let a = analyzed(s)
+	let target: *Token = null
+	let ts = node_tokens_ref(s.arena, node)
+	let ti: isize = 0
+	while ti < ts.len:
+		let t = ts.data[ti]
+		ti = ti + 1
+		if target == null:
+			let rp = tab_get_of(&a.refs, &t)
+			if rp != null:
+				target = *ptrcast(**Token, rp)
+	if target == null:
+		*out_decl = NodeRef::NIL
+		*out_name = null
+		ret qfail(s.arena, "UNKNOWN_SYMBOL", str_cat(s.arena, kind_name(node), " at ... is not a name the check resolved"))
+	let decl = query_owner_of_entry(s, target)
+	if is_nil_node(decl):
+		*out_decl = NodeRef::NIL
+		*out_name = null
+		ret qfail(s.arena, "UNKNOWN_SYMBOL", str_cat(s.arena, kind_name(node), " resolves to nothing in the sources"))
+	let nm2 = node_name(decl)
+	*out_decl = decl
+	if nm2 != null:
+		*out_name = nm2
+	else:
+		*out_name = target
+	ret err_none()
+
+# query_owner_of_entry is s.owners[target] (the node that holds a token), or NIL.
+pub F query_owner_of_entry(s: *Query, t: *Token) -> NodeRef:
+	ret owner_get(s, t)
+
+# node_tokens_ref lists the tokens of a node (the tokens of query.go's declaration walk).
+pub F node_tokens_ref(mem: *Arena, n: NodeRef) -> Vec[*Token]:
+	ret node_tokens(mem, n)
+
+# query_located describes a node for a list: its id, kind, declaration, and its file line when it has one,
+# otherwise its code (located).
+pub F query_located(s: *Query, node: NodeRef, t_in: *Token, width: isize) -> *JObj:
+	let entry = jobj_new(s.arena)
+	jobj_set(entry, "at", jstr(query_where(s.arena, node)))
+	jobj_set(entry, "kind", jstr(kind_name(node)))
+	let t = t_in
+	if t != null && t.source != null:
+		let line: isize = 0
+		let column: isize = 0
+		query_position(t.source.data, t.offset, &line, &column)
+		jobj_set(entry, "at", jstr(str_cat3(s.arena, t.source.path, ":", str_cat3(s.arena, itoa(s.arena, line), ":", itoa(s.arena, column)))))
+	let pl = place_of(s, node)
+	if slen(pl.decl) != 0:
+		jobj_set(entry, "decl", jstr(pl.decl))
+	if t == null:
+		t = node_token(node)
+	if pl.source != null && t != null && t.source != null && str_eq(t.source.data, pl.source.text):
+		let line2: isize = 0
+		let column2: isize = 0
+		query_position(pl.source.text, t.offset, &line2, &column2)
+		let lines = str_split(s.arena, pl.source.text, "\n")
+		let text = str_trim_space(lines.data[line2 - 1])
+		jobj_set(entry, "text", jstr(clip(s.arena, text, width)))
+		ret entry
+	jobj_set(entry, "text", jstr(clip(s.arena, node_code(s.arena, node), width)))
+	ret entry
+
+# query_references lists the tokens the last check resolved to a declaration, in source order (references).
+pub F query_references(s: *Query, decl: NodeRef, name: *Token) -> Vec[*Token]:
+	let a = analyzed(s)
+	let out: Vec[*Token] = vec_new(s.arena, cvt(isize, sizeof(*Token)))
+	let i: isize = 0
+	while i < a.refs.count:
+		let ref = *ptrcast(**Token, tab_key_at(&a.refs, i))
+		let target = *ptrcast(**Token, tab_val_at(&a.refs, i))
+		i = i + 1
+		if target == name || (!is_nil_node(decl) && target == node_token(decl)):
+			if ref != name:
+				vec_push(&out, &ref)
+	# sort by source path, then offset (sort.Slice; the order is total on distinct tokens)
+	let k: isize = 1
+	while k < out.len:
+		let cur = out.data[k]
+		let j = k
+		while j > 0 && token_before(cur, out.data[j - 1]):
+			out.data[j] = out.data[j - 1]
+			j = j - 1
+		out.data[j] = cur
+		k = k + 1
+	ret out
+
+pub F token_before(a: *Token, b: *Token) -> bool:
+	if a.source != b.source && a.source != null && b.source != null:
+		ret str_cmp(a.source.path, b.source.path) < 0
+	ret a.offset < b.offset
+
+# query_refs_of lists the uses of a name by the check's resolution (refsOf).
+pub F query_refs_of(s: *Query, r: *JObj, out: **JObj) -> Err:
+	analyzed(s)
+	let node = NodeRef::NIL
+	let e = query_subject(s, r, &node)
+	if err_is(e):
+		*out = null
+		ret e
+	let decl = NodeRef::NIL
+	let name: *Token = null
+	let e2 = query_declaration(s, node, &decl, &name)
+	if err_is(e2):
+		*out = null
+		ret e2
+	let limit = req_number(r, "limit", 50)
+	let width = req_number(r, "width", 100)
+	let declared = query_located(s, decl, name, width)
+	jobj_set(declared, "kind", jstr(str_cat(s.arena, kind_name(decl), " (declaration)")))
+	let found = jarr_new(s.arena)
+	let dv = jobj_val_of(declared)
+	vec_push(&found.items, &dv)
+	let total: isize = 0
+	let refs = query_references(s, decl, name)
+	let ri: isize = 0
+	while ri < refs.len:
+		let ref = refs.data[ri]
+		ri = ri + 1
+		let owner = owner_get(s, ref)
+		if is_nil_node(owner):
+			continue
+		total = total + 1
+		if found.items.len <= limit:
+			let lo = jobj_val_of(query_located(s, owner, ref, width))
+			vec_push(&found.items, &lo)
+	let result = jobj_new(s.arena)
+	jobj_set(result, "found", jarr_val(found))
+	if total + 1 > found.items.len:
+		jobj_set(result, "total", jint(cvt(i64, total + 1)))
+	*out = result
+	ret err_none()
+
+# query_stmt shows the statement that holds a node, marked, with the statements around it (queryStmt).
+pub F query_stmt(s: *Query, r: *JObj, out: **JObj) -> Err:
+	let node = NodeRef::NIL
+	let e = query_subject(s, r, &node)
+	if err_is(e):
+		*out = null
+		ret e
+	let stmt = node
+	let list: Vec[NodeRef] = vec_new(s.arena, cvt(isize, sizeof(NodeRef)))
+	while true:
+		let lk = Link{parent: NodeRef::NIL, field: 0, index: 0}
+		if !parent_link(s, stmt, &lk):
+			*out = null
+			ret qfail(s.arena, "BAD_REQUEST", str_cat3(s.arena, kind_name(node), " at ", str_cat(s.arena, query_where(s.arena, node), " is not inside a statement or declaration")))
+		let is_block = false
+		match lk.parent:
+			case NodeRef::BLOCK(b):
+				is_block = true
+				let bi: isize = 0
+				while bi < b.stmts.len:
+					let sn = NodeRef::STMT(b.stmts.data[bi])
+					vec_push(&list, &sn)
+					bi = bi + 1
+			case NodeRef::UNIT(u):
+				let di: isize = 0
+				while di < u.decls.len:
+					let dn = NodeRef::DECL(u.decls.data[di])
+					vec_push(&list, &dn)
+					di = di + 1
+				is_block = true
+			else:
+				# Nothing to do.
+		if is_block:
+			break
+		stmt = lk.parent
+	let at: isize = 0
+	let li: isize = 0
+	while li < list.len:
+		if node_ptr(list.data[li]) == node_ptr(stmt):
+			at = li
+		li = li + 1
+	let context = req_number(r, "context", 0)
+	let before = req_number(r, "before", context)
+	let after = req_number(r, "after", context)
+	let first = inline imax(at - before, 0)
+	let last = imin(at + after, list.len - 1)
+	let sp_first = node_span(s.arena, list.data[first])
+	let sp_last = node_span(s.arena, list.data[last])
+	let sp_mark = node_span(s.arena, stmt)
+	let result = jobj_new(s.arena)
+	jobj_set(result, "at", jstr(query_where(s.arena, stmt)))
+	jobj_set(result, "kind", jstr(kind_name(stmt)))
+	jobj_set(result, "index", jint(cvt(i64, at)))
+	jobj_set(result, "count", jint(cvt(i64, list.len)))
+	if sp_first.source != null:
+		let mark_start = sp_mark.start
+		let mark_end = sp_mark.end
+		let mark_line_start: isize = 0
+		if sp_mark.source != null:
+			mark_line_start = str_last_index_byte(str_sub(sp_mark.source.data, 0, mark_start), 10) + 1
+		let lines = numbered(s.arena, sp_first.source, sp_first.start, sp_last.end, sp_mark.source != null, mark_line_start, mark_end)
+		let joined = buf_new(s.arena)
+		let qi: isize = 0
+		while qi < lines.len:
+			if qi > 0:
+				buf_byte(&joined, 10)
+			buf_str(&joined, lines.data[qi])
+			qi = qi + 1
+		jobj_set(result, "text", jstr(buf_text(&joined)))
+	*out = result
+	ret err_none()
+
+# query_request_dispatch runs one request (run).
+pub F query_run(s: *Query, r: *JObj, cwd: Str, out: **JObj) -> Err:
+	let op = req_str(s.arena, r, "op")
+	if str_eq(op, "stmt"):
+		ret query_stmt(s, r, out)
+	if str_eq(op, "refs"):
+		ret query_refs_of(s, r, out)
+	if str_eq(op, "locate") || str_eq(op, "backtrace") || str_eq(op, "values") || str_eq(op, "instructions"):
+		let keys = zero([2]Str)
+		keys[0] = "binary"
+		keys[1] = "core"
+		let ki: usize = 0
+		while ki < 2:
+			if req_has(r, keys[ki]):
+				jobj_set(r, keys[ki], jstr(resolve_path(s, req_str(s.arena, r, keys[ki]), cwd)))
+			ki = ki + 1
+		if str_eq(op, "locate"):
+			ret query_locate(s, r, out)
+		if str_eq(op, "backtrace"):
+			ret query_backtrace(s, r, out)
+		if str_eq(op, "values"):
+			ret query_values(s, r, out)
+		ret query_instructions(s, r, out)
+	*out = null
+	ret qfail(s.arena, "UNKNOWN_OP", str_cat3(s.arena, "unknown op \"", op, "\""))
+
+# query_loader gives the trees of the question's files (query_load): the Loader of its programs.
+pub F query_loader(loader: *Loader, path: Str, source_out: **VSource, tree_out: **CompilationUnit) -> Err:
+	ret query_load(ptrcast(*Query, loader.data), path, source_out, tree_out)
+
+# query_answer answers one request: its result, or ok false with the code and the message of its failure
+# (Query.Run).
+pub F query_answer(s: *Query, r: *JObj) -> *JObj:
+	let result: *JObj = null
+	let e = query_run(s, r, s.root_dir, &result)
+	if result == null:
+		result = jobj_new(s.arena)
+	jobj_set(result, "op", jstr(req_str(s.arena, r, "op")))
+	jobj_set(result, "ok", jbool(!err_is(e)))
+	if err_is(e):
+		if slen(e) > 0 && e[0] == 2:
+			let split = str_index_byte(e, 1)
+			jobj_set(result, "code", jstr(str_sub(e, 1, split)))
+			jobj_set(result, "message", jstr(str_from(e, split + 1)))
+		else:
+			jobj_set(result, "code", jstr("ERROR"))
+			jobj_set(result, "message", jstr(e))
+	ret result
+
+# query_new makes an empty query whose relative paths resolve against root (NewQuery without the entry).
+pub F query_new(mem: *Arena, rootp: Str) -> *Query:
+	let q = ptrcast(*Query, arena_alloc(mem, sizeof(Query)))
+	q.arena = mem
+	q.root_dir = rootp
+	q.sources = vec_new(mem, cvt(isize, sizeof(*QuerySource)))
+	q.roots = vec_new(mem, cvt(isize, sizeof(Str)))
+	q.debug = table_new(mem, 1, 16, 8)
+	q.parents = table_new(mem, 0, 8, cvt(isize, sizeof(Link)))
+	q.owners = table_new(mem, 0, 8, 8)
+	q.reached = table_new(mem, 1, 16, 1)
+	ret q

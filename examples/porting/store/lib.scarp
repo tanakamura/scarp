@@ -1,0 +1,10 @@
+unit store
+
+source step
+
+pub R Counter:
+	count: i32
+
+pub F bump(c: *Counter):
+	c.count = next(c.count)
+	ret

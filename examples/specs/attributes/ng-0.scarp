@@ -1,0 +1,16 @@
+# Spec: SPEC-attribute-inline
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: inline, attribute, call
+# Focus: An inline call of an F without attr(inline) is an error: both the call and the callee are marked.
+# Pair: ok-3.scarp
+unit spec_example
+
+F add(a: i64, b: i64) -> i64:
+	ret a + b
+
+F main() -> i32 export "main":
+	if inline add(1, 2) != 3:
+		ret 1
+	ret 0

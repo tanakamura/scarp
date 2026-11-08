@@ -1,0 +1,23 @@
+# Spec: SPEC-types-enums
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: enum, tag, cvt
+# Focus: An enum without data compares and converts to its tag, numbered from 0.
+# Pair: ng-9.scarp
+unit spec_example
+
+E Color:
+	RED
+	GREEN
+	BLUE
+
+F main() -> i32 export "main":
+	let c = Color::BLUE
+	if c != Color::BLUE || c == Color::RED:
+		ret 1
+	if cvt(usize, c) != 2 || cvt(usize, Color::RED) != 0:
+		ret 2
+	if zero(Color) != Color::RED:
+		ret 3
+	ret 0

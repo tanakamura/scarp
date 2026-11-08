@@ -1,0 +1,26 @@
+unit records_test
+
+R Buffer:
+	data: *u8
+	length: u64
+	capacity: u64
+
+C EXTRA: u64 = 3
+
+F add_extra(input: u64) -> u64:
+	let total: u64 = input + EXTRA
+	ret total
+
+F main() -> i64 export "main":
+	let buffer: *u8 = malloc(sizeof(Buffer))
+	*ptrcast(*u64, offset(ptrcast(*u8, buffer), 8)) = add_extra(39)
+	*ptrcast(*u64, offset(ptrcast(*u8, buffer), 16)) = alignof(Buffer)
+	let result: u64 = *ptrcast(*u64, offset(ptrcast(*u8, buffer), 8))
+	let alignment: u64 = *ptrcast(*u64, offset(ptrcast(*u8, buffer), 16))
+	free(buffer)
+	if alignment != 8:
+		ret 1
+	ret cvt(i64, result - 42)
+
+F malloc(bytes: u64) -> *u8 extern "malloc"
+F free(allocation: *u8) extern "free"

@@ -1,0 +1,1186 @@
+unit
+
+# Register allocation by iterated register coalescing (George and Appel), for the general and the xmm registers
+# separately, from iter1/optimization-001-go/regalloc.go. A spilled register gets a frame slot of its own and
+# short-lived registers around each instruction that reads or writes it.
+
+pub C RS_INITIAL: isize = 0
+pub C RS_PRECOLORED: isize = 1
+pub C RS_SIMPLIFY: isize = 2
+pub C RS_FREEZE: isize = 3
+pub C RS_SPILL: isize = 4
+pub C RS_SPILLED: isize = 5
+pub C RS_COALESCED: isize = 6
+pub C RS_COLORED: isize = 7
+pub C RS_SELECT: isize = 8
+
+# RaMove is a register copy: state 0 on the worklist, 1 active, 2 coalesced, 3 constrained, 4 frozen.
+pub R RaMove:
+	dst: isize
+	src: isize
+	state: isize
+
+pub R Allocator:
+	lf: *LFunc
+	class: isize
+	k: isize
+	colors: Vec[isize]
+	n: isize
+	adj: *u64
+	adj_bytes: usize
+	adj_list: *Vec[isize]
+	degree: Vec[isize]
+	move_list: *Vec[*RaMove]
+	moves: Vec[*RaMove]
+	alias: Vec[isize]
+	color: Vec[isize]
+	state: Vec[isize]
+	cost: Vec[i64]
+	simplify: Vec[isize]
+	freeze: Vec[isize]
+	spill_wl: Vec[isize]
+	select: Vec[isize]
+	spilled: Vec[isize]
+	stamp: Vec[isize]
+	gen: isize
+	move_wl: Vec[*RaMove]
+
+pub F ra_at(v: *Vec[isize], i: isize) -> isize attr(inline):
+	ret v.data[i]
+
+pub F ra_set(v: *Vec[isize], i: isize, x: isize) attr(inline):
+	v.data[i] = x
+	ret
+
+pub F ra_remove(list: *Vec[isize], x: isize):
+	let i: isize = 0
+	while i < list.len:
+		if list.data[i] == x:
+			let j = i
+			while j + 1 < list.len:
+				list.data[j] = list.data[j + 1]
+				j = j + 1
+			list.len = list.len - 1
+			ret
+		i = i + 1
+	ret
+
+pub F ra_in_class(a: *Allocator, r: isize) -> bool:
+	if r < 0 || r == VM_REG_RSP || r == VM_REG_RBP:
+		ret false
+	ret a.lf.class.data[r] == a.class
+
+pub F ra_pre(r: isize) -> bool attr(inline):
+	ret r < LREG_VIRTUAL
+
+# The interference relation is a bit matrix over the registers: bit u*n+v.
+pub F ra_bit(a: *Allocator, u: isize, v: isize) -> isize attr(inline):
+	ret u * a.n + v
+
+pub F ra_adjacent_pair(a: *Allocator, u: isize, v: isize) -> bool attr(inline):
+	let at = inline ra_bit(a, u, v)
+	ret (*offset(a.adj, at / 64) >> cvt(u64, at % 64)) & 1 != 0
+
+pub F ra_add_edge(a: *Allocator, u: isize, v: isize):
+	if u == v || inline ra_adjacent_pair(a, u, v):
+		ret
+	let at = inline ra_bit(a, u, v)
+	let w = offset(a.adj, at / 64)
+	*w = *w | (cvt(u64, 1) << cvt(u64, at % 64))
+	let back = inline ra_bit(a, v, u)
+	let wb = offset(a.adj, back / 64)
+	*wb = *wb | (cvt(u64, 1) << cvt(u64, back % 64))
+	if !inline ra_pre(u):
+		inline vec_push_isize(offset(a.adj_list, u), v)
+		inline ra_set(&a.degree, u, inline ra_at(&a.degree, u) + 1)
+	if !inline ra_pre(v):
+		inline vec_push_isize(offset(a.adj_list, v), u)
+		inline ra_set(&a.degree, v, inline ra_at(&a.degree, v) + 1)
+	ret
+
+# ra_block_weights weighs each block by the loops around it, 8 to the power of their number: a register read or
+# written in an inner loop costs more to spill. A loop is the natural one of a back edge, an edge to a block not
+# after its source; its body, the blocks that reach the source without passing the header.
+pub F ra_block_weights(lf: *LFunc) -> Vec[i64]:
+	let n = lf.blocks.len
+	let depth: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	let preds: Vec[Vec[isize]] = vec_new(lf.arena, cvt(isize, sizeof(Vec[isize])))
+	let i: isize = 0
+	while i < n:
+		inline vec_push_isize(&depth, 0)
+		let p: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+		vec_push(&preds, &p)
+		i = i + 1
+	i = 0
+	while i < n:
+		let b = lf.blocks.data[i]
+		let j: isize = 0
+		while j < b.succs.len:
+			inline vec_push_isize(&preds.data[(b.succs.data[j]).id], i)
+			j = j + 1
+		i = i + 1
+	let in_loop = bits_new(lf.arena, n)
+	let work: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	i = 0
+	while i < n:
+		let b = lf.blocks.data[i]
+		let j: isize = 0
+		while j < b.succs.len:
+			let h = (b.succs.data[j]).id
+			j = j + 1
+			if h > i:
+				continue
+			let w: isize = 0
+			while w < in_loop.len:
+				in_loop.data[w] = 0
+				w = w + 1
+			inline bits_set(&in_loop, h)
+			work.len = 0
+			if !inline bits_has(&in_loop, i):
+				inline bits_set(&in_loop, i)
+				inline vec_push_isize(&work, i)
+			while work.len > 0:
+				let x = work.data[work.len - 1]
+				work.len = work.len - 1
+				let ps = &preds.data[x]
+				let q: isize = 0
+				while q < ps.len:
+					let y = ps.data[q]
+					q = q + 1
+					if !inline bits_has(&in_loop, y):
+						inline bits_set(&in_loop, y)
+						inline vec_push_isize(&work, y)
+			let x: isize = 0
+			while x < n:
+				if inline bits_has(&in_loop, x):
+					depth.data[x] = depth.data[x] + 1
+				x = x + 1
+		i = i + 1
+	let weights: Vec[i64] = vec_new(lf.arena, cvt(isize, sizeof(i64)))
+	i = 0
+	while i < n:
+		let d = depth.data[i]
+		if d > 6:
+			d = 6
+		let wt: i64 = 1
+		while d > 0:
+			wt = wt * 8
+			d = d - 1
+		vec_push(&weights, &wt)
+		i = i + 1
+	ret weights
+
+pub F ra_build(a: *Allocator):
+	let lf = a.lf
+	let t = clock_ns()
+	lfunc_live(lf)
+	t = span_mark(lf.ir.program, "ra.liveness", t)
+	let live = bits_new(a.lf.arena, lf.nregs)
+	let defs: Vec[isize] = vec_new(a.lf.arena, cvt(isize, sizeof(isize)))
+	let uses: Vec[isize] = vec_new(a.lf.arena, cvt(isize, sizeof(isize)))
+	let cd: Vec[isize] = vec_new(a.lf.arena, cvt(isize, sizeof(isize)))
+	let cu: Vec[isize] = vec_new(a.lf.arena, cvt(isize, sizeof(isize)))
+	let weights = ra_block_weights(lf)
+	# The registers of the class: only they are live here (the defs and uses below are of the class too).
+	let mask = bits_new(a.lf.arena, lf.nregs)
+	let r0: isize = 0
+	while r0 < lf.nregs:
+		if ra_in_class(a, r0):
+			inline bits_set(&mask, r0)
+		r0 = r0 + 1
+	let bi: isize = 0
+	while bi < lf.blocks.len:
+		let b = lf.blocks.data[bi]
+		let weight = weights.data[bi]
+		bi = bi + 1
+		let wi: isize = 0
+		while wi < live.len:
+			live.data[wi] = b.live_out.data[wi] & mask.data[wi]
+			wi = wi + 1
+		let i = b.insts.len - 1
+		while i >= 0:
+			let inst = b.insts.data[i]
+			i = i - 1
+			linst_effects(inst, &defs, &uses)
+			cd.len = 0
+			cu.len = 0
+			let k: isize = 0
+			while k < defs.len:
+				if ra_in_class(a, defs.data[k]):
+					inline vec_push_isize(&cd, defs.data[k])
+				k = k + 1
+			k = 0
+			while k < uses.len:
+				if ra_in_class(a, uses.data[k]):
+					inline vec_push_isize(&cu, uses.data[k])
+				k = k + 1
+			k = 0
+			while k < cd.len:
+				let r = cd.data[k]
+				a.cost.data[r] = a.cost.data[r] + weight
+				k = k + 1
+			k = 0
+			while k < cu.len:
+				let r = cu.data[k]
+				a.cost.data[r] = a.cost.data[r] + weight
+				k = k + 1
+			if inst.move && cd.len == 1 && cu.len == 1 && cd.data[0] != cu.data[0]:
+				inline bits_clear(&live, cu.data[0])
+				let m = ptrcast(*RaMove, arena_alloc(a.lf.arena, sizeof(RaMove)))
+				m.dst = cd.data[0]
+				m.src = cu.data[0]
+				vec_push(&a.moves, &m)
+				vec_push(offset(a.move_list, m.dst), &m)
+				vec_push(offset(a.move_list, m.src), &m)
+			k = 0
+			while k < cd.len:
+				inline bits_set(&live, cd.data[k])
+				k = k + 1
+			k = 0
+			while k < cd.len:
+				let d = cd.data[k]
+				k = k + 1
+				let w: isize = 0
+				while w < live.len:
+					let word = live.data[w]
+					let l = w * 64
+					while word != 0:
+						if word & 255 == 0:
+							word = word >> 8
+							l = l + 8
+							continue
+						if word & 1 != 0:
+							ra_add_edge(a, l, d)
+						word = word >> 1
+						l = l + 1
+					w = w + 1
+			k = 0
+			while k < defs.len:
+				inline bits_clear(&live, defs.data[k])
+				k = k + 1
+			k = 0
+			while k < cu.len:
+				inline bits_set(&live, cu.data[k])
+				k = k + 1
+	span_mark(lf.ir.program, "ra.interference", t)
+	ret
+
+pub F ra_move_related(a: *Allocator, n: isize) -> bool:
+	let list = offset(a.move_list, n)
+	let i: isize = 0
+	while i < list.len:
+		let m = list.data[i]
+		if m.state == 0 || m.state == 1:
+			ret true
+		i = i + 1
+	ret false
+
+pub F ra_active(a: *Allocator, m: isize) -> bool attr(inline):
+	let st = inline ra_at(&a.state, m)
+	ret st != RS_SELECT && st != RS_COALESCED
+
+pub F ra_enable_moves(a: *Allocator, n: isize):
+	let list = offset(a.move_list, n)
+	let i: isize = 0
+	while i < list.len:
+		let m = list.data[i]
+		if m.state == 1:
+			m.state = 0
+			vec_push(&a.move_wl, &m)
+		i = i + 1
+	ret
+
+pub F ra_decrement_degree(a: *Allocator, m: isize):
+	if inline ra_pre(m):
+		ret
+	let d = inline ra_at(&a.degree, m)
+	inline ra_set(&a.degree, m, d - 1)
+	if d == a.k:
+		ra_enable_moves(a, m)
+		let adj = offset(a.adj_list, m)
+		let i: isize = 0
+		while i < adj.len:
+			let x = adj.data[i]
+			if inline ra_active(a, x):
+				ra_enable_moves(a, x)
+			i = i + 1
+		if inline ra_at(&a.state, m) == RS_SPILL:
+			ra_remove(&a.spill_wl, m)
+			if ra_move_related(a, m):
+				inline ra_set(&a.state, m, RS_FREEZE)
+				inline vec_push_isize(&a.freeze, m)
+			else:
+				inline ra_set(&a.state, m, RS_SIMPLIFY)
+				inline vec_push_isize(&a.simplify, m)
+	ret
+
+pub F ra_alias(a: *Allocator, n: isize) -> isize:
+	let x = n
+	while inline ra_at(&a.state, x) == RS_COALESCED:
+		x = inline ra_at(&a.alias, x)
+	ret x
+
+pub F ra_add_work(a: *Allocator, u: isize):
+	if !inline ra_pre(u) && !ra_move_related(a, u) && inline ra_at(&a.degree, u) < a.k && inline ra_at(&a.state, u) == RS_FREEZE:
+		ra_remove(&a.freeze, u)
+		inline ra_set(&a.state, u, RS_SIMPLIFY)
+		inline vec_push_isize(&a.simplify, u)
+	ret
+
+pub F ra_ok(a: *Allocator, t: isize, r: isize) -> bool:
+	ret inline ra_at(&a.degree, t) < a.k || inline ra_pre(t) || inline ra_adjacent_pair(a, t, r)
+
+pub F ra_count(a: *Allocator, n: isize, k: *isize):
+	if inline ra_at(&a.stamp, n) == a.gen:
+		ret
+	inline ra_set(&a.stamp, n, a.gen)
+	if inline ra_pre(n) || inline ra_at(&a.degree, n) >= a.k:
+		*k = *k + 1
+	ret
+
+pub F ra_conservative(a: *Allocator, u: isize, v: isize) -> bool:
+	let k: isize = 0
+	a.gen = a.gen + 1
+	let adj = offset(a.adj_list, u)
+	let i: isize = 0
+	while i < adj.len:
+		let x = adj.data[i]
+		if inline ra_active(a, x):
+			ra_count(a, x, &k)
+		i = i + 1
+	adj = offset(a.adj_list, v)
+	i = 0
+	while i < adj.len:
+		let x = adj.data[i]
+		if inline ra_active(a, x):
+			ra_count(a, x, &k)
+		i = i + 1
+	ret k < a.k
+
+pub F ra_combine(a: *Allocator, u: isize, v: isize):
+	if inline ra_at(&a.state, v) == RS_FREEZE:
+		ra_remove(&a.freeze, v)
+	else:
+		ra_remove(&a.spill_wl, v)
+	inline ra_set(&a.state, v, RS_COALESCED)
+	inline ra_set(&a.alias, v, u)
+	let vm = offset(a.move_list, v)
+	let i: isize = 0
+	while i < vm.len:
+		vec_push(offset(a.move_list, u), &vm.data[i])
+		i = i + 1
+	ra_enable_moves(a, v)
+	a.cost.data[u] = a.cost.data[u] + a.cost.data[v]
+	let adjs: Vec[isize] = vec_new(a.lf.arena, cvt(isize, sizeof(isize)))
+	let adj = offset(a.adj_list, v)
+	i = 0
+	while i < adj.len:
+		let x = adj.data[i]
+		if inline ra_active(a, x):
+			inline vec_push_isize(&adjs, x)
+		i = i + 1
+	i = 0
+	while i < adjs.len:
+		let t = adjs.data[i]
+		ra_add_edge(a, t, u)
+		ra_decrement_degree(a, t)
+		i = i + 1
+	if inline ra_at(&a.degree, u) >= a.k && inline ra_at(&a.state, u) == RS_FREEZE:
+		ra_remove(&a.freeze, u)
+		inline ra_set(&a.state, u, RS_SPILL)
+		inline vec_push_isize(&a.spill_wl, u)
+	ret
+
+pub F ra_coalesce(a: *Allocator) -> bool:
+	let m: *RaMove = null
+	while a.move_wl.len > 0:
+		let x = a.move_wl.data[a.move_wl.len - 1]
+		a.move_wl.len = a.move_wl.len - 1
+		if x.state == 0:
+			m = x
+			break
+	if m == null:
+		ret false
+	let x = ra_alias(a, m.dst)
+	let y = ra_alias(a, m.src)
+	let u = x
+	let v = y
+	if inline ra_pre(y):
+		u = y
+		v = x
+	if u == v:
+		m.state = 2
+		ra_add_work(a, u)
+	elif inline ra_pre(v) || inline ra_adjacent_pair(a, u, v):
+		m.state = 3
+		ra_add_work(a, u)
+		ra_add_work(a, v)
+	else:
+		let all_ok = true
+		if inline ra_pre(u):
+			let adj = offset(a.adj_list, v)
+			let i: isize = 0
+			while i < adj.len:
+				let t = adj.data[i]
+				if inline ra_active(a, t) && !ra_ok(a, t, u):
+					all_ok = false
+				i = i + 1
+		else:
+			all_ok = ra_conservative(a, u, v)
+		if all_ok:
+			m.state = 2
+			ra_combine(a, u, v)
+			ra_add_work(a, u)
+		else:
+			m.state = 1
+	ret true
+
+pub F ra_freeze_moves(a: *Allocator, u: isize):
+	let list = offset(a.move_list, u)
+	let i: isize = 0
+	while i < list.len:
+		let m = list.data[i]
+		i = i + 1
+		if m.state != 0 && m.state != 1:
+			continue
+		let x = ra_alias(a, m.dst)
+		let y = ra_alias(a, m.src)
+		let v = y
+		if y == ra_alias(a, u):
+			v = x
+		m.state = 4
+		if !inline ra_pre(v) && !ra_move_related(a, v) && inline ra_at(&a.degree, v) < a.k && inline ra_at(&a.state, v) == RS_FREEZE:
+			ra_remove(&a.freeze, v)
+			inline ra_set(&a.state, v, RS_SIMPLIFY)
+			inline vec_push_isize(&a.simplify, v)
+	ret
+
+pub F ra_new(lf: *LFunc, class: isize, colors: Vec[isize]) -> *Allocator:
+	let a = ptrcast(*Allocator, arena_alloc(lf.arena, sizeof(Allocator)))
+	a.lf = lf
+	a.class = class
+	a.colors = colors
+	a.k = colors.len
+	a.n = lf.nregs
+	a.adj_bytes = cvt(usize, (a.n * a.n + 63) / 64) * 8
+	a.adj = ptrcast(*u64, mem_take(MEM_TASK, a.adj_bytes))
+	a.adj_list = ptrcast(*Vec[isize], arena_alloc(lf.arena, cvt(usize, a.n) * sizeof(Vec[isize])))
+	a.move_list = ptrcast(*Vec[*RaMove], arena_alloc(lf.arena, cvt(usize, a.n) * sizeof(Vec[*RaMove])))
+	a.degree = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	a.alias = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	a.color = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	a.state = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	a.cost = vec_new(lf.arena, cvt(isize, sizeof(i64)))
+	a.stamp = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	a.moves = vec_new(lf.arena, cvt(isize, sizeof(*RaMove)))
+	a.move_wl = vec_new(lf.arena, cvt(isize, sizeof(*RaMove)))
+	a.simplify = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	a.freeze = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	a.spill_wl = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	a.select = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	a.spilled = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	vec_reserve(&a.degree, a.n)
+	vec_reserve(&a.alias, a.n)
+	vec_reserve(&a.color, a.n)
+	vec_reserve(&a.state, a.n)
+	vec_reserve(&a.cost, a.n)
+	vec_reserve(&a.stamp, a.n)
+	let r: isize = 0
+	while r < a.n:
+		*offset(a.adj_list, r) = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+		*offset(a.move_list, r) = vec_new(lf.arena, cvt(isize, sizeof(*RaMove)))
+		inline vec_push_isize(&a.degree, 0)
+		inline vec_push_isize(&a.alias, 0)
+		let zero_cost: i64 = 0
+		vec_push(&a.cost, &zero_cost)
+		inline vec_push_isize(&a.stamp, 0)
+		if r < LREG_VIRTUAL:
+			inline vec_push_isize(&a.color, r)
+			inline vec_push_isize(&a.state, RS_PRECOLORED)
+		else:
+			inline vec_push_isize(&a.color, -1)
+			inline vec_push_isize(&a.state, RS_INITIAL)
+		r = r + 1
+	ret a
+
+# ra_run colors one class; the result is the registers it spilled, in increasing order.
+pub F ra_run(a: *Allocator) -> Vec[isize]:
+	let lf = a.lf
+	ra_build(a)
+	let t_color = clock_ns()
+	let i = a.moves.len - 1
+	while i >= 0:
+		vec_push(&a.move_wl, &a.moves.data[i])
+		i = i - 1
+	let r: isize = LREG_VIRTUAL
+	while r < a.n:
+		if lf.class.data[r] == a.class:
+			if inline ra_at(&a.degree, r) >= a.k:
+				inline ra_set(&a.state, r, RS_SPILL)
+				inline vec_push_isize(&a.spill_wl, r)
+			elif ra_move_related(a, r):
+				inline ra_set(&a.state, r, RS_FREEZE)
+				inline vec_push_isize(&a.freeze, r)
+			else:
+				inline ra_set(&a.state, r, RS_SIMPLIFY)
+				inline vec_push_isize(&a.simplify, r)
+		r = r + 1
+	while true:
+		if a.simplify.len > 0:
+			let n = a.simplify.data[a.simplify.len - 1]
+			a.simplify.len = a.simplify.len - 1
+			inline ra_set(&a.state, n, RS_SELECT)
+			inline vec_push_isize(&a.select, n)
+			let adj = offset(a.adj_list, n)
+			let j: isize = 0
+			while j < adj.len:
+				let x = adj.data[j]
+				if inline ra_active(a, x):
+					ra_decrement_degree(a, x)
+				j = j + 1
+			continue
+		if ra_coalesce(a):
+			continue
+		if a.freeze.len > 0:
+			let u = a.freeze.data[a.freeze.len - 1]
+			a.freeze.len = a.freeze.len - 1
+			inline ra_set(&a.state, u, RS_SIMPLIFY)
+			inline vec_push_isize(&a.simplify, u)
+			ra_freeze_moves(a, u)
+			continue
+		if a.spill_wl.len > 0:
+			let best: isize = -1
+			let best_score: i64 = 0
+			let j: isize = 0
+			while j < a.spill_wl.len:
+				let m = a.spill_wl.data[j]
+				j = j + 1
+				let score = a.cost.data[m] * 1024 / cvt(i64, inline ra_at(&a.degree, m) + 1)
+				if lf.no_spill.data[m]:
+					score = score + 1000000000000000
+				if best < 0 || score < best_score || (score == best_score && m < best):
+					best = m
+					best_score = score
+			ra_remove(&a.spill_wl, best)
+			inline ra_set(&a.state, best, RS_SIMPLIFY)
+			inline vec_push_isize(&a.simplify, best)
+			ra_freeze_moves(a, best)
+			continue
+		break
+	# The colors, in the reverse order of the selection.
+	# used: the colors (physical registers, below 64) the node's neighbours have.
+	let used: u64 = 0
+	while a.select.len > 0:
+		let n = a.select.data[a.select.len - 1]
+		a.select.len = a.select.len - 1
+		used = 0
+		let adj = offset(a.adj_list, n)
+		let j: isize = 0
+		while j < adj.len:
+			let al = ra_alias(a, adj.data[j])
+			j = j + 1
+			let st = inline ra_at(&a.state, al)
+			if st == RS_COLORED || st == RS_PRECOLORED:
+				let c = inline ra_at(&a.color, al)
+				used = used | (cvt(u64, 1) << cvt(u64, c))
+		let chosen: isize = -1
+		# A move partner's color first.
+		let list = offset(a.move_list, n)
+		j = 0
+		while j < list.len && chosen < 0:
+			let m = list.data[j]
+			j = j + 1
+			let other = ra_alias(a, m.src)
+			if other == n:
+				other = ra_alias(a, m.dst)
+			let st = inline ra_at(&a.state, other)
+			let c = inline ra_at(&a.color, other)
+			if (st == RS_COLORED || st == RS_PRECOLORED) && c >= 0 && (used >> cvt(u64, c)) & 1 == 0 && c != VM_REG_RSP && c != VM_REG_RBP:
+				let in_set = false
+				let q: isize = 0
+				while q < a.colors.len:
+					if a.colors.data[q] == c:
+						in_set = true
+					q = q + 1
+				if in_set:
+					chosen = c
+		j = 0
+		while j < a.colors.len && chosen < 0:
+			let c = a.colors.data[j]
+			j = j + 1
+			if (used >> cvt(u64, c)) & 1 == 0:
+				chosen = c
+		if chosen < 0:
+			inline ra_set(&a.state, n, RS_SPILLED)
+			inline vec_push_isize(&a.spilled, n)
+			continue
+		inline ra_set(&a.state, n, RS_COLORED)
+		inline ra_set(&a.color, n, chosen)
+	r = LREG_VIRTUAL
+	while r < a.n:
+		if lf.class.data[r] == a.class && inline ra_at(&a.state, r) == RS_COALESCED:
+			inline ra_set(&a.color, r, inline ra_at(&a.color, ra_alias(a, r)))
+		r = r + 1
+	# In increasing order (insertion sort: few registers spill).
+	let s: isize = 1
+	while s < a.spilled.len:
+		let x = a.spilled.data[s]
+		let t = s - 1
+		while t >= 0 && a.spilled.data[t] > x:
+			a.spilled.data[t + 1] = a.spilled.data[t]
+			t = t - 1
+		a.spilled.data[t + 1] = x
+		s = s + 1
+	span_mark(lf.ir.program, "ra.color", t_color)
+	ret a.spilled
+
+# ra_move_op moves register r's 8 bytes: movq for an xmm register.
+pub F ra_move_op(lf: *LFunc, r: isize) -> isize:
+	if lf.class.data[r] == 1:
+		ret VM_MOVQ
+	ret VM_MOV
+
+pub F ra_slot_mem(ar: *Arena, s: *IrSlot, w: isize) -> *LOp:
+	let m = lmem(ar, VM_REG_RBP, 0, w)
+	m.slot = s
+	ret m
+
+pub F ra_spilled_slot(slots: *Table, r: isize) -> *IrSlot:
+	let found = tab_get_of(slots, &r)
+	if found == null:
+		ret null
+	ret *ptrcast(**IrSlot, found)
+
+# ra_slot_of is the slot of spilled register r, indexed by register (null: not spilled).
+pub F ra_slot_of(slots: *Vec[*IrSlot], r: isize) -> *IrSlot attr(inline):
+	if r < 0 || r >= slots.len:
+		ret null
+	ret slots.data[r]
+
+# ra_temp is the short-lived register of spilled register r in one instruction: temps holds the pairs (r, temp)
+# of the instruction, a few at most.
+pub F ra_temp(lf: *LFunc, temps: *Vec[isize], r: isize) -> isize:
+	let i: isize = 0
+	while i < temps.len:
+		if temps.data[i] == r:
+			ret temps.data[i + 1]
+		i = i + 2
+	let t = lfunc_new_reg(lf, lf.class.data[r])
+	lf.no_spill.data[t] = true
+	inline vec_push_isize(temps, r)
+	inline vec_push_isize(temps, t)
+	ret t
+
+# ra_listed reports r in the short list v, and adds it when it is not.
+pub F ra_listed(v: *Vec[isize], r: isize) -> bool:
+	let i: isize = 0
+	while i < v.len:
+		if v.data[i] == r:
+			ret true
+		i = i + 1
+	inline vec_push_isize(v, r)
+	ret false
+
+pub F ra_rewrite_operand(lf: *LFunc, o: *LOp, slots: *Vec[*IrSlot], temps: *Vec[isize]):
+	if o == null:
+		ret
+	if o.k == LO_REG && inline ra_slot_of(slots, o.r) != null:
+		o.r = ra_temp(lf, temps, o.r)
+	if o.k == LO_MEM && o.base >= 0 && inline ra_slot_of(slots, o.base) != null:
+		o.base = ra_temp(lf, temps, o.base)
+	if o.k == LO_MEM && o.index >= 0 && inline ra_slot_of(slots, o.index) != null:
+		o.index = ra_temp(lf, temps, o.index)
+	ret
+
+# ra_rewrite_spills gives each spilled register a slot: a load before each instruction that reads it, a store
+# after each one that writes it, through a short-lived register of its own. A register split around calls keeps
+# its value in its split slot, which becomes its slot: the split's stores and loads go. What the instruction before
+# held in a register (it read or wrote the spilled register) the next one reads from there, not from the slot, and a
+# store the next one writes over goes; across a call nothing is held.
+pub F ra_rewrite_spills(lf: *LFunc, spilled: *Vec[isize]):
+	# The slot of each spilled register, indexed by register; the registers made below have none.
+	let slots: Vec[*IrSlot] = vec_new(lf.arena, cvt(isize, sizeof(*IrSlot)))
+	vec_reserve(&slots, lf.nregs)
+	slots.len = lf.nregs
+	let temps: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	let loaded: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	let stored: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	let i: isize = 0
+	while i < spilled.len:
+		let r = spilled.data[i]
+		i = i + 1
+		let s = ra_spilled_slot(&lf.split_slots, r)
+		if s == null:
+			s = ir_slot_new(lf.ir, 8, 8)
+			flag_set_of(&lf.spill_slots, &s, true)
+		slots.data[r] = s
+	let defs: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	let uses: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	# held: the spilled registers whose value a register holds after the instruction before, that register, and the
+	# index in out of the store of it the instruction before made (-1: none). next: the same after this instruction.
+	let held = RaHeld{regs: vec_new(lf.arena, cvt(isize, sizeof(isize))), holders: vec_new(lf.arena, cvt(isize, sizeof(isize))),
+		stores: vec_new(lf.arena, cvt(isize, sizeof(isize)))}
+	let next = RaHeld{regs: vec_new(lf.arena, cvt(isize, sizeof(isize))), holders: vec_new(lf.arena, cvt(isize, sizeof(isize))),
+		stores: vec_new(lf.arena, cvt(isize, sizeof(isize)))}
+	let dead = false
+	let bi: isize = 0
+	while bi < lf.blocks.len:
+		let b = lf.blocks.data[bi]
+		bi = bi + 1
+		let out: Vec[*LInst] = vec_new(lf.arena, cvt(isize, sizeof(*LInst)))
+		vec_reserve(&out, b.insts.len)
+		ra_held_clear(&held)
+		dead = false
+		let k: isize = 0
+		while k < b.insts.len:
+			let inst = b.insts.data[k]
+			k = k + 1
+			if inst.op == LP_DEBUG:
+				# A mark of a spilled register goes: the register is no place of the value.
+				if inline ra_slot_of(&slots, inline lreg_of(inst.a)) == null:
+					vec_push(&out, &inst)
+				continue
+			if ra_is_home_move(inst, &slots):
+				# A split's store or load of a spilled register: the slot is its home already.
+				continue
+			ra_held_clear(&next)
+			if inst.move:
+				let sa = inline ra_slot_of(&slots, inline lreg_of(inst.a))
+				let sb = inline ra_slot_of(&slots, inline lreg_of(inst.b))
+				if sa != null && sb == null:
+					let ra = inline lreg_of(inst.a)
+					inst.a = ra_slot_mem(lf.arena, sa, 8)
+					inst.move = false
+					# The value goes to the slot: the store's copy carries the nodes there.
+					inst.results = zero(Vec[*Node])
+					inst.result_regs = zero(Vec[isize])
+					if ra_held_kill_store(&held, &out, ra):
+						dead = true
+					let at: isize = -1
+					if inst.begins.len == 0:
+						at = out.len
+					vec_push(&out, &inst)
+					if inline lreg_of(inst.b) >= LREG_VIRTUAL:
+						ra_held_add(&next, ra, inline lreg_of(inst.b), at)
+					ra_held_swap(&held, &next)
+					continue
+				if sb != null && sa == null:
+					let rb = inline lreg_of(inst.b)
+					let h = ra_held_find(&held, rb)
+					if h >= 0:
+						inst.b = lreg(lf.arena, held.holders.data[h], 8)
+					else:
+						inst.b = ra_slot_mem(lf.arena, sb, 8)
+						inst.move = false
+					vec_push(&out, &inst)
+					if inline lreg_of(inst.a) >= LREG_VIRTUAL:
+						ra_held_add(&next, rb, inline lreg_of(inst.a), -1)
+					ra_held_swap(&held, &next)
+					continue
+			linst_effects(inst, &defs, &uses)
+			let call = inst.op == VM_CALL || inst.call != null
+			temps.len = 0
+			loaded.len = 0
+			let u: isize = 0
+			while u < uses.len:
+				let r = uses.data[u]
+				u = u + 1
+				let s = inline ra_slot_of(&slots, r)
+				if s != null && !ra_listed(&loaded, r):
+					let t = ra_temp(lf, &temps, r)
+					let load = ptrcast(*LInst, arena_alloc(lf.arena, sizeof(LInst)))
+					let h = ra_held_find(&held, r)
+					let from = ra_slot_mem(lf.arena, s, 8)
+					if h >= 0:
+						from = lreg(lf.arena, held.holders.data[h], 8)
+					*load = LInst{op: ra_move_op(lf, r), a: lreg(lf.arena, t, 8), b: from, move: h >= 0, call: null,
+						rets: zero(Vec[isize]), node: inst.node, role: inst.role, ctx: inst.ctx, results: zero(Vec[*Node]),
+						result_regs: zero(Vec[isize]), begins: inst.begins}
+					# The statements the instruction begins begin with its first load.
+					inst.begins = zero(Vec[*Node])
+					vec_push(&out, &load)
+			let d: isize = 0
+			while d < defs.len:
+				let r = defs.data[d]
+				d = d + 1
+				if inline ra_slot_of(&slots, r) != null:
+					ra_temp(lf, &temps, r)
+			ra_rewrite_operand(lf, inst.a, &slots, &temps)
+			ra_rewrite_operand(lf, inst.b, &slots, &temps)
+			let ri: isize = 0
+			while ri < inst.result_regs.len:
+				let rr = &inst.result_regs.data[ri]
+				if inline ra_slot_of(&slots, *rr) != null:
+					# The value is in the short-lived register, then stored to the slot right after.
+					*rr = ra_temp(lf, &temps, *rr)
+				ri = ri + 1
+			vec_push(&out, &inst)
+			stored.len = 0
+			d = 0
+			while d < defs.len:
+				let r = defs.data[d]
+				d = d + 1
+				let s = inline ra_slot_of(&slots, r)
+				if s != null && !ra_listed(&stored, r):
+					let t = ra_temp(lf, &temps, r)
+					if ra_held_kill_store(&held, &out, r):
+						dead = true
+					let store = ptrcast(*LInst, arena_alloc(lf.arena, sizeof(LInst)))
+					*store = LInst{op: ra_move_op(lf, r), a: ra_slot_mem(lf.arena, s, 8), b: lreg(lf.arena, t, 8), move: false, call: null,
+						rets: zero(Vec[isize]), node: inst.node, role: inst.role, ctx: inst.ctx, results: zero(Vec[*Node]),
+						result_regs: zero(Vec[isize]), begins: zero(Vec[*Node])}
+					if !call:
+						ra_held_add(&next, r, t, out.len)
+					vec_push(&out, &store)
+			if !call:
+				u = 0
+				while u < uses.len:
+					let r = uses.data[u]
+					u = u + 1
+					if inline ra_slot_of(&slots, r) != null && ra_held_find(&next, r) < 0:
+						ra_held_add(&next, r, ra_temp(lf, &temps, r), -1)
+			ra_held_swap(&held, &next)
+		if dead:
+			let kept: Vec[*LInst] = vec_new(lf.arena, cvt(isize, sizeof(*LInst)))
+			vec_reserve(&kept, out.len)
+			k = 0
+			while k < out.len:
+				let inst = out.data[k]
+				k = k + 1
+				if inst.op != LP_NOMARK:
+					vec_push(&kept, &inst)
+			out = kept
+		b.insts = out
+	lf.live_valid = false
+	ret
+
+# RaHeld is what ra_rewrite_spills holds in registers between two instructions.
+pub R RaHeld:
+	regs: Vec[isize]
+	holders: Vec[isize]
+	stores: Vec[isize]
+
+pub F ra_held_clear(h: *RaHeld):
+	h.regs.len = 0
+	h.holders.len = 0
+	h.stores.len = 0
+	ret
+
+pub F ra_held_add(h: *RaHeld, r: isize, holder: isize, store: isize):
+	inline vec_push_isize(&h.regs, r)
+	inline vec_push_isize(&h.holders, holder)
+	inline vec_push_isize(&h.stores, store)
+	ret
+
+pub F ra_held_find(h: *RaHeld, r: isize) -> isize:
+	let i: isize = 0
+	while i < h.regs.len:
+		if h.regs.data[i] == r:
+			ret i
+		i = i + 1
+	ret -1
+
+pub F ra_held_swap(a: *RaHeld, b: *RaHeld):
+	let t = *a
+	*a = *b
+	*b = t
+	ret
+
+# ra_held_kill_store drops the store of r the instruction before made: this one writes over it and nothing read the
+# slot between. The store becomes LP_NOMARK, which the block's rewrite removes; the result says one did.
+pub F ra_held_kill_store(h: *RaHeld, out: *Vec[*LInst], r: isize) -> bool:
+	let i = ra_held_find(h, r)
+	if i < 0 || h.stores.data[i] < 0:
+		ret false
+	let store = out.data[h.stores.data[i]]
+	store.op = LP_NOMARK
+	h.stores.data[i] = -1
+	ret true
+
+# ra_is_home_move says inst copies a spilled register to or from its own slot (a split around a call).
+pub F ra_is_home_move(inst: *LInst, slots: *Vec[*IrSlot]) -> bool:
+	if inst.op != VM_MOVQ && inst.op != VM_MOV:
+		ret false
+	let a = inst.a
+	let b = inst.b
+	if a == null || b == null:
+		ret false
+	if a.k == LO_REG && b.k == LO_MEM:
+		let t = a
+		a = b
+		b = t
+	if a.k != LO_MEM || b.k != LO_REG || a.slot == null:
+		ret false
+	let s = inline ra_slot_of(slots, b.r)
+	ret s != null && s == a.slot && a.base == VM_REG_RBP && a.index < 0 && a.disp == 0
+
+pub F ra_map(o: *LOp, color: *Vec[isize]):
+	if o == null:
+		ret
+	if o.k == LO_REG:
+		o.r = color.data[o.r]
+	if o.k == LO_MEM && o.base >= 0:
+		o.base = color.data[o.base]
+	if o.k == LO_MEM && o.index >= 0:
+		o.index = color.data[o.index]
+	ret
+
+# ra_add_results gives to of from's results, in from's register.
+pub F ra_add_results(lf: *LFunc, to: *LInst, from: *LInst):
+	let i: isize = 0
+	while i < from.results.len:
+		linst_mark(lf.arena, to, from.results.data[i], from.result_regs.data[i])
+		i = i + 1
+	ret
+
+pub F ra_apply(lf: *LFunc, color: *Vec[isize]):
+	let bi: isize = 0
+	while bi < lf.blocks.len:
+		let b = lf.blocks.data[bi]
+		bi = bi + 1
+		let out: Vec[*LInst] = vec_new(lf.arena, cvt(isize, sizeof(*LInst)))
+		vec_reserve(&out, b.insts.len)
+		let pending: Vec[*Node] = zero(Vec[*Node])
+		let k: isize = 0
+		while k < b.insts.len:
+			let inst = b.insts.data[k]
+			k = k + 1
+			ra_map(inst.a, color)
+			ra_map(inst.b, color)
+			let ri: isize = 0
+			while ri < inst.result_regs.len:
+				let rr = &inst.result_regs.data[ri]
+				*rr = color.data[*rr]
+				ri = ri + 1
+			if inst.move && inst.a.k == LO_REG && inst.b.k == LO_REG && inst.a.r == inst.b.r:
+				# The move goes: what it marks moves to its neighbours, the results to the instruction before it (the
+				# register holds the same there), the statements it begins to the one after it.
+				if inst.results.len > 0 && out.len > 0:
+					ra_add_results(lf, out.data[out.len - 1], inst)
+				if inst.begins.len > 0:
+					if pending.arena == null:
+						pending = vec_new(lf.arena, cvt(isize, sizeof(*Node)))
+					let pb: isize = 0
+					while pb < inst.begins.len:
+						vec_push(&pending, &inst.begins.data[pb])
+						pb = pb + 1
+				continue
+			if pending.len > 0:
+				let pb2: isize = 0
+				while pb2 < pending.len:
+					if inst.begins.arena == null:
+						inst.begins = vec_new(lf.arena, cvt(isize, sizeof(*Node)))
+					vec_push(&inst.begins, &pending.data[pb2])
+					pb2 = pb2 + 1
+				pending.len = 0
+			vec_push(&out, &inst)
+		b.insts = out
+	ret
+
+pub F ra_gp_colors(ar: *Arena) -> Vec[isize]:
+	let c = caller_saved_gp(ar)
+	inline vec_push_isize(&c, VM_REG_RBX)
+	inline vec_push_isize(&c, VM_REG_R12)
+	inline vec_push_isize(&c, VM_REG_R13)
+	inline vec_push_isize(&c, VM_REG_R14)
+	inline vec_push_isize(&c, VM_REG_R15)
+	ret c
+
+pub F ra_fp_colors(ar: *Arena) -> Vec[isize]:
+	let c: Vec[isize] = vec_new(ar, cvt(isize, sizeof(isize)))
+	let x: isize = LREG_XMM
+	while x < LREG_VIRTUAL:
+		inline vec_push_isize(&c, x)
+		x = x + 1
+	ret c
+
+# ra_free returns the interference matrix, the largest part of an allocator (the colors stay).
+pub F ra_free(a: *Allocator):
+	mem_give(MEM_TASK, ptrcast(*u8, a.adj), a.adj_bytes)
+	a.adj = null
+	ret
+
+# lfunc_allocate gives every virtual register a physical one.
+# ra_drop_dead_marks removes the debugger's marks of registers not live after them: a register whose value is no
+# longer needed may hold another one there.
+pub F ra_drop_dead_marks(lf: *LFunc):
+	lfunc_live(lf)
+	let defs: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	let uses: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	let bi: isize = 0
+	while bi < lf.blocks.len:
+		let b = lf.blocks.data[bi]
+		bi = bi + 1
+		let live = bits_new(lf.arena, lf.nregs)
+		bits_copy(&live, &b.live_out)
+		let dead = false
+		let k = b.insts.len - 1
+		while k >= 0:
+			let inst = b.insts.data[k]
+			k = k - 1
+			if inst.op == LP_DEBUG:
+				if !inline bits_has(&live, inst.a.r):
+					inst.op = LP_NOMARK
+					dead = true
+				continue
+			linst_effects(inst, &defs, &uses)
+			let d: isize = 0
+			while d < defs.len:
+				inline bits_clear(&live, defs.data[d])
+				d = d + 1
+			let u: isize = 0
+			while u < uses.len:
+				inline bits_set(&live, uses.data[u])
+				u = u + 1
+		if dead:
+			let out: Vec[*LInst] = vec_new(lf.arena, cvt(isize, sizeof(*LInst)))
+			vec_reserve(&out, b.insts.len)
+			k = 0
+			while k < b.insts.len:
+				let inst = b.insts.data[k]
+				k = k + 1
+				if inst.op != LP_NOMARK:
+					vec_push(&out, &inst)
+			b.insts = out
+	ret
+
+# ra_split_calls keeps the xmm values live across a call in registers on both sides of it: no xmm register keeps
+# its value across a call (System V), so such a value would live in the frame everywhere. A value the block uses
+# after the call is stored to a slot of its own before the call and loaded back after it.
+pub F ra_split_calls(lf: *LFunc):
+	lfunc_live(lf)
+	let defs: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	let uses: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	let bi: isize = 0
+	while bi < lf.blocks.len:
+		let b = lf.blocks.data[bi]
+		bi = bi + 1
+		let live = bits_new(lf.arena, lf.nregs)
+		bits_copy(&live, &b.live_out)
+		# The xmm values the block reads after this point, before any later call.
+		let read = bits_new(lf.arena, lf.nregs)
+		let saves: Vec[*LInst] = vec_new(lf.arena, cvt(isize, sizeof(*LInst)))
+		let out: Vec[*LInst] = vec_new(lf.arena, cvt(isize, sizeof(*LInst)))
+		vec_reserve(&out, b.insts.len)
+		let k = b.insts.len - 1
+		while k >= 0:
+			let inst = b.insts.data[k]
+			k = k - 1
+			linst_effects(inst, &defs, &uses)
+			if inst.op == VM_CALL:
+				# After the call: the loads back, in reverse (out is built backwards).
+				let r: isize = LREG_VIRTUAL
+				saves.len = 0
+				while r < lf.nregs:
+					if lf.class.data[r] == 1 && inline bits_has(&live, r) && inline bits_has(&read, r):
+						let s = ra_split_slot(lf, &lf.split_slots, r)
+						let load = ra_split_move(lf, inst, lreg(lf.arena, r, 8), ra_slot_mem(lf.arena, s, 8))
+						vec_push(&out, &load)
+						let store = ra_split_move(lf, inst, ra_slot_mem(lf.arena, s, 8), lreg(lf.arena, r, 8))
+						vec_push(&saves, &store)
+					r = r + 1
+				vec_push(&out, &inst)
+				let q: isize = 0
+				while q < saves.len:
+					vec_push(&out, &saves.data[q])
+					q = q + 1
+				let w: isize = 0
+				while w < read.len:
+					read.data[w] = 0
+					w = w + 1
+			else:
+				vec_push(&out, &inst)
+			let d: isize = 0
+			while d < defs.len:
+				inline bits_clear(&live, defs.data[d])
+				d = d + 1
+			let u: isize = 0
+			while u < uses.len:
+				inline bits_set(&live, uses.data[u])
+				if inst.op != VM_CALL:
+					inline bits_set(&read, uses.data[u])
+				u = u + 1
+		# out holds the block backwards.
+		let forward: Vec[*LInst] = vec_new(lf.arena, cvt(isize, sizeof(*LInst)))
+		let j = out.len - 1
+		while j >= 0:
+			vec_push(&forward, &out.data[j])
+			j = j - 1
+		b.insts = forward
+	lf.live_valid = false
+	ret
+
+pub F ra_split_slot(lf: *LFunc, slots: *Table, r: isize) -> *IrSlot:
+	let found = tab_get_of(slots, &r)
+	if found != null:
+		ret *ptrcast(**IrSlot, found)
+	let s = ir_slot_new(lf.ir, 8, 8)
+	tab_put_of(slots, &r, ptrcast(*u8, &s))
+	flag_set_of(&lf.spill_slots, &s, true)
+	ret s
+
+pub F ra_split_move(lf: *LFunc, at: *LInst, a: *LOp, b: *LOp) -> *LInst:
+	let i = ptrcast(*LInst, arena_alloc(lf.arena, sizeof(LInst)))
+	i.op = VM_MOVQ
+	i.a = a
+	i.b = b
+	i.node = at.node
+	i.role = ORIGIN_CODE
+	i.ctx = at.ctx
+	ret i
+
+pub F lfunc_allocate(lf: *LFunc):
+	let p = lf.ir.program
+	let t = clock_ns()
+	ra_split_calls(lf)
+	span_mark(p, "ra.split_calls", t)
+	let round: isize = 0
+	while round < 40:
+		round = round + 1
+		t = clock_ns()
+		let gp = ra_new(lf, 0, ra_gp_colors(lf.arena))
+		span_mark(p, "ra.new", t)
+		let sg = ra_run(gp)
+		ra_free(gp)
+		# The xmm class only when the function has an xmm register of its own to color.
+		let has_fp = false
+		let v: isize = LREG_VIRTUAL
+		while v < lf.nregs:
+			if lf.class.data[v] == 1:
+				has_fp = true
+			v = v + 1
+		let fp: *Allocator = null
+		let sf: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+		if has_fp:
+			t = clock_ns()
+			fp = ra_new(lf, 1, ra_fp_colors(lf.arena))
+			span_mark(p, "ra.new", t)
+			sf = ra_run(fp)
+			ra_free(fp)
+		if sg.len == 0 && sf.len == 0:
+			let color: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+			let r: isize = 0
+			while r < lf.nregs:
+				if r < LREG_VIRTUAL:
+					inline vec_push_isize(&color, r)
+				elif lf.class.data[r] == 0 || fp == null:
+					inline vec_push_isize(&color, gp.color.data[r])
+				else:
+					inline vec_push_isize(&color, fp.color.data[r])
+				r = r + 1
+			t = clock_ns()
+			ra_drop_dead_marks(lf)
+			t = span_mark(p, "ra.dead_marks", t)
+			ra_apply(lf, &color)
+			span_mark(p, "ra.apply", t)
+			ret
+		let all = sg
+		let q: isize = 0
+		while q < sf.len:
+			inline vec_push_isize(&all, sf.data[q])
+			q = q + 1
+		t = clock_ns()
+		ra_rewrite_spills(lf, &all)
+		span_mark(p, "ra.spills", t)
+	fatal("register allocation did not converge")
+	ret

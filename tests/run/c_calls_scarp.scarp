@@ -1,0 +1,21 @@
+unit c_calls_scarp_test
+
+F scarp_mix(p0: i8, p1: u16, p2: i32, p3: u64, p4: i8, p5: u8, p6: i16, p7: u32) -> i64 export "scarp_mix":
+	let v0: i8 = p0
+	let v1: u16 = p1
+	let v2: i32 = p2
+	let v3: u64 = p3
+	let v4: i8 = p4
+	let v5: u8 = p5
+	let v6: i16 = p6
+	let v7: u32 = p7
+	ret cvt(i64, v0) + (cvt(i64, v1) + (cvt(i64, v2) + (cvt(i64, v3) + (cvt(i64, v4) * 1000 + (cvt(i64, v5) + (cvt(i64, v6) + cvt(i64, v7)))))))
+
+F scarp_narrow(p0: i32, p1: i32) -> i8 export "scarp_narrow":
+	let v0: i32 = p0
+	let v1: i32 = p1
+	ret cvt(i8, cvt(i32, v0 + v1))
+
+F scarp_is_neg(p0: i64) -> bool export "scarp_is_neg":
+	let v0: i64 = p0
+	ret v0 < 0

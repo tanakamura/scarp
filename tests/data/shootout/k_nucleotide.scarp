@@ -1,0 +1,124 @@
+# K-nucleotide (Computer Language Benchmarks Game), one thread, on a generated sequence instead of stdin: the
+# frequencies of the 1- and 2-mers and the counts of five k-mers, from an open-addressing hash table.
+unit k_nucleotide
+
+C LENGTH: i64 = 2500000
+C BITS: u64 = 22
+C CAPACITY: i64 = 4194304
+C IM: u64 = 139968
+C IA: u64 = 3877
+C IC: u64 = 29573
+
+R Entry:
+	key: u64
+	count: i64
+
+F gen_random(last: *u64, max: f64) -> f64:
+	*last = (*last * IA + IC) % IM
+	ret max * cvt(f64, *last) / cvt(f64, IM)
+
+F slot(table: *Entry, key: u64) -> i64:
+	let h: i64 = cvt(i64, key * 0x9E3779B97F4A7C15 >> (64 - BITS))
+	while table[h].key != 0 && table[h].key != key + 1:
+		h = (h + 1) & (CAPACITY - 1)
+	ret h
+
+F count(table: *Entry, seq: *u8, k: i64):
+	memset(ptrcast(*void, table), 0, cvt(usize, CAPACITY) * sizeof(Entry))
+	let mask: u64 = cvt(u64, 1) << cvt(u64, 2 * k) - 1
+	let key: u64 = 0
+	let i: i64 = 0
+	while i < LENGTH:
+		key = (key << 2 | cvt(u64, seq[i])) & mask
+		if i >= k - 1:
+			let h: i64 = slot(table, key)
+			table[h].key = key + 1
+			table[h].count = table[h].count + 1
+		i = i + 1
+	ret
+
+F frequencies(table: *Entry, seq: *u8, k: i64):
+	count(table, seq, k)
+	let keys: [16]u64 = zero([16]u64)
+	let counts: [16]i64 = zero([16]i64)
+	let n: u64 = 0
+	let h: i64 = 0
+	while h < CAPACITY:
+		if table[h].key != 0:
+			let at: u64 = n
+			n = n + 1
+			while at > 0 && (counts[at - 1] < table[h].count || counts[at - 1] == table[h].count && keys[at - 1] > table[h].key - 1):
+				keys[at] = keys[at - 1]
+				counts[at] = counts[at - 1]
+				at = at - 1
+			keys[at] = table[h].key - 1
+			counts[at] = table[h].count
+		h = h + 1
+	let letters = "ACGT"
+	let i: u64 = 0
+	while i < n:
+		let name: [4]u8 = zero([4]u8)
+		let j: i64 = 0
+		while j < k:
+			name[cvt(u64, j)] = cvt(u8, letters[keys[i] >> cvt(u64, 2 * (k - 1 - j)) & 3])
+			j = j + 1
+		printf("%s %.3f\n\0".data, &name[0], 100.0 * cvt(f64, counts[i]) / cvt(f64, LENGTH - k + 1))
+		i = i + 1
+	printf("\n\0".data)
+	ret
+
+F sample(table: *Entry, seq: *u8, name: []const char):
+	let k: i64 = cvt(i64, name.len)
+	let key: u64 = 0
+	let j: u64 = 0
+	while j < name.len:
+		# A C G T are 65 67 71 84.
+		let letter: u8 = cvt(u8, name[j])
+		let code: u64 = 0
+		if letter == 67:
+			code = 1
+		elif letter == 71:
+			code = 2
+		elif letter == 84:
+			code = 3
+		key = key << 2 | code
+		j = j + 1
+	count(table, seq, k)
+	printf("%lld\t%.*s\n\0".data, table[slot(table, key)].count, cvt(i32, name.len), name.data)
+	ret
+
+F main() -> i32 export "main":
+	let homo: []f64 = []f64{0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008}
+	let cumulative: [4]f64 = zero([4]f64)
+	let sum: f64 = 0.0
+	let i: u64 = 0
+	while i < 4:
+		sum = sum + homo[i]
+		cumulative[i] = sum
+		i = i + 1
+	let last: u64 = 42
+	let seq: *u8 = ptrcast(*u8, malloc(cvt(usize, LENGTH)))
+	let at: i64 = 0
+	while at < LENGTH:
+		let r: f64 = gen_random(&last, 1.0)
+		let k: u64 = 0
+		while k < 3 && r >= cumulative[k]:
+			k = k + 1
+		seq[at] = cvt(u8, k)
+		at = at + 1
+	let table: *Entry = ptrcast(*Entry, malloc(cvt(usize, CAPACITY) * sizeof(Entry)))
+	frequencies(table, seq, 1)
+	frequencies(table, seq, 2)
+	sample(table, seq, "GGT")
+	sample(table, seq, "GGTA")
+	sample(table, seq, "GGTATT")
+	sample(table, seq, "GGTATTTTAATT")
+	sample(table, seq, "GGTATTTTAATTTATAGT")
+	free(ptrcast(*void, table))
+	free(ptrcast(*void, seq))
+	ret 0
+
+F printf(format: *const char, ...) -> i32 extern "printf"
+F memset(target: *void, value: i32, count: usize) -> *void extern "memset"
+F malloc(bytes: usize) -> *void extern "malloc"
+F free(memory: *void) extern "free"

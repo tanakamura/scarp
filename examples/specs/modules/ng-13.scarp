@@ -1,0 +1,20 @@
+# Spec: SPEC-static-if
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: static_if, conditional, mod, order
+# Focus: A condition cannot reach a C through a mod read in another static_if branch, though the branch is chosen.
+# Pair: ok-9.scarp
+unit spec_example
+
+C FAST = 1
+
+static_if FAST != 0:
+	mod sif_fast
+
+static_if sif_fast::SCALE == 10:
+	F scaled() -> i32:
+		ret 10
+
+F main() -> i32 export "main":
+	ret 0

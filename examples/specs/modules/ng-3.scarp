@@ -1,0 +1,13 @@
+# Spec: SPEC-module-visibility
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: module, private, visibility, path
+# Focus: A public member does not bypass a private intermediate module.
+# Pair: ok-3.scarp
+unit spec_example
+
+mod gate
+
+F main() -> i32 export "main":
+	ret gate::hidden::value()

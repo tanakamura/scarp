@@ -1,0 +1,2244 @@
+unit
+
+# Port of bootstrap/go/frontend/checker.go: expression and statement checking over the AST. It builds
+# the checked Nodes that lower and codegen consume, tracks local scopes and recovers from diagnostics
+# per statement and per function. Go's (node, error) results are an out parameter plus an Err result;
+# the Go defer blocks become a wrapper that restores the state after its inner function returns.
+
+# is_diag reports whether an error is the recorded-diagnostic sentinel.
+pub F is_diag(e: Err) -> bool:
+	ret err_is(e) && str_eq(e, errDiagnostic())
+
+# token_named copies at with the data replaced by data (the Go named closure).
+pub F token_named(mem: *Arena, at: *Token, data: Str) -> *Token:
+	let copied = ptrcast(*Token, arena_alloc(mem, sizeof(Token)))
+	*copied = *at
+	copied.data = data
+	ret copied
+
+# vresolve_syntax_type resolves type syntax written inside a body.
+pub F vresolve_syntax_type(fc: *VCheckContext, t: AstType, out: **Type) -> Err:
+	let context = fc.program
+	context.type_scope = fc.function.type_params
+	context.types_private = true
+	let ty: *Type = null
+	let e = vtype_of(context, vcheck_function_owner(fc), t, &ty)
+	context.types_private = false
+	context.type_scope = zero(Vec[*Type])
+	if err_is(e):
+		*out = null
+		ret e
+	ty.bare = ast_type_same(fc.record_type, t)
+	let resolved: *Type = null
+	let e2 = vresolve_type(context, ty, &resolved)
+	if err_is(e2):
+		*out = null
+		ret e2
+	if resolved.kind == TYPE_ARRAY:
+		let e3 = vlayout(context, resolved, type_token(t))
+		if err_is(e3):
+			*out = null
+			ret e3
+	*out = resolved
+	ret err_none()
+
+# ast_type_same reports whether two type syntaxes are the same node (Go's interface comparison).
+pub F ast_type_same(a: AstType, b: AstType) -> bool:
+	ret type_node_ptr(a) == type_node_ptr(b)
+
+# type_node_ptr is the node pointer of a type syntax (its identity, as Go's interface comparison).
+pub F type_node_ptr(t: AstType) -> *u8:
+	match t:
+		case AstType::NIL:
+			ret null
+		case AstType::PRIM(x):
+			ret ptrcast(*u8, x)
+		case AstType::NAMED(x):
+			ret ptrcast(*u8, x)
+		case AstType::PTR(x):
+			ret ptrcast(*u8, x)
+		case AstType::VIEW(x):
+			ret ptrcast(*u8, x)
+		case AstType::STORAGE(x):
+			ret ptrcast(*u8, x)
+		case AstType::CONST_OF(x):
+			ret ptrcast(*u8, x)
+		case AstType::SLICE(x):
+			ret ptrcast(*u8, x)
+		case AstType::ARRAY(x):
+			ret ptrcast(*u8, x)
+		case AstType::FN(x):
+			ret ptrcast(*u8, x)
+		case AstType::TUPLE(x):
+			ret ptrcast(*u8, x)
+	ret null
+
+# vliteral checks a non-integer literal against the type its position requires.
+pub F vliteral(fc: *VCheckContext, e: *Lit, want: *Type, out: **Node) -> Err:
+	let context = fc.program
+	let owner = vcheck_function_owner(fc)
+	let token = e.token
+	if e.kind == LIT_STR:
+		let char_type = vtype_new(fc.program.lasting, TYPE_CONST, "", owner, token)
+		char_type.target = vprim(context, TYPE_U8)
+		let slice_type = vtype_new(fc.program.lasting, TYPE_SLICE, "", owner, token)
+		slice_type.target = char_type
+		let e1 = vlayout(context, slice_type, token)
+		if err_is(e1):
+			*out = null
+			ret e1
+		let node = vnode_struct(fc, NODE_STRING, slice_type, token)
+		*out = node
+		ret err_none()
+	if e.kind == LIT_TRUE || e.kind == LIT_FALSE:
+		let node2 = vnode_struct(fc, NODE_LITERAL, vprim(context, TYPE_BOOL), token)
+		if e.kind == LIT_TRUE:
+			as_literal(node2).bits = 1
+		*out = node2
+		ret err_none()
+	if e.kind == LIT_NULL:
+		if want == null:
+			context.diagnostic_expected = "pointer type"
+			context.diagnostic_actual = "null literal"
+			*out = null
+			ret vf_fail(context, token, 205, "null literal needs a pointer context [SPEC-values-literals]")
+	elif e.kind == LIT_FLOAT || e.kind == LIT_NAN || e.kind == LIT_INF:
+		if want == null || !vfloat_type(vplain(want).kind):
+			if want != null:
+				*out = null
+				ret vd_mismatch_literal(context, token, want, "float literal")
+			*out = null
+			ret vf_fail(context, token, 205, "float literal needs an f32 or f64 context; write the type [SPEC-float-literals]")
+	let node3 = vnode_struct(fc, NODE_LITERAL, want, token)
+	let value: u64 = 0
+	let e2 = vbits(context, token, want, &value)
+	if err_is(e2):
+		*out = null
+		ret e2
+	as_literal(node3).bits = value
+	*out = node3
+	ret err_none()
+
+# vname selects a local, a function, a constant or external data (locals shadow module names).
+pub F vname(fc: *VCheckContext, token: *Token, out: **Node) -> Err:
+	let context = fc.program
+	let owner = vcheck_function_owner(fc)
+	let local: *VLocal = null
+	let e = vlocal_find(fc, token, &local)
+	if err_is(e):
+		*out = null
+		ret e
+	if local != null:
+		vrefer(context, token, local.token)
+		if local.typ.kind == TYPE_NAT:
+			*out = null
+			ret vd_abort(context)
+		let reference = vnode_struct(fc, NODE_LOCAL, vstorage_of(fc.program.lasting, local.typ, owner, token), token)
+		as_local(reference).local = local
+		*out = reference
+		ret err_none()
+	let found = zero(VDeclaration)
+	let e2 = vlookup_expr(context, owner, token.data, token, &found)
+	if err_is(e2):
+		*out = null
+		ret e2
+	if found.function != null:
+		let function = found.function
+		if function.signature.kind == TYPE_NAT:
+			*out = null
+			ret vd_abort(context)
+		let node = vnode_struct(fc, NODE_FUNCTION, function.signature, token)
+		as_function(node).function = function
+		*out = node
+		ret err_none()
+	let value = found.value
+	let e3 = vnamed_value_resolve(context, value)
+	if err_is(e3):
+		*out = null
+		ret e3
+	let declared_type = vnamed_value_type(value)
+	if value.kind == VDECL_EXTERNAL_DATA:
+		let storage2 = vstorage_of(fc.program.lasting, declared_type, owner, token)
+		let node2 = vnode_struct(fc, NODE_EXTERNAL, storage2, token)
+		as_external(node2).external_data = value.external_data
+		*out = node2
+		ret err_none()
+	let node3 = vnode_struct(fc, NODE_LITERAL, vqualify(fc.program.lasting, owner, declared_type, token), token)
+	as_literal(node3).bits = value.constant.bits
+	as_literal(node3).constant = value.constant
+	*out = node3
+	ret err_none()
+
+# vcheck_expr checks an expression against want. One that fails is NaT (Not a Type) and checking goes
+# on (query.md §5): its diagnostic is reported where it arose, and when a part of it was NaT already,
+# the diagnostics it adds itself are consequences and are dropped.
+pub F vcheck_expr(fc: *VCheckContext, e: AstExpr, want: *Type, out: **Node) -> Err:
+	let context = fc.program
+	let nats = fc.nats
+	let reported = context.diagnostics.len
+	let node: *Node = null
+	let err = vcheck_expr_want(fc, e, want, &node)
+	if is_diag(err):
+		let keep: isize = -1
+		if vnat(want):
+			keep = reported
+		elif fc.nats > nats:
+			keep = fc.nat_diagnostics
+		if keep >= 0 && context.diagnostics.len > keep:
+			context.silent = context.silent + (context.diagnostics.len - keep)
+			context.diagnostics.len = keep
+		node = vnat_node(fc, expr_token(e))
+		err = err_none()
+	if !err_is(err) && vnat(node.type_ref):
+		fc.nats = fc.nats + 1
+		fc.nat_diagnostics = context.diagnostics.len
+	*out = node
+	ret err
+
+# vnat reports a type that is not known: NaT.
+pub F vnat(ty: *Type) -> bool:
+	ret ty != null && unqualified(ty).kind == TYPE_NAT
+
+pub F vnat_type(fc: *VCheckContext, token: *Token) -> *Type:
+	ret vtype_new(fc.program.lasting, TYPE_NAT, "NaT", vcheck_function_owner(fc), token)
+
+pub F vnat_node(fc: *VCheckContext, token: *Token) -> *Node:
+	ret vnode_struct(fc, NODE_LITERAL, vnat_type(fc, token), token)
+
+pub F vcheck_expr_want(fc: *VCheckContext, e: AstExpr, want: *Type, out: **Node) -> Err:
+	let node: *Node = null
+	let err = vcheck_expr_core(fc, e, want, &node)
+	if err_is(err):
+		*out = null
+		ret err
+	let suppressed = false
+	match e:
+		case AstExpr::NO_VIEW(x):
+			suppressed = true
+		else:
+			suppressed = false
+	if suppressed:
+		*out = node
+		ret err_none()
+	if node.type_ref.kind == TYPE_FORWARD_RECORD:
+		*out = node
+		ret vexpect_node(fc, node, want)
+	let completed: *Node = null
+	let e2 = vautoview(fc, node, expr_token(e), &completed)
+	if err_is(e2):
+		*out = null
+		ret e2
+	if want != null:
+		let e3 = vread(fc, completed, expr_token(e), &completed)
+		if err_is(e3):
+			*out = null
+			ret e3
+	*out = completed
+	ret vexpect_node(fc, completed, want)
+
+# vget selects the value of the storage that place views: the operation @ writes.
+pub F vget(fc: *VCheckContext, place: *Node, stored: *Type, token: *Token, out: **Node) -> Err:
+	let e = vlayout(fc.program, stored.target, token)
+	if err_is(e):
+		*out = null
+		ret e
+	let node = vnode_struct(fc, NODE_DEREF, stored.target, token)
+	as_unary(node).value = place
+	*out = node
+	ret err_none()
+
+# vread is the conversion from storage T to T: where a value is required, a view of storage reads it.
+# Everything else, a function among them, stays as it is. SPEC-values-access.
+pub F vread(fc: *VCheckContext, node: *Node, token: *Token, out: **Node) -> Err:
+	let view = vplain(node.type_ref)
+	if view.kind != TYPE_VIEW || view.target.kind != TYPE_STORAGE || view.target.target.kind == TYPE_FUNCTION:
+		*out = node
+		ret err_none()
+	let value: *Node = null
+	let e = vget(fc, node, view.target, token, &value)
+	if err_is(e):
+		*out = null
+		ret e
+	ret vautoview(fc, value, token, out)
+
+# vderef selects the target of a pointer value. SPEC-values-access.
+pub F vderef(fc: *VCheckContext, operand: *Node, token: *Token, out: **Node) -> Err:
+	let context = fc.program
+	let owner = vcheck_function_owner(fc)
+	let observed: *Type = null
+	let e = vobserved_type(context, token, operand.type_ref, "SPEC-values-access", &observed)
+	if err_is(e):
+		*out = null
+		ret e
+	let pointer = vplain(observed)
+	if pointer.kind != TYPE_PTR:
+		*out = null
+		ret vd_constraint(context, token, "data pointer", operand.type_ref, "SPEC-values-access")
+	let pointee = pointer.target
+	if pointee.kind == TYPE_VOID:
+		*out = null
+		ret vf_fail(context, token, 205, "cannot dereference *void [SPEC-values-access]")
+	# A tuple is laid out where its values are used: a pointer may name a tuple that holds the pointer's own record.
+	if unqualified(pointee).is_tuple:
+		let e_layout = vlayout(context, unqualified(pointee), token)
+		if err_is(e_layout):
+			*out = null
+			ret e_layout
+	let selected = pointee
+	if pointee.kind != TYPE_FUNCTION:
+		selected = vstorage_of(fc.program.lasting, pointee, owner, token)
+	let node = vnode_struct(fc, NODE_DEREF, selected, token)
+	as_unary(node).value = operand
+	*out = node
+	ret err_none()
+
+# vcheck_value checks an operand that is a value whatever its own type is.
+pub F vcheck_value(fc: *VCheckContext, e: AstExpr, out: **Node) -> Err:
+	let node: *Node = null
+	let err = vcheck_expr(fc, e, null, &node)
+	if err_is(err):
+		*out = null
+		ret err
+	ret vread(fc, node, expr_token(e), out)
+
+# vvalue checks an operand whose own type decides the operation and returns its value type.
+pub F vvalue(fc: *VCheckContext, e: AstExpr, spec: Str, out_node: **Node, out_ty: **Type) -> Err:
+	let node: *Node = null
+	let err = vcheck_value(fc, e, &node)
+	if err_is(err):
+		*out_node = null
+		*out_ty = null
+		ret err
+	if vnat(node.type_ref):
+		*out_node = node
+		*out_ty = node.type_ref
+		ret err_none()
+	let observed: *Type = null
+	let e2 = vobserved_type(fc.program, expr_token(e), node.type_ref, spec, &observed)
+	if err_is(e2):
+		*out_node = null
+		*out_ty = null
+		ret e2
+	if observed.kind == TYPE_STORAGE:
+		*out_node = null
+		*out_ty = null
+		ret vf_fail(fc.program, expr_token(e), 501, "function type is not a data value [SPEC-values-access]")
+	*out_node = node
+	*out_ty = vplain(observed)
+	ret err_none()
+
+# vcheck_expr_core checks an expression that has no view applied yet.
+pub F vcheck_expr_core(fc: *VCheckContext, e: AstExpr, want: *Type, out: **Node) -> Err:
+	let context = fc.program
+	let owner = vcheck_function_owner(fc)
+	let token = expr_token(e)
+	let folded = zero(I128)
+	let is_const = false
+	let ce = vconst_int(fc, e, &folded, &is_const)
+	if err_is(ce):
+		*out = null
+		ret ce
+	if is_const:
+		if want == null:
+			*out = null
+			match e:
+				case AstExpr::NAME(x):
+					ret vf_fail(context, token, 205, str_cat(fc.program.lasting, x.token.data, " is a C without a type: an integer literal, which takes its type from its position and has no storage [SPEC-values-literals]"))
+				else:
+					# Nothing to do.
+			ret vf_fail(context, token, 205, "integer literal needs a type context [SPEC-values-literals]")
+		ret vint_literal(fc, token, folded, want, out)
+	match e:
+		case AstExpr::LIT(x):
+			ret vliteral(fc, x, want, out)
+		case AstExpr::NAME(x):
+			let vty: *Type = null
+			let vvar: *VField = null
+			let ve = vvariant(fc, x.token, &vty, &vvar)
+			if err_is(ve):
+				*out = null
+				ret ve
+			if vvar != null:
+				ret vcheck_variant(fc, vty, vvar, zero(Vec[AstExpr]), want, x.token, out)
+			ret vname(fc, x.token, out)
+		case AstExpr::NO_VIEW(x):
+			let operand: *Node = null
+			let e1 = vcheck_value(fc, x.operand, &operand)
+			if err_is(e1):
+				*out = null
+				ret e1
+			if operand.kind == NODE_AUTOVIEW:
+				vfate(fc.program, operand, fate_view())
+				operand = as_unary(operand).value
+			let node = vnode_struct(fc, NODE_SUPPRESS_VIEW, operand.type_ref, token)
+			as_unary(node).value = operand
+			if want != null:
+				let e2 = vread(fc, node, token, &node)
+				if err_is(e2):
+					*out = null
+					ret e2
+			*out = node
+			ret vexpect_node(fc, node, want)
+		case AstExpr::ADDR_OF(x):
+			let place: *Node = null
+			let e3 = vcheck_expr(fc, x.operand, null, &place)
+			if err_is(e3):
+				*out = null
+				ret e3
+			let place_type = place.type_ref
+			if place.kind == NODE_AUTOVIEW:
+				vfate(fc.program, place, fate_view())
+				place = as_unary(place).value
+			if place.kind == NODE_FUNCTION:
+				if as_function(place).function.type_params.data != null:
+					*out = null
+					ret vf_fail(context, token, 501, "a generic function has no single type; call it [SPEC-types-generics]")
+				vfate(fc.program, place, fate_folded())
+				let pointer = vpointer(fc.program.lasting, owner, place_type.target.target, token)
+				let fnode = vnode_struct(fc, NODE_FUNCTION_ADDRESS, pointer, token)
+				as_function(fnode).function = as_function(place).function
+				*out = fnode
+				ret err_none()
+			let viewed: *Type = null
+			let e4 = vobserved_type(context, token, place_type, "SPEC-values-access", &viewed)
+			if err_is(e4):
+				*out = null
+				ret e4
+			if viewed.kind != TYPE_STORAGE:
+				*out = null
+				ret vd_constraint(context, token, "storage", place_type, "SPEC-values-access")
+			let anode = vnode_struct(fc, NODE_ADDRESS, vpointer(fc.program.lasting, owner, viewed.target, token), token)
+			as_unary(anode).value = place
+			*out = anode
+			ret err_none()
+		case AstExpr::DEREF(x):
+			let operand2: *Node = null
+			let e5 = vcheck_value(fc, x.operand, &operand2)
+			if err_is(e5):
+				*out = null
+				ret e5
+			ret vderef(fc, operand2, token, out)
+		case AstExpr::VIEW_OF(x):
+			let operand3: *Node = null
+			let e6 = vcheck_expr(fc, x.operand, null, &operand3)
+			if err_is(e6):
+				*out = null
+				ret e6
+			let unused: *Type = null
+			let e7 = vobserved_type(context, token, operand3.type_ref, "SPEC-values-access", &unused)
+			if err_is(e7):
+				*out = null
+				ret e7
+			*out = operand3
+			ret err_none()
+		case AstExpr::GET(x):
+			let place2: *Node = null
+			let e8 = vcheck_expr(fc, x.operand, null, &place2)
+			if err_is(e8):
+				*out = null
+				ret e8
+			let stored: *Type = null
+			let e9 = vobserved_type(context, token, place2.type_ref, "SPEC-values-access", &stored)
+			if err_is(e9):
+				*out = null
+				ret e9
+			if stored.kind != TYPE_STORAGE:
+				*out = null
+				ret vd_constraint(context, token, "storage", stored, "SPEC-values-access")
+			ret vget(fc, place2, stored, token, out)
+		case AstExpr::CALL(x):
+			ret vcheck_call(fc, x, want, out)
+		case AstExpr::SLICE_LIT(x):
+			ret vcheck_slice_literal(fc, x, out)
+		case AstExpr::RECORD_LIT(x):
+			ret vcheck_record(fc, x, want, out)
+		case AstExpr::TUPLE_LIT(x):
+			ret vcheck_tuple(fc, x, want, out)
+		case AstExpr::ZERO(x):
+			let zty: *Type = null
+			let e10 = vresolve_syntax_type(fc, x.type_ref, &zty)
+			if err_is(e10):
+				*out = null
+				ret e10
+			let e11 = vlayout(context, zty, token)
+			if err_is(e11):
+				*out = null
+				ret e11
+			if vcontains_view(zty):
+				*out = null
+				ret vf_fail(context, token, 501, "zero cannot initialize a type containing view data [SPEC-values-copy]")
+			*out = vnode_struct(fc, NODE_ZERO, zty, token)
+			ret err_none()
+		case AstExpr::FIELD(x):
+			let base: *Node = null
+			let e12 = vcheck_expr(fc, x.base, null, &base)
+			if err_is(e12):
+				*out = null
+				ret e12
+			let fnode2: *Node = null
+			let i: isize = 0
+			while i < x.path.len:
+				let member = x.path.data[i]
+				let e13 = vfield_select(fc, base, member, token, &fnode2)
+				if err_is(e13):
+					*out = null
+					ret e13
+				if i + 1 < x.path.len:
+					let e14 = vautoview(fc, fnode2, token, &base)
+					if err_is(e14):
+						*out = null
+						ret e14
+				i = i + 1
+			*out = fnode2
+			ret err_none()
+		case AstExpr::INDEX(x):
+			ret vcheck_index(fc, x, out)
+		case AstExpr::SUBSLICE(x):
+			let sbase: *Node = null
+			let e15 = vcheck_value(fc, x.base, &sbase)
+			if err_is(e15):
+				*out = null
+				ret e15
+			let observed: *Type = null
+			let e16 = vobserved_type(context, token, sbase.type_ref, "SPEC-aggregate-subslice", &observed)
+			if err_is(e16):
+				*out = null
+				ret e16
+			let source = vplain(observed)
+			if source.kind != TYPE_SLICE:
+				*out = null
+				ret vd_constraint(context, token, "view slice", sbase.type_ref, "SPEC-aggregate-subslice")
+			let result = vtype_new(fc.program.lasting, TYPE_SLICE, "", owner, token)
+			result.target = source.target
+			let rr: *Type = null
+			let e17 = vresolve_type(context, result, &rr)
+			if err_is(e17):
+				*out = null
+				ret e17
+			let e18 = vlayout(context, result, token)
+			if err_is(e18):
+				*out = null
+				ret e18
+			let snode = vnode_struct(fc, NODE_SUBSLICE, result, token)
+			as_subslice(snode).base = sbase
+			let e19 = vindex_operand(fc, x.start, false, &as_subslice(snode).first)
+			if err_is(e19):
+				*out = null
+				ret e19
+			let e20 = vindex_operand(fc, x.end, false, &as_subslice(snode).last)
+			if err_is(e20):
+				*out = null
+				ret e20
+			*out = snode
+			ret err_none()
+		case AstExpr::PTR_CAST(x):
+			let target: *Type = null
+			let e21 = vresolve_syntax_type(fc, x.target, &target)
+			if err_is(e21):
+				*out = null
+				ret e21
+			let value: *Node = null
+			let e22 = vcheck_value(fc, x.operand, &value)
+			if err_is(e22):
+				*out = null
+				ret e22
+			let observed2: *Type = null
+			let e23 = vobserved_type(context, token, value.type_ref, "SPEC-memory-pointers", &observed2)
+			if err_is(e23):
+				*out = null
+				ret e23
+			let source2 = vplain(observed2)
+			let target_plain = vplain(target)
+			if target_plain.kind != TYPE_PTR:
+				*out = null
+				ret vd_constraint(context, type_token(x.target), "data pointer", target, "SPEC-memory-pointers")
+			if source2.kind != TYPE_PTR:
+				*out = null
+				ret vd_constraint(context, token, "data pointer", value.type_ref, "SPEC-memory-pointers")
+			if vplain(target_plain.target).kind == TYPE_FUNCTION || vplain(source2.target).kind == TYPE_FUNCTION:
+				*out = null
+				ret vf_fail(context, token, 501, "ptrcast cannot convert function pointers [SPEC-memory-pointers]")
+			let pnode = vnode_struct(fc, NODE_CAST, target, token)
+			as_unary(pnode).value = value
+			*out = pnode
+			ret err_none()
+		case AstExpr::OFFSET(x):
+			let obase: *Node = null
+			let e24 = vcheck_value(fc, x.pointer, &obase)
+			if err_is(e24):
+				*out = null
+				ret e24
+			let observed3: *Type = null
+			let e25 = vobserved_type(context, token, obase.type_ref, "SPEC-memory-pointers", &observed3)
+			if err_is(e25):
+				*out = null
+				ret e25
+			let pointer2 = vplain(observed3)
+			if pointer2.kind != TYPE_PTR:
+				*out = null
+				ret vf_fail(context, token, 501, "offset requires a pointer value [SPEC-memory-pointers]")
+			let e26 = vlayout(context, pointer2.target, token)
+			if err_is(e26):
+				*out = null
+				ret e26
+			let onode = vnode_struct(fc, NODE_OFFSET, pointer2, token)
+			as_index(onode).base = obase
+			let e27 = vindex_operand(fc, x.count, true, &as_index(onode).index)
+			if err_is(e27):
+				*out = null
+				ret e27
+			*out = onode
+			ret err_none()
+		case AstExpr::SIZE_OF(x):
+			ret vcheck_measure(fc, x.type_ref, token, false, out)
+		case AstExpr::ALIGN_OF(x):
+			ret vcheck_measure(fc, x.type_ref, token, true, out)
+		case AstExpr::CVT(x):
+			ret vcheck_cvt(fc, x, out)
+		case AstExpr::UNARY(x):
+			ret vcheck_unary(fc, x, want, out)
+		case AstExpr::BINARY(x):
+			ret vcheck_binary(fc, x, out)
+		else:
+			fatal("unknown expression")
+	fatal("unknown expression")
+	ret err_none()
+
+# vcheck_tuple checks (a, b, ...). With a tuple type from its position, each element takes that type's
+# element type; otherwise each element is inferred as let infers it. SPEC-types-tuples.
+pub F vcheck_tuple(fc: *VCheckContext, e: *TupleLit, want: *Type, out: **Node) -> Err:
+	let context = fc.program
+	let token = e.token
+	let required: *Type = null
+	if want != null && vplain(want).kind == TYPE_RECORD && vplain(want).is_tuple:
+		required = vplain(want)
+	if required != null && required.record_fields.len == e.elems.len:
+		let e0 = vlayout(context, required, token)
+		if err_is(e0):
+			*out = null
+			ret e0
+		let node = vnode_struct(fc, NODE_RECORD, required, token)
+		let i: isize = 0
+		while i < e.elems.len:
+			let field = required.record_fields.data[i]
+			let value: *Node = null
+			let e1 = vcheck_expr(fc, e.elems.data[i], field.typ, &value)
+			if err_is(e1):
+				*out = null
+				ret e1
+			let ri = ptrcast(*VRecordInitializer, arena_alloc(fc.program.lasting, sizeof(VRecordInitializer)))
+			ri.value = value
+			ri.field = field
+			vec_push(&as_record(node).initializers, &ri)
+			i = i + 1
+		*out = node
+		ret err_none()
+	# Without a tuple of this length, the elements take their own types; a mismatch with the position is
+	# then reported by the position's check, as for any value.
+	let elements = vtuple_new(fc.program.lasting, vcheck_function_owner(fc), token)
+	let values: Vec[*Node] = vec_new(fc.program.lasting, cvt(isize, sizeof(*Node)))
+	let k: isize = 0
+	while k < e.elems.len:
+		let element = e.elems.data[k]
+		let untyped_literal = false
+		match element:
+			case AstExpr::LIT(lit):
+				untyped_literal = lit.kind == LIT_FLOAT || lit.kind == LIT_NAN || lit.kind == LIT_INF || lit.kind == LIT_NULL
+			else:
+				untyped_literal = false
+		if untyped_literal:
+			*out = null
+			ret vf_fail(context, expr_token(element), 205, "the type of this element is not inferred; give the tuple its type, as in let t: (A, B) = (a, b) [SPEC-types-tuples]")
+		let value2: *Node = null
+		let element_type: *Type = null
+		let e2 = vinferred_value(fc, element, &element_type, &value2)
+		if err_is(e2):
+			*out = null
+			ret e2
+		vtuple_add(fc.program.lasting, elements, element_type, expr_token(element))
+		vec_push(&values, &value2)
+		k = k + 1
+	let e3 = vlayout(context, elements, token)
+	if err_is(e3):
+		*out = null
+		ret e3
+	let made = vnode_struct(fc, NODE_RECORD, elements, token)
+	let j: isize = 0
+	while j < values.len:
+		let ri2 = ptrcast(*VRecordInitializer, arena_alloc(fc.program.lasting, sizeof(VRecordInitializer)))
+		ri2.value = values.data[j]
+		ri2.field = elements.record_fields.data[j]
+		vec_push(&as_record(made).initializers, &ri2)
+		j = j + 1
+	*out = made
+	ret err_none()
+
+# vcheck_measure checks sizeof and alignof: the value of a measured type's size or alignment.
+pub F vcheck_measure(fc: *VCheckContext, syntax: AstType, token: *Token, align: bool, out: **Node) -> Err:
+	let context = fc.program
+	let measured: *Type = null
+	let e = vresolve_syntax_type(fc, syntax, &measured)
+	if err_is(e):
+		*out = null
+		ret e
+	let e2 = vlayout(context, measured, token)
+	if err_is(e2):
+		*out = null
+		ret e2
+	let node = vnode_struct(fc, NODE_LITERAL, vprim(context, TYPE_U64), token)
+	as_literal(node).bits = cvt(u64, measured.size)
+	if align:
+		as_literal(node).bits = cvt(u64, measured.alignment)
+	*out = node
+	ret err_none()
+
+# vcheck_call checks callee storage, arity and copied argument types. SPEC-call-evaluation.
+pub F vcheck_call(fc: *VCheckContext, e: *Call, want: *Type, out: **Node) -> Err:
+	let context = fc.program
+	let token = e.token
+	match e.callee:
+		case AstExpr::NAME(name):
+			let vty: *Type = null
+			let vvar: *VField = null
+			let ve = vvariant(fc, name.token, &vty, &vvar)
+			if err_is(ve):
+				*out = null
+				ret ve
+			if vvar != null:
+				if e.inline:
+					*out = null
+					ret vf_fail(context, token, 502, "inline call of a variant: a variant is a value, not an F with attr(inline) [SPEC-attribute-inline]")
+				ret vcheck_variant(fc, vty, vvar, e.args, want, token, out)
+		else:
+	let target: *Node = null
+	let e1 = vcheck_expr(fc, e.callee, null, &target)
+	if err_is(e1):
+		*out = null
+		ret e1
+	let callee: *Type = null
+	let e2 = vobserved_type(context, token, target.type_ref, "SPEC-call-evaluation", &callee)
+	if err_is(e2):
+		*out = null
+		ret e2
+	if callee.kind != TYPE_STORAGE || callee.target.kind != TYPE_FUNCTION:
+		*out = null
+		ret vd_constraint(context, token, "callable function reference", target.type_ref, "SPEC-call-evaluation")
+	let call_type = callee.target
+	let variadic = call_type.attributes & FN_VARIADIC != 0
+	if e.args.len < call_type.parameters.len || (!variadic && e.args.len != call_type.parameters.len):
+		*out = null
+		ret vf_fail(context, token, 502, "call argument count mismatch [SPEC-call-evaluation]")
+	let selected = target
+	if target.kind == NODE_AUTOVIEW:
+		selected = as_unary(target).value
+	if e.inline:
+		let inline_ok = vinline_target(fc, selected, token)
+		if err_is(inline_ok):
+			*out = null
+			ret inline_ok
+	let inferred: Vec[*Node] = vec_new(fc.program.lasting, cvt(isize, sizeof(*Node)))
+	let has_inferred = false
+	if selected.kind == NODE_FUNCTION && as_function(selected).function.type_params.data != null:
+		let ct: *Type = null
+		let e3 = vinfer_call(fc, e, as_function(selected).function, want, &ct, &inferred)
+		if err_is(e3) || ct == null:
+			*out = vnat_node(fc, token)
+			ret e3
+		call_type = ct
+		has_inferred = true
+	# The node of an inline call is not registered: the expansion's own nodes stand for it.
+	let node: *Node = null
+	if e.inline:
+		node = node_new(fc.program.lasting, NODE_CALL, call_type.result, token)
+	else:
+		node = vnode_struct(fc, NODE_CALL, call_type.result, token)
+	if target != selected:
+		vfate(fc.program, target, fate_view())
+	if selected.kind == NODE_FUNCTION:
+		as_call(node).function = as_function(selected).function
+		if e.inline:
+			vfate(fc.program, selected, fate_inline_callee())
+		else:
+			vfate(fc.program, selected, fate_call_target())
+	else:
+		as_call(node).callee = selected
+		node.flags = 1
+	as_call(node).function_type = call_type
+	let i: isize = 0
+	while i < call_type.parameters.len:
+		let parameter = call_type.parameters.data[i]
+		let argument: *Node = null
+		let e4 = err_none()
+		if has_inferred && i < inferred.len && inferred.data[i] != null:
+			e4 = vconvert(fc, inferred.data[i], parameter, expr_token(e.args.data[i]), &argument)
+		else:
+			e4 = vcheck_expr(fc, e.args.data[i], parameter, &argument)
+		if err_is(e4):
+			*out = null
+			ret e4
+		vec_push(&as_call(node).arguments, &argument)
+		i = i + 1
+	if variadic:
+		# The further arguments follow the fixed ones (SPEC-call-variadic); the call's signature carries their types.
+		let further: Vec[*Type] = vec_new(fc.program.lasting, cvt(isize, sizeof(*Type)))
+		let k: isize = call_type.parameters.len
+		while k < e.args.len:
+			let further_node: *Node = null
+			let further_type: *Type = null
+			let e6 = vcheck_further_argument(fc, e.args.data[k], &further_node, &further_type)
+			if err_is(e6):
+				*out = null
+				ret e6
+			vec_push(&as_call(node).arguments, &further_node)
+			vec_push(&further, &further_type)
+			k = k + 1
+		as_call(node).function_type = vcall_signature(fc.program.lasting, call_type, &further)
+	if e.inline:
+		ret vexpand_inline(fc, node, token, out)
+	*out = node
+	ret err_none()
+
+# vcall_signature is the function type of one call with ...: the fixed parameters, then the types of the further
+# arguments as they are passed (SPEC-call-variadic). The attributes, the variadic one among them, are the callee's.
+pub F vcall_signature(mem: *Arena, call_type: *Type, further: *Vec[*Type]) -> *Type:
+	let ty = vtype_new(mem, TYPE_FUNCTION, "", call_type.owner, call_type.token)
+	ty.attributes = call_type.attributes
+	ty.result = call_type.result
+	let i: isize = 0
+	while i < call_type.parameters.len:
+		let fixed = call_type.parameters.data[i]
+		vec_push(&ty.parameters, &fixed)
+		i = i + 1
+	i = 0
+	while i < further.len:
+		let passed = further.data[i]
+		vec_push(&ty.parameters, &passed)
+		i = i + 1
+	ty.canonical = ty
+	ty.resolve_state = 2
+	ty.size = 8
+	ty.alignment = 8
+	ty.layout_state = 2
+	ret ty
+
+# vcheck_further_argument checks one argument of ... (SPEC-call-variadic): an integer literal takes the type a let
+# without a type gives it, a floating literal is f64, and any other value must be i32, u32, i64, u64, f64 or a pointer.
+pub F vcheck_further_argument(fc: *VCheckContext, arg: AstExpr, out: **Node, out_ty: **Type) -> Err:
+	let context = fc.program
+	let token = expr_token(arg)
+	let is_float = false
+	match arg:
+		case AstExpr::LIT(x):
+			is_float = x.kind == LIT_FLOAT
+		else:
+			is_float = false
+	if is_float:
+		let float_type = vprim(context, TYPE_F64)
+		let e1 = vcheck_expr(fc, arg, float_type, out)
+		*out_ty = float_type
+		ret e1
+	# An integer literal and any other value take the type a let without a type gives them (vinferred_value).
+	let value: *Node = null
+	let value_type: *Type = null
+	let e2 = vinferred_value(fc, arg, &value_type, &value)
+	if err_is(e2):
+		*out = null
+		*out_ty = null
+		ret e2
+	let kind = unqualified(value_type).kind
+	if kind != TYPE_I32 && kind != TYPE_U32 && kind != TYPE_I64 && kind != TYPE_U64 && kind != TYPE_F64 && kind != TYPE_PTR:
+		*out = null
+		*out_ty = null
+		ret vf_fail(context, token, 501, "an argument for ... is i32, u32, i64, u64, isize, usize, f64 or a pointer; convert it with cvt [SPEC-call-variadic]")
+	*out = value
+	*out_ty = value_type
+	ret err_none()
+
+# vinline_target checks the callee of an inline call: an F with a body and attr(inline), which does not lead
+# vinline_target checks the callee of an inline call: an F with a body and attr(inline), which does not lead
+# back to the function whose body holds the call (SPEC-attribute-inline).
+pub F vinline_target(fc: *VCheckContext, selected: *Node, token: *Token) -> Err:
+	let context = fc.program
+	if selected.kind != NODE_FUNCTION:
+		ret vf_fail(context, token, 502, "inline call: the callee is not an F; inline calls only an F declared with attr(inline) [SPEC-attribute-inline]")
+	let callee = as_function(selected).function
+	if !callee.inlinable || slen(callee.extern_symbol) > 0:
+		ret vf_fail(context, token, 502, str_cat3(fc.program.lasting, "inline call: ", callee.name, " has no attr(inline); inline calls only an F declared with attr(inline) [SPEC-attribute-inline]"))
+	# The chain of expansions from this call up to the function (or expansion) of the same callee: each inline call
+	# on it is an error, the ones of the expansions above this call first (SPEC-attribute-inline).
+	let base = fc.function
+	while base != null:
+		if base == callee || base.inline_of == callee:
+			break
+		base = base.inline_parent
+	if base == null:
+		ret err_none()
+	let chain: Vec[*VFunction] = vec_new(fc.program.lasting, cvt(isize, sizeof(*VFunction)))
+	let e = fc.function
+	while e != base && e != null:
+		if e.inline_of != null:
+			vec_push(&chain, &e)
+		e = e.inline_parent
+	# outermost first, so the errors come in the order of the source
+	let k = chain.len - 1
+	while k >= 0:
+		let outer = chain.data[k]
+		vd_add(context, outer.inline_token, 502, vinline_cycle_message(fc.program.lasting, outer.name, outer.inline_parent.name))
+		k = k - 1
+	ret vf_fail(context, token, 502, vinline_cycle_message(fc.program.lasting, callee.name, fc.function.name))
+
+# vinline_cycle_message is the error of an inline call of callee made in caller, which leads back to it.
+pub F vinline_cycle_message(mem: *Arena, callee: Str, caller: Str) -> Str:
+	let back = str_cat3(mem, " lead back to ", caller, ", so the expansion would contain itself; call one of them without inline [SPEC-attribute-inline]")
+	ret str_cat3(mem, "inline calls from ", callee, back)
+
+# vinline_type_params gives the type parameters of a generic callee, bound to the types of the call: an alias
+# named as the parameter, whose target is the bound type, so the body's names of the parameters mean the
+# call's types (SPEC-types-generics, SPEC-attribute-inline).
+pub F vinline_type_params(mem: *Arena, callee: *VFunction, call_type: *Type) -> Vec[*Type]:
+	let aliases: Vec[*Type] = vec_new(mem, cvt(isize, sizeof(*Type)))
+	if callee.type_params.len == 0:
+		ret aliases
+	let binds = table_new(mem, 0, 8, 8)
+	let p: isize = 0
+	while p < callee.type_params.len:
+		let param = callee.type_params.data[p]
+		p = p + 1
+		let nothing: *Type = null
+		tab_put_of(&binds, &param, ptrcast(*u8, &nothing))
+	let i: isize = 0
+	while i < callee.signature.parameters.len:
+		vunify(callee.signature.parameters.data[i], call_type.parameters.data[i], &binds)
+		i = i + 1
+	vunify(callee.signature.result, call_type.result, &binds)
+	let q: isize = 0
+	while q < callee.type_params.len:
+		let param2 = callee.type_params.data[q]
+		q = q + 1
+		let bound = ptrcast(**Type, tab_get_of(&binds, &param2))
+		let alias = vtype_new(mem, TYPE_ALIAS, param2.name, callee.owner, param2.token)
+		alias.target = *bound
+		vec_push(&aliases, &alias)
+	ret aliases
+
+# vfunction_body is the body of a function: of a lazy source, parsed the first time it is needed. Several threads may
+# need it at once (its Body, the expansions of an inline callee): each parses it, and the first to finish gives
+# all of them its tree, so that a node or token is the same one wherever it is checked.
+pub F vfunction_body(context: *VProgram, f: *VFunction) -> *AstBlock:
+	let body = f.body
+	if body != null:
+		rmb
+		ret body
+	if f.decl == null || f.decl.body_next == 0:
+		ret null
+	let parsed = vparse_body(context, f.decl)
+	mutex_lock(&type_lock)
+	if f.body == null:
+		wmb
+		f.body = parsed
+	body = f.body
+	mutex_unlock(&type_lock)
+	ret body
+
+# vexpand_inline checks the body of the callee of an inline call once more, for this call: the body's names
+# resolve in the callee's module, its parameters and locals are new, and its ret stores the result and jumps
+# to the end of the expansion. The expansion's locals and nodes then belong to the function holding the call.
+pub F vexpand_inline(fc: *VCheckContext, call: *Node, token: *Token, out: **Node) -> Err:
+	let context = fc.program
+	let callee = as_call(call).function
+	cache_note_body(context, callee)
+	let call_type = as_call(call).function_type
+	let sfn = ptrcast(*VFunction, arena_alloc(fc.program.lasting, sizeof(VFunction)))
+	sfn.name = callee.name
+	sfn.owner = callee.owner
+	sfn.token = callee.token
+	sfn.result = call_type.result
+	sfn.result_ref = callee.result_ref
+	sfn.body = vfunction_body(context, callee)
+	sfn.signature = callee.signature
+	sfn.attributes = callee.attributes
+	sfn.type_params = vinline_type_params(fc.program.lasting, callee, call_type)
+	sfn.locals = vec_new(fc.program.lasting, cvt(isize, sizeof(*VLocal)))
+	sfn.checked_nodes = vec_new(fc.program.lasting, cvt(isize, sizeof(*Node)))
+	sfn.inline_of = callee
+	sfn.inline_parent = fc.function
+	sfn.inline_token = token
+	sfn.inline_id = context.inline_expansions.len + 1
+	vec_push(&context.inline_expansions, &sfn)
+	let sfc = vcheck_context_new(context, sfn)
+	let stmts: Vec[*Node] = vec_new(fc.program.lasting, cvt(isize, sizeof(*Node)))
+	let i: isize = 0
+	while i < callee.parameters.len:
+		let parameter = callee.parameters.data[i]
+		let argument = (as_call(call).arguments).data[i]
+		let argument_type = call_type.parameters.data[i]
+		i = i + 1
+		let plocal = vlocal(sfc, parameter.token, argument_type)
+		let let_node = vnode_struct(fc, NODE_LET, vprim(context, TYPE_VOID), token)
+		as_let(let_node).local = plocal
+		as_let(let_node).value = argument
+		vec_push(&stmts, &let_node)
+	let result = call_type.result
+	sfc.in_inline = true
+	if result.kind != TYPE_VOID:
+		let res = vlocal_new(fc.program.lasting, "", result, token, 0)
+		vec_push(&sfc.locals, &res)
+		sfc.inline_result = res
+	let body: *Node = null
+	let e_body = vcheck_block(sfc, sfn.body, &body)
+	if err_is(e_body):
+		*out = null
+		ret e_body
+	vec_push(&stmts, &body)
+	let end_node = vnode_struct(sfc, NODE_EXPAND_END, vprim(context, TYPE_VOID), token)
+	vec_push(&stmts, &end_node)
+	# The expansion's locals and nodes take frame slots in the function that holds the call. Its own locals
+	# stay in sfn.locals, so a frame shows only what its expansion declares.
+	sfn.locals = sfc.locals
+	sfn.expanded_locals = sfc.expanded_locals
+	let k: isize = 0
+	while k < sfc.locals.len:
+		let local = sfc.locals.data[k]
+		k = k + 1
+		vec_push(&fc.expanded_locals, &local)
+	k = 0
+	while k < sfc.expanded_locals.len:
+		let nested_local = sfc.expanded_locals.data[k]
+		k = k + 1
+		vec_push(&fc.expanded_locals, &nested_local)
+	k = 0
+	while k < sfn.checked_nodes.len:
+		let checked = sfn.checked_nodes.data[k]
+		k = k + 1
+		vec_push(&fc.function.checked_nodes, &checked)
+	let inl = vnode_struct(fc, NODE_INLINE, result, token)
+	as_inline(inl).function = sfn
+	as_inline(inl).function_type = as_call(call).function_type
+	as_inline(inl).statements = stmts
+	as_inline(inl).count = callee.parameters.len
+	sfn.inline_call = inl
+	if result.kind != TYPE_VOID:
+		let storage = vstorage_of(fc.program.lasting, result, callee.owner, token)
+		let read = vnode_struct(fc, NODE_LOCAL, storage, token)
+		as_local(read).local = sfc.inline_result
+		as_inline(inl).value = read
+	*out = inl
+	ret err_none()
+
+# vcheck_inline_ret checks a ret inside an expansion: the value goes to the result of the expansion, and the
+# expansion's end is the jump target.
+pub F vcheck_inline_ret(fc: *VCheckContext, x: *Ret, result: *Type, token: *Token, out: **Node) -> Err:
+	let context = fc.program
+	let block = vnode_struct(fc, NODE_BLOCK, vprim(context, TYPE_VOID), token)
+	block.flags = 1
+	if x.has_value:
+		let rv: *Node = null
+		let e = vcheck_expr(fc, x.value, result, &rv)
+		if err_is(e):
+			*out = null
+			ret e
+		let storage = vstorage_of(fc.program.lasting, result, fc.function.owner, token)
+		let place = vnode_struct(fc, NODE_LOCAL, storage, token)
+		as_local(place).local = fc.inline_result
+		let snode = vnode_struct(fc, NODE_SET, vprim(context, TYPE_VOID), token)
+		as_set(snode).target = place
+		as_set(snode).value = rv
+		vec_push(&as_block(block).statements, &snode)
+	let exit = vnode_struct(fc, NODE_EXIT, vprim(context, TYPE_VOID), token)
+	vec_push(&as_block(block).statements, &exit)
+	*out = block
+	ret err_none()
+
+# vinfer_call finds the type arguments of a call of a generic function, from the type its position
+# requires and from its arguments, and returns the function's type for them. The arguments it had to
+# check for that come back by position in checked; a literal takes its type from the parameter instead.
+# There is no type when an argument was already reported. SPEC-types-generics.
+pub F vinfer_call(fc: *VCheckContext, e: *Call, function: *VFunction, want: *Type, out_ty: **Type, checked: *Vec[*Node]) -> Err:
+	let context = fc.program
+	let binds = table_new(fc.program.lasting, 0, 8, 8)
+	let p: isize = 0
+	while p < function.type_params.len:
+		let param = function.type_params.data[p]
+		p = p + 1
+		let nothing: *Type = null
+		tab_put_of(&binds, &param, ptrcast(*u8, &nothing))
+	let signature = function.signature
+	if want != null && !vnat(want):
+		vunify(signature.result, want, &binds)
+	checked.len = 0
+	let k: isize = 0
+	while k < e.args.len:
+		let nil_node: *Node = null
+		vec_push(checked, &nil_node)
+		k = k + 1
+	let reported = false
+	let i: isize = 0
+	while i < signature.parameters.len:
+		let parameter = signature.parameters.data[i]
+		let arg_ast = e.args.data[i]
+		let is_literal = false
+		match arg_ast:
+			case AstExpr::LIT(x):
+				is_literal = true
+			else:
+				is_literal = false
+		i = i + 1
+		if is_literal || !vunbound(parameter, &binds):
+			continue
+		let argument: *Node = null
+		let e1 = vcheck_expr(fc, arg_ast, null, &argument)
+		if err_is(e1):
+			*out_ty = null
+			ret e1
+		checked.data[i - 1] = argument
+		let value = vplain(argument.type_ref)
+		if vnat(argument.type_ref) || value.kind != TYPE_VIEW:
+			reported = true
+			continue
+		value = value.target
+		if value.kind == TYPE_STORAGE:
+			value = value.target
+		vunify(parameter, value, &binds)
+	if reported:
+		*out_ty = null
+		ret err_none()
+	let q: isize = 0
+	while q < function.type_params.len:
+		let param2 = function.type_params.data[q]
+		q = q + 1
+		let bound = ptrcast(**Type, tab_get_of(&binds, &param2))
+		if bound == null || *bound == null:
+			*out_ty = null
+			ret vf_fail(context, e.token, 205, str_cat3(fc.program.lasting, str_cat3(fc.program.lasting, "type parameter ", param2.name, " of "), function.name,
+				" is not inferred; give the binding its type, as in let v: Vec[T] = ... [SPEC-types-generics]"))
+	let instance = vsubst(fc.program.lasting, signature, &binds)
+	let j: isize = 0
+	while j < instance.parameters.len:
+		let e2 = vlayout(context, instance.parameters.data[j], e.token)
+		if err_is(e2):
+			*out_ty = null
+			ret e2
+		j = j + 1
+	if instance.result.kind != TYPE_VOID:
+		let e3 = vlayout(context, instance.result, e.token)
+		if err_is(e3):
+			*out_ty = null
+			ret e3
+	*out_ty = instance
+	ret err_none()
+
+# vconvert makes a value checked without a required type fit the type required.
+pub F vconvert(fc: *VCheckContext, node: *Node, want: *Type, token: *Token, out: **Node) -> Err:
+	let read_node: *Node = null
+	let e = vread(fc, node, token, &read_node)
+	if err_is(e):
+		*out = null
+		ret e
+	*out = read_node
+	ret vexpect_node(fc, read_node, want)
+
+# vcheck_slice_literal copies elements into fresh block-lifetime backing. SPEC-aggregate-array-literals.
+pub F vcheck_slice_literal(fc: *VCheckContext, e: *SliceLit, out: **Node) -> Err:
+	let context = fc.program
+	let token = e.token
+	let element: *Type = null
+	let e1 = vresolve_syntax_type(fc, e.elem, &element)
+	if err_is(e1):
+		*out = null
+		ret e1
+	let e2 = vlayout(context, element, token)
+	if err_is(e2):
+		*out = null
+		ret e2
+	let slice_type = vtype_new(fc.program.lasting, TYPE_SLICE, "", vcheck_function_owner(fc), token)
+	slice_type.target = element
+	let rr: *Type = null
+	let e3 = vresolve_type(context, slice_type, &rr)
+	if err_is(e3):
+		*out = null
+		ret e3
+	let e4 = vlayout(context, slice_type, token)
+	if err_is(e4):
+		*out = null
+		ret e4
+	let plain = vplain(element)
+	let backing: isize = 0
+	if e.elems.len > 0:
+		let e5 = vlayout(context, plain, token)
+		if err_is(e5):
+			*out = null
+			ret e5
+		let product = cvt(u64, e.elems.len) * cvt(u64, plain.size)
+		let high = mul_high(cvt(u64, e.elems.len), cvt(u64, plain.size))
+		if high != 0 || product > 9223372036854775807:
+			*out = null
+			ret vf_fail(context, token, 205, "slice literal backing exceeds usize [SPEC-types-layout, SPEC-aggregate-array-literals]")
+		let e6 = vlayout_align(context, cvt(isize, product), 16, token, &backing)
+		if err_is(e6):
+			*out = null
+			ret e6
+	let node = vnode_struct(fc, NODE_ARRAY_LITERAL, slice_type, token)
+	as_array(node).backing_bytes = backing
+	as_array(node).count = e.elems.len
+	let i: isize = 0
+	while i < e.elems.len:
+		let value: *Node = null
+		let e7 = vcheck_expr(fc, e.elems.data[i], plain, &value)
+		if err_is(e7):
+			*out = null
+			ret e7
+		vec_push(&as_array(node).values, &value)
+		i = i + 1
+	*out = node
+	ret err_none()
+
+# mul_high is the high 64 bits of a*b (bits.Mul64).
+pub F mul_high(a: u64, b: u64) -> u64:
+	let a_lo = a & 4294967295
+	let a_hi = a >> 32
+	let b_lo = b & 4294967295
+	let b_hi = b >> 32
+	let lo_lo = a_lo * b_lo
+	let hi_lo = a_hi * b_lo
+	let lo_hi = a_lo * b_hi
+	let hi_hi = a_hi * b_hi
+	let cross = (lo_lo >> 32) + (hi_lo & 4294967295) + lo_hi
+	ret hi_hi + (hi_lo >> 32) + (cross >> 32)
+
+# vcheck_record initializes every field once, in written order. SPEC-values-copy, SPEC-aggregate-slices.
+pub F vcheck_record(fc: *VCheckContext, e: *RecordLit, want: *Type, out: **Node) -> Err:
+	let context = fc.program
+	let token = e.token
+	fc.record_type = e.type_ref
+	let ty: *Type = null
+	let e1 = vresolve_syntax_type(fc, e.type_ref, &ty)
+	fc.record_type = AstType::NIL
+	if err_is(e1):
+		*out = null
+		ret e1
+	if ty.type_params.data != null:
+		# A generic record takes its arguments from the type its position requires.
+		if want == null || vplain(want).generic != ty:
+			*out = null
+			ret vf_fail(context, token, 205, str_cat3(fc.program.lasting, "this record literal needs the type arguments of ", ty.name, " from its position [SPEC-types-generics]"))
+		ty = vplain(want)
+	let e2 = vlayout(context, ty, token)
+	if err_is(e2):
+		*out = null
+		ret e2
+	let plain = vplain(ty)
+	if plain.kind != TYPE_RECORD && plain.kind != TYPE_SLICE:
+		*out = null
+		ret vd_constraint(context, token, "record", ty, "SPEC-values-copy, SPEC-aggregate-slices")
+	let node = vnode_struct(fc, NODE_RECORD, ty, token)
+	let seen: Vec[*VField] = vec_new(fc.program.lasting, cvt(isize, sizeof(*VField)))
+	let i: isize = 0
+	while i < e.inits.len:
+		let init = e.inits.data[i]
+		i = i + 1
+		let field = vfield_find(&plain.record_fields, init.name.data)
+		if field == null:
+			*out = null
+			ret vf_fail(context, init.name, 503, "unknown record field [SPEC-values-copy]")
+		vrefer(context, init.name, field.token)
+		let p: isize = 0
+		while p < seen.len:
+			if seen.data[p] == field:
+				*out = null
+				ret vf_fail(context, init.name, 503, "duplicate record field [SPEC-values-copy]")
+			p = p + 1
+		vec_push(&seen, &field)
+		let value: *Node = null
+		let e3 = vcheck_expr(fc, init.value, field.typ, &value)
+		if err_is(e3):
+			*out = null
+			ret e3
+		let ri = ptrcast(*VRecordInitializer, arena_alloc(fc.program.lasting, sizeof(VRecordInitializer)))
+		ri.value = value
+		ri.field = field
+		vec_push(&as_record(node).initializers, &ri)
+	if plain.union:
+		if seen.len != 1:
+			*out = null
+			ret vf_fail(context, token, 503, "a union literal sets exactly one field [SPEC-types-unions]")
+	elif seen.len != plain.record_fields.len:
+		*out = null
+		ret vf_fail(context, token, 503, "record must initialize every field [SPEC-values-copy]")
+	*out = node
+	ret err_none()
+
+# vvariant finds the enum and the variant a path names; nil when it names something else.
+pub F vvariant(fc: *VCheckContext, token: *Token, out_ty: **Type, out_variant: **VField) -> Err:
+	let context = fc.program
+	*out_ty = null
+	*out_variant = null
+	let cut = str_last_index(token.data, "::")
+	if cut < 0:
+		ret err_none()
+	let found: *VDeclaration = null
+	let e = vfindpath(context, vcheck_function_owner(fc), str_sub(token.data, 0, cut), VSPACE_TYPE, token, &found)
+	if err_is(e) || found == null:
+		ret e
+	let ty: *Type = null
+	let e2 = vresolve_type(context, found.type_ref, &ty)
+	if err_is(e2):
+		ret e2
+	ty = vplain(ty)
+	if !ty.enum_type:
+		ret err_none()
+	let variant = vfield_find(&ty.variants, str_from(token.data, cut + 2))
+	if variant == null:
+		ret vf_fail(context, token, 503, str_cat3(fc.program.lasting, "unknown variant of ", ty.name, " [SPEC-types-enums]"))
+	vrefer(context, token, variant.token)
+	*out_ty = ty
+	*out_variant = variant
+	ret err_none()
+
+# vcheck_variant makes a value of a variant: the tag and its data (SPEC-types-enums). The arguments of a
+# generic enum come from the type the position requires, then from the data.
+pub F vcheck_variant(fc: *VCheckContext, ty_in: *Type, variant: *VField, args: Vec[AstExpr], want: *Type, token: *Token, out: **Node) -> Err:
+	let context = fc.program
+	let ty = ty_in
+	let has_arg = args.len == 1
+	if (args.len == 1) != (variant.type_ref != null) || args.len > 1:
+		*out = null
+		ret vf_fail(context, token, 501, "a variant takes its one datum, and one without data takes none [SPEC-types-enums]")
+	let checked: *Node = null
+	if ty.type_params.data != null:
+		if want != null && vplain(want).generic == ty:
+			ty = vplain(want)
+		else:
+			let binds = table_new(fc.program.lasting, 0, 8, 8)
+			let p: isize = 0
+			while p < ty.type_params.len:
+				let param = ty.type_params.data[p]
+				p = p + 1
+				let nothing: *Type = null
+				tab_put_of(&binds, &param, ptrcast(*u8, &nothing))
+			if has_arg:
+				let declared: *Type = null
+				let e1 = vresolve_type(context, variant.type_ref, &declared)
+				if err_is(e1):
+					*out = null
+					ret e1
+				let node: *Node = null
+				let value: *Type = null
+				let e2 = vvalue(fc, args.data[0], "SPEC-types-enums", &node, &value)
+				if err_is(e2):
+					*out = null
+					ret e2
+				checked = node
+				vunify(declared, value, &binds)
+			let type_args: Vec[*Type] = vec_new(fc.program.lasting, cvt(isize, sizeof(*Type)))
+			let t: isize = 0
+			while t < ty.type_params.len:
+				let param2 = ty.type_params.data[t]
+				t = t + 1
+				let bound = ptrcast(**Type, tab_get_of(&binds, &param2))
+				if bound == null || *bound == null:
+					*out = null
+					ret vf_fail(context, token, 205, str_cat3(fc.program.lasting, str_cat3(fc.program.lasting, "type parameter ", param2.name, " of "), ty.name, " is not inferred; give this value a typed position [SPEC-types-enums]"))
+				vec_push(&type_args, bound)
+			ty = vinstance(fc.program.lasting, ty, &type_args)
+	let e3 = vlayout(context, ty, token)
+	if err_is(e3):
+		*out = null
+		ret e3
+	let node2 = vnode_struct(fc, NODE_RECORD, ty, token)
+	let tag: *Node = null
+	let tag_v = i128_from_i64(cvt(i64, variant.tag))
+	let e4 = vint_literal(fc, token, tag_v, vprim(context, TYPE_U64), &tag)
+	if err_is(e4):
+		*out = null
+		ret e4
+	let ri = ptrcast(*VRecordInitializer, arena_alloc(fc.program.lasting, sizeof(VRecordInitializer)))
+	ri.value = tag
+	ri.field = ty.record_fields.data[0]
+	vec_push(&as_record(node2).initializers, &ri)
+	if has_arg:
+		let field = vfield_find(&ty.record_fields, str_cat(fc.program.lasting, "$", variant.name))
+		let value2 = checked
+		let e5 = err_none()
+		if value2 != null:
+			e5 = vconvert(fc, value2, field.typ, expr_token(args.data[0]), &value2)
+		else:
+			e5 = vcheck_expr(fc, args.data[0], field.typ, &value2)
+		if err_is(e5):
+			*out = null
+			ret e5
+		let ri2 = ptrcast(*VRecordInitializer, arena_alloc(fc.program.lasting, sizeof(VRecordInitializer)))
+		ri2.value = value2
+		ri2.field = field
+		vec_push(&as_record(node2).initializers, &ri2)
+	*out = node2
+	ret err_none()
+
+# vfield_select selects one field without an implicit get. SPEC-aggregate-fields.
+pub F vfield_select(fc: *VCheckContext, base: *Node, member: *Token, token: *Token, out: **Node) -> Err:
+	let context = fc.program
+	let owner = vcheck_function_owner(fc)
+	let viewed: *Type = null
+	let e = vobserved_type(context, token, base.type_ref, "SPEC-aggregate-fields", &viewed)
+	if err_is(e):
+		*out = null
+		ret e
+	let storage_base = viewed.kind == TYPE_STORAGE
+	let base_value = viewed
+	if storage_base:
+		base_value = viewed.target
+	let plain = vplain(base_value)
+	if plain.generic != null:
+		let e2 = vlayout(context, plain, token)
+		if err_is(e2):
+			*out = null
+			ret e2
+	if plain.kind == TYPE_PTR:
+		# A pointer to a record or slice is read and followed, one step.
+		let target0 = vplain(plain.target)
+		if target0.kind == TYPE_RECORD || target0.kind == TYPE_SLICE:
+			let pointer: *Node = null
+			let e3 = vread(fc, base, token, &pointer)
+			if err_is(e3):
+				*out = null
+				ret e3
+			let target: *Node = null
+			let e4 = vderef(fc, pointer, token, &target)
+			if err_is(e4):
+				*out = null
+				ret e4
+			let based: *Node = null
+			let e5 = vautoview(fc, target, token, &based)
+			if err_is(e5):
+				*out = null
+				ret e5
+			ret vfield_select(fc, based, member, token, out)
+	if !(plain.kind == TYPE_RECORD || plain.kind == TYPE_SLICE):
+		context.diagnostic_expected = "record, slice or pointer to one"
+		context.diagnostic_actual = vd_type_name(fc.program.lasting, base.type_ref)
+		*out = null
+		ret vf_fail(context, token, 501, "field requires a record, a slice or a pointer to one [SPEC-aggregate-fields]")
+	let field = vfield_find(&plain.record_fields, member.data)
+	if field == null:
+		*out = null
+		ret vf_fail(context, member, 503, "unknown field [SPEC-aggregate-fields]")
+	vrefer(context, member, field.token)
+	let selected = field.typ
+	if base_value.kind == TYPE_CONST:
+		selected = vqualify(fc.program.lasting, owner, selected, token)
+	if storage_base:
+		let storage = vstorage_of(fc.program.lasting, selected, owner, token)
+		selected = storage
+	let node = vnode_struct(fc, NODE_FIELD, selected, token)
+	as_field(node).base = base
+	as_field(node).field = field
+	*out = node
+	ret err_none()
+
+# vcheck_index selects array, slice or pointer elements. SPEC-aggregate-aref.
+pub F vcheck_index(fc: *VCheckContext, e: *Index, out: **Node) -> Err:
+	let context = fc.program
+	let owner = vcheck_function_owner(fc)
+	let token = e.token
+	let base: *Node = null
+	let e1 = vcheck_expr(fc, e.base, null, &base)
+	if err_is(e1):
+		*out = null
+		ret e1
+	let value_type: *Type = null
+	let e2 = vobserved_type(context, token, base.type_ref, "SPEC-aggregate-aref", &value_type)
+	if err_is(e2):
+		*out = null
+		ret e2
+	if value_type.kind == TYPE_STORAGE && vplain(value_type.target).kind != TYPE_ARRAY:
+		# Only array storage has a signature here: a stored slice or pointer is read.
+		let e3 = vread(fc, base, token, &base)
+		if err_is(e3):
+			*out = null
+			ret e3
+		let e4 = vobserved_type(context, token, base.type_ref, "SPEC-aggregate-aref", &value_type)
+		if err_is(e4):
+			*out = null
+			ret e4
+	let base_plain = vplain(value_type)
+	let plain_type = base_plain
+	let is_storage = false
+	if base_plain.kind == TYPE_STORAGE:
+		is_storage = true
+		plain_type = base_plain.target
+	let plain_value = vplain(plain_type)
+	let kind = plain_value.kind
+	if !(kind == TYPE_ARRAY || kind == TYPE_SLICE || kind == TYPE_PTR):
+		*out = null
+		ret vd_constraint(context, token, "array, slice, or pointer", base.type_ref, "SPEC-aggregate-aref")
+	let element = plain_value.target
+	let e5 = vlayout(context, element, token)
+	if err_is(e5):
+		*out = null
+		ret e5
+	let result = element
+	if kind == TYPE_ARRAY && (plain_type.kind == TYPE_CONST || value_type.kind == TYPE_CONST):
+		result = vqualify(fc.program.lasting, owner, element, token)
+	if is_storage || kind != TYPE_ARRAY:
+		let storage = vstorage_of(fc.program.lasting, result, owner, token)
+		result = storage
+	let index: *Node = null
+	let e6 = vindex_operand(fc, e.index, kind == TYPE_PTR, &index)
+	if err_is(e6):
+		*out = null
+		ret e6
+	if kind == TYPE_PTR:
+		let offset = vnode_struct(fc, NODE_OFFSET, value_type, token)
+		as_index(offset).base = base
+		as_index(offset).index = index
+		let node = vnode_struct(fc, NODE_DEREF, result, token)
+		as_unary(node).value = offset
+		*out = node
+		ret err_none()
+	let anode = vnode_struct(fc, NODE_AREF, result, token)
+	as_index(anode).base = base
+	as_index(anode).index = index
+	as_index(anode).container_type = plain_value
+	as_index(anode).bounds = kind
+	*out = anode
+	ret err_none()
+
+# vautoview generates the outer view of a selected or generated target. SPEC-values-results.
+pub F vautoview(fc: *VCheckContext, target: *Node, token: *Token, out: **Node) -> Err:
+	if target == null:
+		*out = null
+		ret err_none()
+	let owner = vcheck_function_owner(fc)
+	let target_type = target.type_ref
+	if target_type.kind == TYPE_VOID || target_type.kind == TYPE_FORWARD_RECORD:
+		*out = target
+		ret err_none()
+	# One view of each type, made by the first read of a value of it: reads are the most common nodes. In a generic
+	# function (or an expansion of one) a type may name its parameters, whose meaning depends on where it is read.
+	let view: *Type = null
+	if fc.function.type_params.len != 0:
+		let e0 = vview_make(fc, target_type, owner, token, &view)
+		if err_is(e0):
+			*out = null
+			ret e0
+	else:
+		view = target_type.view
+		if view != null:
+			rmb
+		else:
+			mutex_lock(&type_lock)
+			view = target_type.view
+			if view == null:
+				let e = vview_make(fc, target_type, owner, token, &view)
+				if err_is(e):
+					mutex_unlock(&type_lock)
+					*out = null
+					ret e
+				wmb
+				target_type.view = view
+			mutex_unlock(&type_lock)
+	let e2 = vlayout(fc.program, view, token)
+	if err_is(e2):
+		*out = null
+		ret e2
+	let result = vnode_struct(fc, NODE_AUTOVIEW, view, token)
+	as_unary(result).value = target
+	*out = result
+	ret err_none()
+
+# vview_make makes the view type of a value of target_type (a function's through its storage).
+pub F vview_make(fc: *VCheckContext, target_type: *Type, owner: *VModule, token: *Token, out: **Type) -> Err:
+	let viewed = target_type
+	if target_type.kind == TYPE_FUNCTION:
+		viewed = vstorage_of(fc.program.lasting, target_type, owner, token)
+	let raw_view = vtype_new(fc.program.lasting, TYPE_VIEW, "", owner, token)
+	raw_view.target = viewed
+	ret vresolve_type(fc.program, raw_view, out)
+
+# vset_target_type requires a storage view and returns its stored type. SPEC-values-access.
+pub F vset_target_type(context: *VProgram, destination: *Node, token: *Token, out: **Type) -> Err:
+	let destination_type = destination.type_ref
+	let target = vplain(destination_type)
+	if target.kind == TYPE_STORAGE:
+		*out = target.target
+		ret err_none()
+	if target.kind == TYPE_VIEW && target.target.kind == TYPE_STORAGE:
+		*out = target.target.target
+		ret err_none()
+	*out = null
+	ret vd_constraint(context, token, "storage or view storage", destination_type, "SPEC-values-access")
+
+# vlocal adds a binding. A later binding of the same name shadows the earlier one.
+pub F vlocal(fc: *VCheckContext, name: *Token, ty: *Type) -> *VLocal:
+	let local = vlocal_new(fc.program.lasting, name.data, ty, name, 0)
+	vec_push(&fc.locals, &local)
+	ret local
+
+# vcheck_block checks one lexical scope. SPEC-values-bindings, SPEC-memory-lifetime.
+pub F vcheck_block(fc: *VCheckContext, block: *AstBlock, out: **Node) -> Err:
+	let result = vnode_struct(fc, NODE_BLOCK, vprim(fc.program, TYPE_VOID), block.token)
+	let initial = fc.locals.len
+	let terminated: isize = 0
+	let e0 = vcheck_stmt_list(fc, &block.stmts, result, &terminated)
+	if err_is(e0):
+		*out = null
+		ret e0
+	let k = initial
+	while k < fc.locals.len:
+		(fc.locals.data[k]).active = 0
+		k = k + 1
+	result.flags = terminated
+	*out = result
+	ret err_none()
+
+# vcheck_stmt_list checks the statements of one block into result. A static_if's chosen branch is checked
+# in place of it, so its statements stand in the block (SPEC-static-if).
+pub F vcheck_stmt_list(fc: *VCheckContext, stmts: *Vec[AstStmt], result: *Node, terminated: *isize) -> Err:
+	let i: isize = 0
+	while i < stmts.len:
+		let s = stmts.data[i]
+		i = i + 1
+		if stmt_is_comment(s):
+			continue
+		let static_node = static_if_of(s)
+		if static_node != null:
+			let es = vcheck_static_stmt(fc, static_node, result, terminated)
+			if err_is(es) && !is_diag(es):
+				ret es
+			continue
+		let statement: *Node = null
+		let e = vcheck_stmt(fc, s, &statement)
+		if err_is(e):
+			ret e
+		vec_push(&as_block(result).statements, &statement)
+		*terminated = *terminated | statement.flags
+	ret err_none()
+
+# static_if_of is the static_if statement s holds, or null.
+pub F static_if_of(s: AstStmt) -> *StaticIf:
+	match s:
+		case AstStmt::STATIC_IF(x):
+			ret x
+		else:
+			ret null
+	ret null
+
+# vcheck_static_stmt checks the chosen branch of a static_if statement into result. A condition that is
+# not a bool constant is reported, and the statement adds nothing.
+pub F vcheck_static_stmt(fc: *VCheckContext, x: *StaticIf, result: *Node, terminated: *isize) -> Err:
+	let env = StaticEnv{context: fc.program, owner: vcheck_function_owner(fc), fc: fc}
+	let truth = false
+	x.chosen = 0
+	let e = static_cond(fc.program.lasting, &env, x.cond, &truth)
+	if err_is(e):
+		ret e
+	if truth:
+		x.chosen = 1
+		ret vcheck_stmt_list(fc, &x.then_block.stmts, result, terminated)
+	if x.has_else && x.orelse != null:
+		x.chosen = 2
+		ret vcheck_stmt_list(fc, &x.orelse.stmts, result, terminated)
+	ret err_none()
+
+pub F stmt_is_comment(s: AstStmt) -> bool:
+	match s:
+		case AstStmt::COMMENT(x):
+			ret true
+		else:
+			ret false
+	ret false
+
+# vbinding_type returns the declared or inferred type of let and the checked initializer.
+pub F vbinding_type(fc: *VCheckContext, syntax: AstType, init: AstExpr, out_ty: **Type, out_node: **Node) -> Err:
+	let context = fc.program
+	if !ast_type_is_nil(syntax):
+		let ty: *Type = null
+		let e = vresolve_syntax_type(fc, syntax, &ty)
+		if err_is(e):
+			*out_ty = null
+			*out_node = null
+			ret e
+		let e2 = vlayout(context, ty, type_token(syntax))
+		if err_is(e2):
+			*out_ty = null
+			*out_node = null
+			ret e2
+		let value: *Node = null
+		let e3 = vcheck_expr(fc, init, vplain(ty), &value)
+		*out_ty = ty
+		*out_node = value
+		ret e3
+	ret vinferred_value(fc, init, out_ty, out_node)
+
+# vinferred_value checks an initializer written without a type: its type is the one let infers for it
+# (an integer constant is u64, or i64 when negative; a plain literal such as 1.5 or null has none).
+pub F vinferred_value(fc: *VCheckContext, init: AstExpr, out_ty: **Type, out_node: **Node) -> Err:
+	let context = fc.program
+	let token = expr_token(init)
+	let folded = zero(I128)
+	let is_const = false
+	let ce = vconst_int(fc, init, &folded, &is_const)
+	if err_is(ce):
+		*out_ty = null
+		*out_node = null
+		ret ce
+	if is_const:
+		let ity = vprim(context, TYPE_U64)
+		if i128_sign(folded) < 0:
+			ity = vprim(context, TYPE_I64)
+		let node: *Node = null
+		let e4 = vcheck_expr(fc, init, ity, &node)
+		*out_ty = ity
+		*out_node = node
+		ret e4
+	let is_plain_literal = false
+	match init:
+		case AstExpr::LIT(literal):
+			is_plain_literal = literal.kind != LIT_STR && literal.kind != LIT_TRUE && literal.kind != LIT_FALSE
+		else:
+			is_plain_literal = false
+	if is_plain_literal:
+		*out_ty = null
+		*out_node = null
+		ret vf_fail(context, token, 205, "the type of this literal is not inferred; write name:type [iter2 type inference]")
+	let value2: *Node = null
+	let ty2: *Type = null
+	let e5 = vvalue(fc, init, "iter2 type inference", &value2, &ty2)
+	if err_is(e5):
+		*out_ty = null
+		*out_node = null
+		ret e5
+	let e6 = vlayout(context, ty2, token)
+	if err_is(e6):
+		*out_ty = null
+		*out_node = null
+		ret e6
+	*out_ty = ty2
+	*out_node = value2
+	ret err_none()
+
+pub F ast_type_is_nil(t: AstType) -> bool:
+	match t:
+		case AstType::NIL:
+			ret true
+		else:
+			ret false
+	ret false
+
+# vcheck_stmt_inner checks one statement. SPEC-flow-structured, SPEC-flow-defer, SPEC-values-bindings.
+pub F vcheck_stmt_inner(fc: *VCheckContext, s: AstStmt, out: **Node) -> Err:
+	let context = fc.program
+	let token = stmt_token(s)
+	let void_type = vprim(context, TYPE_VOID)
+	match s:
+		case AstStmt::NESTED(x):
+			ret vcheck_block(fc, x.body, out)
+		case AstStmt::STATIC_IF(x):
+			# Checked in its block by vcheck_stmt_list; this gives a block for any other caller.
+			let static_block = vnode_struct(fc, NODE_BLOCK, void_type, token)
+			let static_terminated: isize = 0
+			let es = vcheck_static_stmt(fc, x, static_block, &static_terminated)
+			*out = static_block
+			ret es
+		case AstStmt::DEFER(x):
+			# The body is a block checked where the statement stands. It cannot ret, and its break and continue
+			# belong to a while inside it (SPEC-flow-defer).
+			let dnode = vnode_struct(fc, NODE_DEFER, void_type, token)
+			let saved_loop = fc.loop_depth
+			fc.loop_depth = 0
+			fc.defer_depth = fc.defer_depth + 1
+			let dbody: *Node = null
+			let ed = vcheck_block(fc, x.body, &dbody)
+			fc.defer_depth = fc.defer_depth - 1
+			fc.loop_depth = saved_loop
+			if err_is(ed):
+				*out = null
+				ret ed
+			as_defer(dnode).body = dbody
+			*out = dnode
+			ret err_none()
+		case AstStmt::LET(x):
+			let ty: *Type = null
+			let value: *Node = null
+			let e = vbinding_type(fc, x.type_ref, x.init, &ty, &value)
+			if err_is(e):
+				*out = null
+				ret e
+			let lnode = vnode_struct(fc, NODE_LET, void_type, token)
+			as_let(lnode).local = vlocal(fc, x.name, ty)
+			as_let(lnode).value = value
+			*out = lnode
+			ret err_none()
+		case AstStmt::SET(x):
+			let destination: *Node = null
+			let e1 = vcheck_expr(fc, x.place, null, &destination)
+			if err_is(e1):
+				*out = null
+				ret e1
+			let value_type: *Type = null
+			let e2 = vset_target_type(context, destination, token, &value_type)
+			if err_is(e2):
+				*out = null
+				ret e2
+			if !vwriteable(value_type):
+				*out = null
+				ret vf_fail(context, token, 501, "set target contains const data [SPEC-types-const]")
+			let e3 = vlayout(context, value_type, token)
+			if err_is(e3):
+				*out = null
+				ret e3
+			let snode = vnode_struct(fc, NODE_SET, void_type, token)
+			as_set(snode).target = destination
+			let sv: *Node = null
+			let e4 = vcheck_expr(fc, x.value, value_type, &sv)
+			if err_is(e4):
+				*out = null
+				ret e4
+			as_set(snode).value = sv
+			*out = snode
+			ret err_none()
+		case AstStmt::RET(x):
+			let result = vcheck_function_result(fc)
+			if (result.kind == TYPE_VOID) != (!x.has_value):
+				*out = null
+				ret vf_fail(context, token, 502, "ret takes a value exactly when the function returns one [SPEC-flow-structured]")
+			if fc.defer_depth > 0:
+				*out = null
+				ret vf_fail(context, token, 508, "ret in a defer body; the body runs while its block is left and cannot leave the function [SPEC-flow-defer]")
+			if fc.in_inline:
+				ret vcheck_inline_ret(fc, x, result, token, out)
+			if fc.has_defer && x.has_value:
+				ret vcheck_deferred_ret(fc, x, result, token, out)
+			let rnode = vnode_struct(fc, NODE_RETURN, void_type, token)
+			rnode.flags = 1
+			if x.has_value:
+				let rv: *Node = null
+				let e5 = vcheck_expr(fc, x.value, result, &rv)
+				if err_is(e5):
+					*out = null
+					ret e5
+				as_unary(rnode).value = rv
+			*out = rnode
+			ret err_none()
+		case AstStmt::IF(x):
+			let inode = vnode_struct(fc, NODE_IF, void_type, token)
+			let condition: *Node = null
+			let e6 = vcheck_expr(fc, x.cond, vprim(context, TYPE_BOOL), &condition)
+			if err_is(e6):
+				*out = null
+				ret e6
+			as_if(inode).condition = condition
+			let e7 = vcheck_block(fc, x.then_block, &as_if(inode).then_branch)
+			if err_is(e7):
+				*out = null
+				ret e7
+			if x.orelse != null:
+				let e8 = vcheck_block(fc, x.orelse, &as_if(inode).else_branch)
+				if err_is(e8):
+					*out = null
+					ret e8
+				inode.flags = as_if(inode).then_branch.flags & as_if(inode).else_branch.flags
+			*out = inode
+			ret err_none()
+		case AstStmt::MATCH(x):
+			ret vcheck_match(fc, x, out)
+		case AstStmt::TRAP(x):
+			let tnode = vnode_struct(fc, NODE_TRAP, void_type, token)
+			tnode.flags = 1
+			*out = tnode
+			ret err_none()
+		case AstStmt::WHILE(x):
+			let wnode = vnode_struct(fc, NODE_WHILE, void_type, token)
+			let wcond: *Node = null
+			let e9 = vcheck_expr(fc, x.cond, vprim(context, TYPE_BOOL), &wcond)
+			if err_is(e9):
+				*out = null
+				ret e9
+			as_while(wnode).condition = wcond
+			fc.loop_depth = fc.loop_depth + 1
+			let body: *Node = null
+			let e10 = vcheck_block(fc, x.body, &body)
+			if err_is(e10):
+				*out = null
+				ret e10
+			as_while(wnode).body = body
+			fc.loop_depth = fc.loop_depth - 1
+			*out = wnode
+			ret err_none()
+		case AstStmt::FENCE(x):
+			# rmb, wmb and mb are statements of no value (SPEC-memory-sharing)
+			let fnode = vnode_struct(fc, NODE_FENCE, void_type, token)
+			as_fence(fnode).operator = x.kind
+			*out = fnode
+			ret err_none()
+		case AstStmt::BREAK(x):
+			ret vcheck_loop_control(fc, token, NODE_BREAK, out)
+		case AstStmt::CONTINUE(x):
+			ret vcheck_loop_control(fc, token, NODE_CONTINUE, out)
+		case AstStmt::DISCARD(x):
+			let dnode = vnode_struct(fc, NODE_DISCARD_CALL, void_type, token)
+			let dvalue: *Node = null
+			let e11 = vcheck_expr(fc, x.call, null, &dvalue)
+			if err_is(e11):
+				*out = null
+				ret e11
+			as_unary(dnode).value = dvalue
+			*out = dnode
+			ret err_none()
+		else:
+			fatal("unknown statement")
+	fatal("unknown statement")
+	ret err_none()
+
+# vcheck_deferred_ret checks a ret with a value in a function that has defer statements. The value is evaluated
+# into a local of its own, and the return reads that local after the defer bodies have run, so a body cannot
+# change the value (SPEC-flow-defer).
+pub F vcheck_deferred_ret(fc: *VCheckContext, x: *Ret, result: *Type, token: *Token, out: **Node) -> Err:
+	let context = fc.program
+	let rv: *Node = null
+	let e = vcheck_expr(fc, x.value, result, &rv)
+	if err_is(e):
+		*out = null
+		ret e
+	let held = vlocal_new(fc.program.lasting, "", result, token, 0)
+	vec_push(&fc.locals, &held)
+	let hold = vnode_struct(fc, NODE_LET, vprim(context, TYPE_VOID), token)
+	as_let(hold).local = held
+	as_let(hold).value = rv
+	let storage = vstorage_of(fc.program.lasting, result, fc.function.owner, token)
+	let read = vnode_struct(fc, NODE_LOCAL, storage, token)
+	as_local(read).local = held
+	let read_value: *Node = null
+	let e2 = vautoview(fc, read, token, &read_value)
+	if err_is(e2):
+		*out = null
+		ret e2
+	let rnode = vnode_struct(fc, NODE_RETURN, vprim(context, TYPE_VOID), token)
+	rnode.flags = 1
+	as_unary(rnode).value = read_value
+	let block = vnode_struct(fc, NODE_BLOCK, vprim(context, TYPE_VOID), token)
+	block.flags = 1
+	vec_push(&as_block(block).statements, &hold)
+	vec_push(&as_block(block).statements, &rnode)
+	*out = block
+	ret err_none()
+
+# block_has_defer reports whether a block holds a defer statement, in any statement it nests.
+pub F block_has_defer(block: *AstBlock) -> bool:
+	if block == null:
+		ret false
+	let i: isize = 0
+	while i < block.stmts.len:
+		if stmt_has_defer(block.stmts.data[i]):
+			ret true
+		i = i + 1
+	ret false
+
+pub F stmt_has_defer(s: AstStmt) -> bool:
+	match s:
+		case AstStmt::DEFER(x):
+			ret true
+		case AstStmt::IF(x):
+			ret block_has_defer(x.then_block) || block_has_defer(x.orelse)
+		case AstStmt::STATIC_IF(x):
+			ret block_has_defer(x.then_block) || block_has_defer(x.orelse)
+		case AstStmt::WHILE(x):
+			ret block_has_defer(x.body)
+		case AstStmt::NESTED(x):
+			ret block_has_defer(x.body)
+		case AstStmt::MATCH(x):
+			let ci: isize = 0
+			while ci < x.cases.len:
+				let c = x.cases.data[ci]
+				ci = ci + 1
+				if block_has_defer(c.body):
+					ret true
+			ret block_has_defer(x.orelse)
+		else:
+			ret false
+	ret false
+
+# vcheck_loop_control checks break and continue: only inside a loop.
+pub F vcheck_loop_control(fc: *VCheckContext, token: *Token, kind: isize, out: **Node) -> Err:
+	if fc.loop_depth == 0:
+		*out = null
+		if fc.defer_depth > 0:
+			ret vf_fail(fc.program, token, 508, "break or continue in a defer body leaves only a while inside the body [SPEC-flow-defer]")
+		ret vf_fail(fc.program, token, 508, "loop control outside loop [SPEC-flow-structured]")
+	let node = vnode_struct(fc, kind, vprim(fc.program, TYPE_VOID), token)
+	node.flags = 1
+	*out = node
+	ret err_none()
+
+# vcheck_context_new starts checking one function body.
+pub F vcheck_context_new(program: *VProgram, function: *VFunction) -> *VCheckContext:
+	let fc = ptrcast(*VCheckContext, arena_alloc(program.lasting, sizeof(VCheckContext)))
+	fc.program = program
+	fc.function = function
+	fc.locals = vec_new(program.lasting, cvt(isize, sizeof(*VLocal)))
+	fc.expanded_locals = vec_new(program.lasting, cvt(isize, sizeof(*VLocal)))
+	ret fc
+
+# vcheck_program checks every function body.
+pub F vcheck_program(context: *VProgram) -> Err:
+	let i: isize = 0
+	while i < context.functions.len:
+		let function = context.functions.data[i]
+		i = i + 1
+		if function.signature.kind == TYPE_NAT:
+			continue
+		let e = vd_check_function(context, function)
+		if err_is(e):
+			ret e
+	ret err_none()
+
+pub F vd_check_function_inner(context: *VProgram, function: *VFunction) -> Err:
+	if slen(function.extern_symbol) > 0:
+		ret err_none()
+	# What the check of the function makes is its Body's, in the Body's arena.
+	function.checked_nodes = vec_new(context.lasting, cvt(isize, sizeof(*Node)))
+	let fc = vcheck_context_new(context, function)
+	let i: isize = 0
+	while i < function.parameters.len:
+		let parameter = function.parameters.data[i]
+		i = i + 1
+		parameter.local = vlocal(fc, parameter.token, parameter.typ)
+	let source_body = vfunction_body(context, function)
+	fc.has_defer = block_has_defer(source_body)
+	let before = context.diagnostics.len + context.silent
+	let body: *Node = null
+	let e = vcheck_block(fc, source_body, &body)
+	function.locals = fc.locals
+	function.expanded_locals = fc.expanded_locals
+	if err_is(e):
+		ret e
+	function.checked_body = body
+	if before == context.diagnostics.len + context.silent:
+		if fc.nats > 0:
+			# A NaT whose diagnostic another task reported (a type declaration that failed): the body is
+			# not generated either.
+			context.silent = context.silent + 1
+			ret err_none()
+		ret vcheck_flow(fc, body)
+	ret err_none()
+
+# vd_check_function recovers diagnostics per function.
+pub F vd_check_function(context: *VProgram, function: *VFunction) -> Err:
+	let e = vd_check_function_inner(context, function)
+	if err_is(e) && !is_diag(e):
+		ret e
+	ret err_none()
+
+# vcheck_stmt replaces a failed statement by an empty block after recovery.
+pub F vcheck_stmt(fc: *VCheckContext, s: AstStmt, out: **Node) -> Err:
+	let depth = fc.loop_depth
+	let nats = fc.nats
+	let node: *Node = null
+	let e = vcheck_stmt_inner(fc, s, &node)
+	if !err_is(e):
+		*out = node
+		ret err_none()
+	if !is_diag(e):
+		*out = null
+		ret e
+	# A statement that fails on a NaT expression adds no diagnostic of its own (query.md §5).
+	let context = fc.program
+	if fc.nats > nats && context.diagnostics.len > fc.nat_diagnostics:
+		context.silent = context.silent + (context.diagnostics.len - fc.nat_diagnostics)
+		context.diagnostics.len = fc.nat_diagnostics
+	fc.loop_depth = depth
+	match s:
+		case AstStmt::LET(l):
+			let ty = vtype_new(fc.program.lasting, TYPE_NAT, "NaT", vcheck_function_owner(fc), l.name)
+			let local = vlocal_new(fc.program.lasting, l.name.data, ty, l.name, 0)
+			vec_push(&fc.locals, &local)
+		else:
+	*out = vnode_struct(fc, NODE_BLOCK, vprim(fc.program, TYPE_VOID), stmt_token(s))
+	ret err_none()
+
+# vcheck_match checks a match as what it means (SPEC-flow-match): a local for the value, then one if
+# for each case, whose body begins with the let of its binding. The Go defer that restores the scope
+# runs when this returns, so this wrapper restores after the inner check.
+pub F vcheck_match(fc: *VCheckContext, s: *Match, out: **Node) -> Err:
+	let initial = fc.locals.len
+	let e = vcheck_match_inner(fc, s, out, initial)
+	let i = initial
+	while i < fc.locals.len:
+		(fc.locals.data[i]).active = 0
+		i = i + 1
+	ret e
+
+pub F vcheck_match_inner(fc: *VCheckContext, s: *Match, out: **Node, initial: isize) -> Err:
+	let context = fc.program
+	let token = s.token
+	let result = vnode_struct(fc, NODE_BLOCK, vprim(context, TYPE_VOID), token)
+	let matched = token_named(fc.program.lasting, token, "$match")
+	let init_let = ptrcast(*Let, arena_alloc(fc.program.lasting, sizeof(Let)))
+	init_let.token = token
+	init_let.name = matched
+	init_let.init = s.value
+	let let_stmt = AstStmt::LET(init_let)
+	let let_node: *Node = null
+	let e = vcheck_stmt_inner(fc, let_stmt, &let_node)
+	if err_is(e):
+		*out = null
+		ret e
+	vec_push(&as_block(result).statements, &let_node)
+	let value_type = vplain(as_let(let_node).local.typ)
+	if vnat(value_type):
+		*out = result
+		ret err_none()
+	let enm = value_type
+	let pointer = false
+	if enm.kind == TYPE_PTR:
+		enm = vplain(enm.target)
+		pointer = true
+	if !enm.enum_type:
+		*out = null
+		ret vd_constraint(context, expr_token(s.value), "enum or pointer to an enum", as_let(let_node).local.typ, "SPEC-flow-match")
+	let e2 = vlayout(context, enm, token)
+	if err_is(e2):
+		*out = null
+		ret e2
+	let seen: Vec[Str] = vec_new(fc.program.lasting, cvt(isize, sizeof(Str)))
+	let tags: Vec[isize] = vec_new(fc.program.lasting, cvt(isize, sizeof(isize)))
+	let blocks: Vec[*AstBlock] = vec_new(fc.program.lasting, cvt(isize, sizeof(*AstBlock)))
+	let ci: isize = 0
+	while ci < s.cases.len:
+		let c = s.cases.data[ci]
+		ci = ci + 1
+		let owner: *Type = null
+		let variant: *VField = null
+		let e3 = vvariant(fc, c.variant, &owner, &variant)
+		if err_is(e3):
+			*out = null
+			ret e3
+		if variant == null || (owner != enm && owner != enm.generic):
+			*out = null
+			ret vf_fail(context, c.variant, 501, str_cat3(fc.program.lasting, "this case is not a variant of ", enm.name, " [SPEC-flow-match]"))
+		if str_list_has(&seen, variant.name):
+			*out = null
+			ret vf_fail(context, c.variant, 501, "repeated case [SPEC-flow-match]")
+		vec_push(&seen, &variant.name)
+		let tag = variant.tag
+		vec_push(&tags, &tag)
+		let body = c.body.stmts
+		if c.binding != null:
+			if variant.type_ref == null:
+				*out = null
+				ret vf_fail(context, c.binding, 501, "this variant has no data to bind [SPEC-flow-match]")
+			let fld = ptrcast(*Field, arena_alloc(fc.program.lasting, sizeof(Field)))
+			fld.token = c.binding
+			let base_name = ptrcast(*Name, arena_alloc(fc.program.lasting, sizeof(Name)))
+			base_name.token = matched
+			fld.base = AstExpr::NAME(base_name)
+			fld.path = vec_new(fc.program.lasting, cvt(isize, sizeof(*Token)))
+			let dpath = token_named(fc.program.lasting, c.binding, str_cat(fc.program.lasting, "$", variant.name))
+			vec_push(&fld.path, &dpath)
+			let data = AstExpr::FIELD(fld)
+			if pointer:
+				let addr = ptrcast(*AddrOf, arena_alloc(fc.program.lasting, sizeof(AddrOf)))
+				addr.token = c.binding
+				addr.operand = data
+				data = AstExpr::ADDR_OF(addr)
+			let bind_let = ptrcast(*Let, arena_alloc(fc.program.lasting, sizeof(Let)))
+			bind_let.token = c.binding
+			bind_let.name = c.binding
+			bind_let.init = data
+			let new_body: Vec[AstStmt] = vec_new(fc.program.lasting, cvt(isize, sizeof(AstStmt)))
+			let first_stmt = AstStmt::LET(bind_let)
+			vec_push(&new_body, &first_stmt)
+			let bi: isize = 0
+			while bi < body.len:
+				vec_push(&new_body, &body.data[bi])
+				bi = bi + 1
+			body = new_body
+		let block = ptrcast(*AstBlock, arena_alloc(fc.program.lasting, sizeof(AstBlock)))
+		block.token = c.body.token
+		block.stmts = body
+		vec_push(&blocks, &block)
+	let missing: Vec[Str] = vec_new(fc.program.lasting, cvt(isize, sizeof(Str)))
+	let vi: isize = 0
+	while vi < enm.variants.len:
+		let v = enm.variants.data[vi]
+		vi = vi + 1
+		if !str_list_has(&seen, v.name):
+			vec_push(&missing, &v.name)
+	let trap_node = ptrcast(*TrapStmt, arena_alloc(fc.program.lasting, sizeof(TrapStmt)))
+	trap_node.token = token
+	let statement = AstStmt::TRAP(trap_node)
+	if s.orelse != null:
+		if missing.len == 0:
+			*out = null
+			ret vf_fail(context, s.orelse.token, 501, "every variant has a case, so this else is never reached [SPEC-flow-match]")
+		let nested = ptrcast(*Nested, arena_alloc(fc.program.lasting, sizeof(Nested)))
+		nested.token = s.orelse.token
+		nested.body = s.orelse
+		statement = AstStmt::NESTED(nested)
+	elif missing.len > 0:
+		let names = buf_new(fc.program.lasting)
+		let mj: isize = 0
+		while mj < missing.len:
+			if mj > 0:
+				buf_str(&names, ", ")
+			buf_str(&names, missing.data[mj])
+			mj = mj + 1
+		*out = null
+		ret vf_fail(context, token, 501, str_cat3(fc.program.lasting, "this match has no case for ", buf_text(&names), " [SPEC-flow-match]"))
+	let k = ci_count(s) - 1
+	while k >= 0:
+		let at = (s.cases.data[k]).variant
+		let literal = ptrcast(*Token, arena_alloc(fc.program.lasting, sizeof(Token)))
+		*literal = *at
+		literal.kind = TOKEN_INTEGER
+		literal.data = itoa(fc.program.lasting, tags.data[k])
+		let tfield = ptrcast(*Field, arena_alloc(fc.program.lasting, sizeof(Field)))
+		tfield.token = at
+		let tbase = ptrcast(*Name, arena_alloc(fc.program.lasting, sizeof(Name)))
+		tbase.token = matched
+		tfield.base = AstExpr::NAME(tbase)
+		tfield.path = vec_new(fc.program.lasting, cvt(isize, sizeof(*Token)))
+		let tpath = token_named(fc.program.lasting, at, "$tag")
+		vec_push(&tfield.path, &tpath)
+		let cmp = ptrcast(*Binary, arena_alloc(fc.program.lasting, sizeof(Binary)))
+		cmp.token = at
+		cmp.op = OP_EQ
+		cmp.lhs = AstExpr::FIELD(tfield)
+		let lit = ptrcast(*Lit, arena_alloc(fc.program.lasting, sizeof(Lit)))
+		lit.token = literal
+		lit.kind = LIT_INT
+		cmp.rhs = AstExpr::LIT(lit)
+		let cond = ptrcast(*If, arena_alloc(fc.program.lasting, sizeof(If)))
+		cond.token = at
+		cond.cond = AstExpr::BINARY(cmp)
+		cond.then_block = blocks.data[k]
+		let else_block = ptrcast(*AstBlock, arena_alloc(fc.program.lasting, sizeof(AstBlock)))
+		else_block.token = at
+		else_block.stmts = vec_new(fc.program.lasting, cvt(isize, sizeof(AstStmt)))
+		vec_push(&else_block.stmts, &statement)
+		cond.orelse = else_block
+		cond.has_else = true
+		statement = AstStmt::IF(cond)
+		k = k - 1
+	let chain: *Node = null
+	let e4 = vcheck_stmt_inner(fc, statement, &chain)
+	if err_is(e4):
+		*out = null
+		ret e4
+	vec_push(&as_block(result).statements, &chain)
+	result.flags = chain.flags
+	*out = result
+	ret err_none()
+
+# str_list_has reports whether the list holds the string s.
+pub F str_list_has(list: *Vec[Str], s: Str) -> bool:
+	let i: isize = 0
+	while i < list.len:
+		if str_eq(list.data[i], s):
+			ret true
+		i = i + 1
+	ret false
+
+# ci_count is the number of cases of a match.
+pub F ci_count(s: *Match) -> isize:
+	ret s.cases.len
+

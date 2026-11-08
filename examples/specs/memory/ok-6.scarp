@@ -1,0 +1,46 @@
+# Spec: SPEC-memory-sharing
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: memory, thread, call, extern, ordering
+# Focus: No access of shared memory moves across a call; four threads add to a counter under a pthread mutex, with no fence, and no addition is lost.
+unit spec_example
+
+F pthread_create(thread: *u64, attr: *void, start: *fn(*void) -> *void, arg: *void) -> i32 extern "pthread_create"
+F pthread_join(thread: u64, result: **void) -> i32 extern "pthread_join"
+F pthread_mutex_init(mutex: *void, attr: *void) -> i32 extern "pthread_mutex_init"
+F pthread_mutex_lock(mutex: *void) -> i32 extern "pthread_mutex_lock"
+F pthread_mutex_unlock(mutex: *void) -> i32 extern "pthread_mutex_unlock"
+C THREADS = 4
+C ROUNDS = 100000
+
+# Larger than pthread_mutex_t on x86-64 and aarch64, and aligned to 8.
+V lock: [8]u64
+V counter: u64
+V threads: [THREADS]u64
+
+F add(arg: *void) -> *void:
+	let i: u64 = 0
+	while i < ROUNDS:
+		pthread_mutex_lock(ptrcast(*void, &lock))
+		counter = counter + 1
+		pthread_mutex_unlock(ptrcast(*void, &lock))
+		i = i + 1
+	ret null
+
+F main() -> i32 export "main":
+	if pthread_mutex_init(ptrcast(*void, &lock), null) != 0:
+		ret 1
+	let t: u64 = 0
+	while t < THREADS:
+		if pthread_create(&threads[t], null, &add, null) != 0:
+			ret 2
+		t = t + 1
+	t = 0
+	while t < THREADS:
+		if pthread_join(threads[t], null) != 0:
+			ret 3
+		t = t + 1
+	if counter != THREADS * ROUNDS:
+		ret 4
+	ret 0

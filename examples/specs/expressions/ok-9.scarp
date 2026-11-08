@@ -1,0 +1,63 @@
+# Spec: SPEC-expression-integers
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: integer, division, remainder
+# Focus: Division by a constant truncates toward zero and the remainder keeps the dividend's sign, as by a run-time divisor.
+unit spec_example
+
+F ident_i(x: i64) -> i64:
+	ret x
+
+F ident_u(x: u64) -> u64:
+	ret x
+
+F check(x: i64) -> i32:
+	let u: u64 = cvt(u64, x)
+	if x / 2 != x / ident_i(2) || x % 2 != x % ident_i(2):
+		ret 1
+	if x / 8 != x / ident_i(8) || x % 8 != x % ident_i(8):
+		ret 2
+	if x / 4096 != x / ident_i(4096) || x % 4096 != x % ident_i(4096):
+		ret 3
+	if x / 4611686018427387904 != x / ident_i(4611686018427387904) || x % 4611686018427387904 != x % ident_i(4611686018427387904):
+		ret 4
+	if u / 2 != u / ident_u(2) || u % 2 != u % ident_u(2):
+		ret 5
+	if u / 9223372036854775808 != u / ident_u(9223372036854775808) || u % 9223372036854775808 != u % ident_u(9223372036854775808):
+		ret 6
+	if u / 16 != u / ident_u(16) || u % 16 != u % ident_u(16):
+		ret 7
+	if x / 3 != x / ident_i(3) || x % 3 != x % ident_i(3) || x / 7 != x / ident_i(7) || x % 7 != x % ident_i(7):
+		ret 8
+	if x / 10 != x / ident_i(10) || x % 10 != x % ident_i(10) || x / 139968 != x / ident_i(139968) || x % 139968 != x % ident_i(139968):
+		ret 9
+	if x / 1000000007 != x / ident_i(1000000007) || x % 9223372036854775807 != x % ident_i(9223372036854775807):
+		ret 10
+	if u / 3 != u / ident_u(3) || u % 3 != u % ident_u(3) || u / 7 != u / ident_u(7) || u % 7 != u % ident_u(7):
+		ret 11
+	if u / 10 != u / ident_u(10) || u % 641 != u % ident_u(641) || u / 139968 != u / ident_u(139968) || u % 139968 != u % ident_u(139968):
+		ret 12
+	if u / 9223372036854775809 != u / ident_u(9223372036854775809) || u % 18446744073709551615 != u % ident_u(18446744073709551615):
+		ret 13
+	if u / 12345678901 != u / ident_u(12345678901) || u % 12345678901 != u % ident_u(12345678901):
+		ret 14
+	ret 0
+
+F main() -> i32 export "main":
+	let values: []i64 = []i64{0, 1, -1, 2, -2, 3, -3, 7, -7, 8, -8, 9, -9, 4095, -4095, 4096, -4096, 4097, -4097, 9223372036854775807, -9223372036854775807, -9223372036854775807 - 1, 4611686018427387904, -4611686018427387904, 4611686018427387903, -4611686018427387905}
+	let i: u64 = 0
+	while i < values.len:
+		let r = check(values[i])
+		if r != 0:
+			ret r
+		i = i + 1
+	let x: i64 = 12345
+	let n: i64 = 0
+	while n < 1000000:
+		x = x * 6364136223846793005 + 1442695040888963407
+		let r = check(x)
+		if r != 0:
+			ret cvt(i32, r + 20)
+		n = n + 1
+	ret 0

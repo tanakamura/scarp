@@ -1,0 +1,16 @@
+# Spec: SPEC-float-conversions
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: float, cvt, rounding
+# Focus: Explicit conversion modes distinguish truncation, ties-to-even and upward rounding.
+unit spec_example
+
+F main() -> i32 export "main":
+	if cvt(i32, cvt(f64, 2.5), rtz) != 2:
+		ret 1
+	if cvt(i32, cvt(f64, 2.5), rne) != 2:
+		ret 2
+	if cvt(i32, cvt(f64, 2.5), rup) != 3:
+		ret 3
+	ret 0

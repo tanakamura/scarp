@@ -1,0 +1,26 @@
+# Spec: SPEC-types-enums
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: enum, generic
+# Focus: A generic enum takes its arguments from the position, then from the datum.
+# Pair: ng-12.scarp
+unit spec_example
+
+E Option[T]:
+	SOME(*T)
+	NONE
+
+F get(x: Option[i64]) -> i64:
+	match x:
+		case Option::SOME(p):
+			ret *p
+		case Option::NONE:
+			ret -1
+
+F main() -> i32 export "main":
+	let n: i64 = 5
+	let none: Option[i64] = Option::NONE
+	if get(none) != -1 || get(Option::SOME(&n)) != 5:
+		ret 1
+	ret 0

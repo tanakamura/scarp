@@ -1,0 +1,13 @@
+# Spec: SPEC-module-visibility
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: module, private, visibility
+# Focus: A parent cannot call a private declaration in its child module.
+# Pair: ok-0.scarp
+unit spec_example
+
+mod child
+
+F main() -> i32 export "main":
+	ret child::private_value()

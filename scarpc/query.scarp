@@ -1,0 +1,448 @@
+unit
+
+# Port of bootstrap/go/query.go: scarpc refs, stmt and debug: questions about a program (docs/iter2/query.md),
+# answered from its files. The text rendering reads the JSON values of the reply directly (the Go code reads
+# the JSON it marshals; the values are the same).
+
+# questionUsage is the usage of each question command.
+F question_usage(command: Str) -> Str:
+	if str_eq(command, "refs"):
+		ret "scarpc refs [--json] [--limit N] ENTRY NAME|FILE:LINE[:COL]"
+	if str_eq(command, "stmt"):
+		ret "scarpc stmt [--json] [--context N] [--before N] [--after N] ENTRY FILE:LINE[:COL]"
+	ret "scarpc debug [--json] ENTRY backtrace|values|locate|instructions --binary B [--core C | --pid P] [--limit N] [--frame N] [--address A] [--function F] [--offset N] [--text-offset N] [--at FILE:LINE[:COL]]"
+
+# questionSettings lists the --options each question takes; they become the request's settings.
+F question_settings(mem: *Arena, op: Str, out: *Vec[Str]) -> bool:
+	*out = vec_new(mem, cvt(isize, sizeof(Str)))
+	if str_eq(op, "refs"):
+		add_setting(out, "limit")
+		add_setting(out, "width")
+		ret true
+	if str_eq(op, "stmt"):
+		add_setting(out, "context")
+		add_setting(out, "before")
+		add_setting(out, "after")
+		ret true
+	if str_eq(op, "backtrace"):
+		add_setting(out, "binary")
+		add_setting(out, "core")
+		add_setting(out, "pid")
+		add_setting(out, "limit")
+		ret true
+	if str_eq(op, "values"):
+		add_setting(out, "binary")
+		add_setting(out, "core")
+		add_setting(out, "pid")
+		add_setting(out, "frame")
+		add_setting(out, "at")
+		ret true
+	if str_eq(op, "locate"):
+		add_setting(out, "binary")
+		add_setting(out, "core")
+		add_setting(out, "pid")
+		add_setting(out, "address")
+		add_setting(out, "function")
+		add_setting(out, "offset")
+		add_setting(out, "text-offset")
+		ret true
+	if str_eq(op, "instructions"):
+		add_setting(out, "binary")
+		add_setting(out, "core")
+		add_setting(out, "pid")
+		add_setting(out, "limit")
+		add_setting(out, "at")
+		ret true
+	ret false
+
+F add_setting(out: *Vec[Str], name: Str):
+	vec_push(out, &name)
+	ret
+
+# question_command runs `scarpc refs|stmt|debug ...`: one request on the program of ENTRY (questionCommand).
+F question_command(mem: *Arena, command: Str, args: Vec[Str], out_code: *isize) -> Err:
+	let usage_text = question_usage(command)
+	let as_json = false
+	let positional: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+	let options = JObj{keys: vec_new(mem, cvt(isize, sizeof(Str))), vals: vec_new(mem, cvt(isize, sizeof(JVal)))}
+	let i: isize = 0
+	while i < args.len:
+		let arg = args.data[i]
+		if str_eq(arg, "--json"):
+			as_json = true
+		elif str_has_prefix(arg, "--"):
+			if i + 1 >= args.len:
+				*out_code = 2
+				ret str_cat(mem, "usage: ", usage_text)
+			let name = str_from(arg, 2)
+			let value = args.data[i + 1]
+			jobj_set(&options, name, jstr(value))
+			i = i + 1
+		else:
+			vec_push(&positional, &arg)
+		i = i + 1
+	let op = command
+	if str_eq(command, "debug") && positional.len == 2:
+		op = positional.data[1]
+	let allowed = zero(Vec[Str])
+	let known = question_settings(mem, op, &allowed)
+	if positional.len != 2 || !known:
+		*out_code = 2
+		ret str_cat(mem, "usage: ", usage_text)
+	let request = JObj{keys: vec_new(mem, cvt(isize, sizeof(Str))), vals: vec_new(mem, cvt(isize, sizeof(JVal)))}
+	jobj_set(&request, "op", jstr(op))
+	if !str_eq(command, "debug"):
+		jobj_set(&request, "subject", jstr(positional.data[1]))
+	let k: isize = 0
+	while k < options.keys.len:
+		let name = options.keys.data[k]
+		let value = options.vals.data[k]
+		k = k + 1
+		let found = false
+		let ai: isize = 0
+		while ai < allowed.len:
+			if str_eq(allowed.data[ai], name):
+				found = true
+			ai = ai + 1
+		if !found:
+			*out_code = 2
+			ret str_cat3(mem, op, " takes no --", str_cat3(mem, name, "; usage: ", usage_text))
+		let key = replace_dashes(mem, name)
+		if str_eq(name, "at"):
+			key = "subject"
+		jobj_set(&request, key, value)
+	let cwd = getwd(mem)
+	let response = Response{results: vec_new(mem, cvt(isize, sizeof(*JObj))), error: str_empty()}
+	let q = query_new(mem, cwd)
+	let e = query_add(q, positional_at(&positional, 0))
+	if err_is(e):
+		response.error = error_text(mem, e)
+	else:
+		let result = query_answer(q, &request)
+		vec_push(&response.results, &result)
+	let text = render_response(mem, &response)
+	if as_json:
+		let fields = response_object(mem, &response)
+		jobj_set(&fields, "text", jstr(text))
+		write_all(1, str_cat(mem, json_marshal(mem, jobj_val(&fields)), "\n"))
+	else:
+		write_all(1, text)
+	if slen(response.error) != 0:
+		*out_code = 1
+		ret err_none()
+	let ri: isize = 0
+	while ri < response.results.len:
+		let result = response.results.data[ri]
+		ri = ri + 1
+		if !jobj_bool(result, "ok"):
+			*out_code = 1
+			ret err_none()
+	*out_code = 0
+	ret err_none()
+
+F positional_at(list: *Vec[Str], i: isize) -> Str:
+	ret list.data[i]
+
+# replace_dashes is strings.ReplaceAll(name, "-", "_").
+F replace_dashes(mem: *Arena, name: Str) -> Str:
+	let b = buf_new(mem)
+	let i: usize = 0
+	while i < name.len:
+		if name[i] == 45:
+			buf_byte(&b, 95)
+		else:
+			buf_byte(&b, name[i])
+		i = i + 1
+	ret buf_text(&b)
+
+# error_text is err.Error() of a query error: "CODE: message" for an opError, else the text.
+F error_text(mem: *Arena, e: Err) -> Str:
+	if slen(e) > 0 && e[0] == 2:
+		let split = str_index_byte(e, 1)
+		ret str_cat3(mem, str_sub(e, 1, split), ": ", str_from(e, split + 1))
+	ret e
+
+# response_object is the response as the JSON of Response: results, and error when there is one.
+F response_object(mem: *Arena, r: *Response) -> JObj:
+	let o = JObj{keys: vec_new(mem, cvt(isize, sizeof(Str))), vals: vec_new(mem, cvt(isize, sizeof(JVal)))}
+	if slen(r.error) != 0:
+		jobj_set(&o, "error", jstr(r.error))
+	let arr = jarr_new(mem)
+	let i: isize = 0
+	while i < r.results.len:
+		let jv = jobj_val(r.results.data[i])
+		vec_push(&arr.items, &jv)
+		i = i + 1
+	jobj_set(&o, "results", jarr_val(arr))
+	ret o
+
+# jobj_bool reads a boolean field (false when absent).
+F jobj_bool(o: *JObj, key: Str) -> bool:
+	match jobj_get(o, key):
+		case JVal::BOOL(x):
+			ret x
+		else:
+			ret false
+	ret false
+
+# render_response prints a reply as compact text for an agent to read (renderResponse).
+F render_response(mem: *Arena, r: *Response) -> Str:
+	let b = buf_new(mem)
+	if slen(r.error) != 0:
+		buf_str(&b, "error: ")
+		buf_str(&b, r.error)
+		buf_byte(&b, 10)
+		ret buf_text(&b)
+	let i: isize = 0
+	while i < r.results.len:
+		let result = r.results.data[i]
+		i = i + 1
+		let op = req_str(mem, result, "op")
+		if !jobj_bool(result, "ok"):
+			buf_str(&b, op)
+			buf_str(&b, " FAILED ")
+			buf_str(&b, req_str(mem, result, "code"))
+			buf_str(&b, ": ")
+			buf_str(&b, req_str(mem, result, "message"))
+			buf_byte(&b, 10)
+			continue
+		if jobj_has_non_nul(result, "values"):
+			render_values(mem, &b, op, result)
+		elif jobj_has_non_nul(result, "frames"):
+			render_backtrace(mem, &b, op, result)
+		elif jobj_has_non_nul(result, "origins"):
+			render_locate(mem, &b, op, result)
+		elif jobj_has_non_nul(result, "instructions"):
+			render_instructions(mem, &b, op, result)
+		elif jobj_has_non_nul(result, "text"):
+			let heading = ""
+			if jobj_has_non_nul(result, "count"):
+				heading = str_cat3(mem, ", statement ", itoa(mem, req_number(result, "index", 0) + 1), str_cat(mem, " of ", req_str(mem, result, "count")))
+			if jobj_has_non_nul(result, "type"):
+				heading = str_cat(mem, heading, str_cat(mem, ", type ", req_str(mem, result, "type")))
+			buf_str(&b, op)
+			buf_byte(&b, 32)
+			buf_str(&b, req_str(mem, result, "at"))
+			buf_byte(&b, 32)
+			buf_str(&b, req_str(mem, result, "kind"))
+			buf_str(&b, heading)
+			buf_byte(&b, 10)
+			buf_str(&b, req_str(mem, result, "text"))
+			buf_byte(&b, 10)
+		elif jobj_has_non_nul(result, "found"):
+			render_found(mem, &b, op, result)
+		else:
+			buf_str(&b, op)
+			buf_str(&b, " ok\n")
+	ret buf_text(&b)
+
+F jobj_has_non_nul(o: *JObj, key: Str) -> bool:
+	match jobj_get(o, key):
+		case JVal::NUL:
+			ret false
+		else:
+			ret true
+	ret false
+
+# render_found prints the matches of refs.
+F render_found(mem: *Arena, b: *Buf, op: Str, result: *JObj):
+	let found = jobj_get(result, "found")
+	let items: *JArr = null
+	match found:
+		case JVal::ARR(x):
+			items = x
+		else:
+			items = jarr_new(mem)
+	if jobj_has_non_nul(result, "total"):
+		buf_str(b, op)
+		buf_str(b, ": ")
+		buf_int(b, cvt(i64, items.items.len))
+		buf_str(b, " shown of ")
+		buf_str(b, req_str(mem, result, "total"))
+		buf_str(b, " found (raise --limit N)\n")
+	else:
+		buf_str(b, op)
+		buf_str(b, ": ")
+		buf_int(b, cvt(i64, items.items.len))
+		buf_str(b, " found\n")
+	let i: isize = 0
+	while i < items.items.len:
+		let m = jobj_of(mem, items.items.data[i])
+		i = i + 1
+		buf_str(b, "  ")
+		buf_str(b, req_str(mem, m, "at"))
+		buf_byte(b, 32)
+		buf_str(b, req_str(mem, m, "kind"))
+		if jobj_has_non_nul(m, "decl"):
+			buf_str(b, " in ")
+			buf_str(b, req_str(mem, m, "decl"))
+		buf_str(b, "  ")
+		buf_str(b, req_str(mem, m, "text"))
+		buf_byte(b, 10)
+	ret
+
+# Response is the reply to a request: its results, and an error of the whole query.
+R Response:
+	results: Vec[*JObj]
+	error: Str
+
+# jval_text is the text of a string value ("" otherwise).
+F jval_text(v: JVal) -> Str:
+	match v:
+		case JVal::STR(x):
+			ret x
+		else:
+			ret ""
+	ret ""
+
+# jobj_of is the object of a value (an empty one when it is not an object).
+F jobj_of(mem: *Arena, v: JVal) -> *JObj:
+	match v:
+		case JVal::OBJ(x):
+			ret x
+		else:
+			ret jobj_new(mem)
+	ret jobj_new(mem)
+
+# jarr_of is the array of a value (an empty one when it is not an array).
+F jarr_of(mem: *Arena, v: JVal) -> *JArr:
+	match v:
+		case JVal::ARR(x):
+			ret x
+		else:
+			ret jarr_new(mem)
+	ret jarr_new(mem)
+
+# code_at names a code position: the function and offset, and the address in a binary (codeAt).
+F code_at(mem: *Arena, m: *JObj) -> Str:
+	let at = str_cat(mem, "", str_cat3(mem, ".text+0x", utoa_hex(mem, cvt(u64, req_number(m, "text_offset", 0))), ""))
+	if jobj_has_non_nul(m, "function"):
+		at = str_cat3(mem, req_str(mem, m, "function"), "+0x", utoa_hex(mem, cvt(u64, req_number(m, "function_offset", 0))))
+	if jobj_has_non_nul(m, "address"):
+		at = str_cat3(mem, req_str(mem, m, "address"), " ", at)
+	ret at
+
+# origin_text spells an origin (originText).
+F origin_text(mem: *Arena, o: *JObj) -> Str:
+	if !jobj_has_non_nul(o, "at"):
+		ret str_cat3(mem, "(", req_str(mem, o, "role"), ")")
+	let text = str_cat3(mem, req_str(mem, o, "at"), " ", str_cat3(mem, req_str(mem, o, "kind"), " ", req_str(mem, o, "role")))
+	if jobj_has_non_nul(o, "context"):
+		text = str_cat(mem, text, str_cat(mem, " context ", req_str(mem, o, "context")))
+	if jobj_has_non_nul(o, "text"):
+		text = str_cat(mem, text, str_cat(mem, "  ", req_str(mem, o, "text")))
+	ret text
+
+F render_locate(mem: *Arena, b: *Buf, op: Str, r: *JObj):
+	buf_str(b, str_cat3(mem, op, " ", str_cat3(mem, code_at(mem, r), ": ", req_str(mem, r, "instruction"))))
+	buf_byte(b, 10)
+	let origins = jarr_of(mem, jobj_get(r, "origins"))
+	let i: isize = 0
+	while i < origins.items.len:
+		let o = jobj_of(mem, origins.items.data[i])
+		i = i + 1
+		buf_str(b, str_cat(mem, "  from ", origin_text(mem, o)))
+		buf_byte(b, 10)
+	if !jobj_has_non_nul(r, "frame"):
+		ret
+	let frame = jobj_of(mem, jobj_get(r, "frame"))
+	buf_str(b, str_cat3(mem, "  frame: CFA ", req_str(mem, frame, "cfa"), str_cat3(mem, ", return address ", req_str(mem, frame, "return_address"), str_cat3(mem, ", caller rbp ", req_str(mem, frame, "caller_rbp"), str_cat(mem, ", caller rsp ", req_str(mem, frame, "caller_rsp"))))))
+	buf_byte(b, 10)
+	let locals = jarr_of(mem, jobj_get(frame, "locals"))
+	let hidden: isize = 0
+	let li: isize = 0
+	while li < locals.items.len:
+		let m = jobj_of(mem, locals.items.data[li])
+		li = li + 1
+		if !jobj_bool(m, "in_scope"):
+			hidden = hidden + 1
+			continue
+		buf_str(b, str_cat3(mem, "  local ", req_str(mem, m, "name"), ":"))
+		buf_str(b, str_cat3(mem, req_str(mem, m, "type"), " ", str_cat3(mem, req_str(mem, m, "location"), " (", str_cat3(mem, req_str(mem, m, "size"), " bytes) ", req_str(mem, m, "at")))))
+		buf_byte(b, 10)
+	if hidden > 0:
+		buf_str(b, str_cat3(mem, "  (", itoa(mem, hidden), " locals out of scope; --json lists them)\n"))
+	ret
+
+F render_values(mem: *Arena, b: *Buf, op: Str, r: *JObj):
+	buf_str(b, str_cat3(mem, op, " frame #", str_cat3(mem, req_str(mem, r, "frame"), " ", str_cat3(mem, code_at(mem, r), ": ", str_cat3(mem, req_str(mem, r, "instruction"), ", in ", req_str(mem, r, "scope"))))))
+	buf_byte(b, 10)
+	let list = jarr_of(mem, jobj_get(r, "values"))
+	if list.items.len == 0:
+		buf_str(b, "  no results held here (a caller keeps only what it stored in its frame)\n")
+	let i: isize = 0
+	while i < list.items.len:
+		let m = jobj_of(mem, list.items.data[i])
+		i = i + 1
+		let value = req_str(mem, m, "value")
+		if jobj_has_non_nul(m, "address"):
+			value = str_cat(mem, "at ", req_str(mem, m, "address"))
+		elif jobj_bool(m, "unreadable"):
+			value = "(not in the core)"
+		buf_str(b, str_cat3(mem, "  ", req_str(mem, m, "at"), str_cat3(mem, " ", req_str(mem, m, "kind"), str_cat3(mem, " ", req_str(mem, m, "text"), str_cat3(mem, " = ", value, str_cat3(mem, "  (", req_str(mem, m, "type"), str_cat3(mem, ", ", req_str(mem, m, "location"), ")")))))))
+		buf_byte(b, 10)
+	ret
+
+F render_backtrace(mem: *Arena, b: *Buf, op: Str, r: *JObj):
+	let frames = jarr_of(mem, jobj_get(r, "frames"))
+	buf_str(b, str_cat3(mem, op, ": ", str_cat(mem, itoa(mem, frames.items.len), " frames")))
+	buf_byte(b, 10)
+	let n: isize = 0
+	while n < frames.items.len:
+		let m = jobj_of(mem, frames.items.data[n])
+		let origin = ""
+		let origins = jarr_of(mem, jobj_get(m, "origins"))
+		if origins.items.len > 0:
+			origin = str_cat(mem, "  # ", origin_text(mem, jobj_of(mem, origins.items.data[0])))
+		# A frame of an inline expansion is marked with the expanded function's name (SPEC-attribute-inline).
+		let mark = ""
+		let inlined = req_str(mem, m, "inlined")
+		if slen(inlined) > 0:
+			mark = str_cat3(mem, " [inlined ", inlined, "]")
+		buf_str(b, str_cat3(mem, "  #", itoa(mem, n), str_cat3(mem, " ", code_at(mem, m), str_cat3(mem, mark, "  ", str_cat(mem, req_str(mem, m, "instruction"), origin)))))
+		buf_byte(b, 10)
+		let locals = jarr_of(mem, jobj_get(m, "locals"))
+		let visible = buf_new(mem)
+		let count: isize = 0
+		let li: isize = 0
+		while li < locals.items.len:
+			let l = jobj_of(mem, locals.items.data[li])
+			li = li + 1
+			if jobj_bool(l, "in_scope"):
+				if count > 0:
+					buf_str(&visible, ", ")
+				buf_str(&visible, str_cat3(mem, req_str(mem, l, "name"), ":", str_cat3(mem, req_str(mem, l, "type"), " @", req_str(mem, l, "address"))))
+				count = count + 1
+		if count > 0:
+			buf_str(b, str_cat(mem, "     locals ", buf_text(&visible)))
+			buf_byte(b, 10)
+		n = n + 1
+	if jobj_bool(r, "truncated"):
+		buf_str(b, "  ... (raise \"limit\")\n")
+	if jobj_has_non_nul(r, "outside"):
+		buf_str(b, str_cat(mem, "  then ", str_cat(mem, req_str(mem, r, "outside"), ", outside the program's code\n")))
+	if jobj_has_non_nul(r, "stopped"):
+		buf_str(b, str_cat(mem, "  stopped: ", str_cat(mem, req_str(mem, r, "stopped"), "\n")))
+	ret
+
+F render_instructions(mem: *Arena, b: *Buf, op: Str, r: *JObj):
+	let list = jarr_of(mem, jobj_get(r, "instructions"))
+	let count = itoa(mem, list.items.len)
+	if jobj_has_non_nul(r, "total"):
+		count = str_cat3(mem, itoa(mem, list.items.len), " of ", str_cat(mem, req_str(mem, r, "total"), " (raise \"limit\")"))
+	buf_str(b, str_cat3(mem, op, " ", str_cat3(mem, req_str(mem, r, "at"), ": ", str_cat(mem, count, " instructions"))))
+	buf_byte(b, 10)
+	let i: isize = 0
+	while i < list.items.len:
+		let m = jobj_of(mem, list.items.data[i])
+		i = i + 1
+		buf_str(b, str_cat3(mem, "  ", code_at(mem, m), str_cat3(mem, "  ", req_str(mem, m, "instruction"), str_cat(mem, "  # ", origin_text(mem, m)))))
+		buf_byte(b, 10)
+	if jobj_has_non_nul(r, "fates"):
+		let fates = jarr_of(mem, jobj_get(r, "fates"))
+		let fi: isize = 0
+		while fi < fates.items.len:
+			buf_str(b, str_cat(mem, "  no instructions: ", jval_text(fates.items.data[fi])))
+			buf_byte(b, 10)
+			fi = fi + 1
+	ret

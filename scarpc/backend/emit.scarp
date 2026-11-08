@@ -1,0 +1,482 @@
+unit
+
+# Emission of allocated LIR as MIR into the fragment being made: the frame (the saved stack pointer, the
+# callee-saved registers the body uses, then the slots), the prologue and the epilogue with their frame rules, the blocks in order with each jump to the next block left out, and the trap of each check after
+# the body. Each instruction carries the origin of the node it was made from.
+
+# Emitter: frameless is set for a function that needs no frame (em_frameless).
+pub R Emitter:
+	w: *VProgram
+	lf: *LFunc
+	labels: Vec[isize]
+	saved: Vec[isize]
+	save_off: Vec[isize]
+	frameless: bool
+
+# em_rotate_loops lays a loop's test after its body. A head that ends in a conditional jump and a jump goes right
+# after the last block of order that jumps back to it with a jump of its own (not after a conditional one): that
+# jump is then left out, and the head's test is the jump back. One branch a turn instead of two, for one jump into
+# the loop; no code is copied.
+pub F em_rotate_loops(e: *Emitter, order: *Vec[*LBlock]):
+	let h: isize = 1
+	while h < order.len:
+		let head = order.data[h]
+		let latch: isize = -1
+		let n = head.insts.len
+		if (n >= 2 && (head.insts.data[n - 1]).op == VM_JMP && (head.insts.data[n - 1]).a.k == LO_BLOCK &&
+				em_inverse((head.insts.data[n - 2]).op) >= 0 && (head.insts.data[n - 2]).a.k == LO_BLOCK):
+			let l = h + 1
+			while l < order.len:
+				let b = order.data[l]
+				let m = b.insts.len
+				if m >= 1:
+					let last = b.insts.data[m - 1]
+					if (last.op == VM_JMP && last.a.k == LO_BLOCK && em_forward(e, last.a.blk) == head &&
+							(m < 2 || em_inverse((b.insts.data[m - 2]).op) < 0)):
+						latch = l
+				l = l + 1
+		if latch < 0:
+			h = h + 1
+			continue
+		# The blocks after the head up to the latch move up one; the head follows them.
+		let k = h
+		while k < latch:
+			order.data[k] = order.data[k + 1]
+			k = k + 1
+		order.data[latch] = head
+	ret
+
+# em_loop_headers marks the blocks of order a block at or after them jumps to: the heads of loops as laid out.
+pub F em_loop_headers(e: *Emitter, order: *Vec[*LBlock]) -> Vec[bool]:
+	let at: Vec[isize] = vec_new(e.lf.arena, cvt(isize, sizeof(isize)))
+	let i: isize = 0
+	while i < e.lf.blocks.len:
+		inline vec_push_isize(&at, -1)
+		i = i + 1
+	let marks: Vec[bool] = vec_new(e.lf.arena, cvt(isize, sizeof(bool)))
+	i = 0
+	while i < order.len:
+		at.data[(order.data[i]).id] = i
+		let no = false
+		vec_push(&marks, &no)
+		i = i + 1
+	i = 0
+	while i < order.len:
+		let b = order.data[i]
+		let k: isize = 0
+		while k < b.insts.len:
+			let inst = b.insts.data[k]
+			k = k + 1
+			if inst.a != null && inst.a.k == LO_BLOCK:
+				let target = at.data[em_forward(e, inst.a.blk).id]
+				if target >= 0 && target <= i:
+					marks.data[target] = true
+		i = i + 1
+	ret marks
+
+# em_forward is where a jump to b goes on to: past the blocks that only jump (an edge's block with no copies), which
+# are not laid out. A ring of such blocks (an empty endless loop) stays.
+pub F em_forward(e: *Emitter, b: *LBlock) -> *LBlock:
+	let at = b
+	let steps: isize = 0
+	while at.insts.len == 1 && (at.insts.data[0]).op == VM_JMP && (at.insts.data[0]).a.k == LO_BLOCK:
+		at = (at.insts.data[0]).a.blk
+		steps = steps + 1
+		if steps > e.lf.blocks.len:
+			ret b
+	ret at
+
+pub F em_operand(mem: *Arena, e: *Emitter, o: *LOp) -> *Operand:
+	if o.k == LO_REG:
+		if o.r >= LREG_XMM:
+			ret vm_xmm(mem, o.r - LREG_XMM)
+		let width = o.w
+		if width == 0:
+			width = 8
+		ret vm_reg(mem, o.r, width)
+	if o.k == LO_IMM:
+		ret vm_imm(mem, o.imm)
+	if o.k == LO_MEM:
+		if o.base < 0:
+			let rip = vm_rip(mem, o.sym)
+			rip.width = o.w
+			ret rip
+		let disp = o.disp
+		if o.slot != null:
+			disp = disp - cvt(i64, o.slot.offset)
+		let m = vm_mem(mem, o.base, disp, o.w)
+		if o.index >= 0:
+			m.index = o.index + 1
+			m.scale = o.scale
+		ret m
+	if o.k == LO_SYM:
+		ret o.sym
+	if o.k == LO_BLOCK:
+		ret vm_label(mem, VM_LABEL_LOCAL, cvt(u64, e.labels.data[em_forward(e, o.blk).id]), 0)
+	if o.k == LO_TRAP:
+		ret vm_label(mem, VM_LABEL_TRAP, cvt(u64, o.trap), 0)
+	fatal("emit: bad operand")
+	ret null
+
+pub F em_inst(mem: *Arena, e: *Emitter, inst: *LInst, op: isize, a: *Operand, b: *Operand):
+	let saved = vorigin_enter(e.w, Origin{node: inst.node, function: null, role: inst.role, context: inst.ctx})
+	let code = op
+	if op == VM_MOVQ && a != null && b != null && a.kind == VM_OPERAND_XMM && b.kind == VM_OPERAND_XMM:
+		# A copy between xmm registers (the scalar is in the low half of both).
+		code = VM_MOVAPS
+	vm_emit(e.w, code, a, b)
+	vorigin_leave(e.w, saved)
+	# The marks for the debugger, copied out of the arena.
+	let m = &e.w.machine.data[e.w.machine.len - 1]
+	let k: isize = 0
+	while k < inst.begins.len:
+		vec_push(&instruction_notes(mem, m).begins, &inst.begins.data[k])
+		k = k + 1
+	em_results(mem, m, inst)
+	ret
+
+# em_results copies the results an instruction marks to its machine instruction.
+pub F em_results(mem: *Arena, m: *Instruction, inst: *LInst):
+	let k: isize = 0
+	while k < inst.results.len:
+		let notes = instruction_notes(mem, m)
+		vec_push(&notes.results, &inst.results.data[k])
+		inline vec_push_isize(&notes.result_regs, inst.result_regs.data[k])
+		k = k + 1
+	ret
+
+# em_note_reg adds the physical registers (below 64) o names to used.
+pub F em_note_reg(used: *u64, o: *LOp):
+	if o == null:
+		ret
+	let r: isize = -1
+	if o.k == LO_REG:
+		r = o.r
+	if o.k == LO_MEM:
+		r = o.base
+		if o.index >= 0:
+			*used = *used | (cvt(u64, 1) << cvt(u64, o.index))
+	if r >= 0:
+		*used = *used | (cvt(u64, 1) << cvt(u64, r))
+	ret
+
+# em_layout places the saved stack pointer at rbp-8, the callee-saved registers the body uses, then every slot,
+# the most aligned first; it sets the function's frame and the slots of its locals.
+pub F em_layout(e: *Emitter, function: *VFunction):
+	let lf = e.lf
+	let used: u64 = 0
+	let bi: isize = 0
+	while bi < lf.blocks.len:
+		let b = lf.blocks.data[bi]
+		bi = bi + 1
+		let k: isize = 0
+		while k < b.insts.len:
+			let inst = b.insts.data[k]
+			k = k + 1
+			em_note_reg(&used, inst.a)
+			em_note_reg(&used, inst.b)
+	let off: isize = 8
+	let candidates: Vec[isize] = vec_new(e.lf.arena, cvt(isize, sizeof(isize)))
+	inline vec_push_isize(&candidates, VM_REG_RBX)
+	inline vec_push_isize(&candidates, VM_REG_R12)
+	inline vec_push_isize(&candidates, VM_REG_R13)
+	inline vec_push_isize(&candidates, VM_REG_R14)
+	inline vec_push_isize(&candidates, VM_REG_R15)
+	let c: isize = 0
+	while c < candidates.len:
+		let r = candidates.data[c]
+		c = c + 1
+		if (used >> cvt(u64, r)) & 1 != 0:
+			off = off + 8
+			inline vec_push_isize(&e.saved, r)
+			inline vec_push_isize(&e.save_off, off)
+	# The slots in order of alignment, then of making (insertion sort).
+	let slots: Vec[*IrSlot] = vec_new(e.lf.arena, cvt(isize, sizeof(*IrSlot)))
+	let s: isize = 0
+	while s < lf.ir.slots.len:
+		let slot = lf.ir.slots.data[s]
+		s = s + 1
+		if slot.promoted:
+			continue
+		vec_push(&slots, &slot)
+		let t = slots.len - 1
+		while t > 0 && (slots.data[t - 1]).align < slot.align:
+			slots.data[t] = slots.data[t - 1]
+			t = t - 1
+		slots.data[t] = slot
+	s = 0
+	while s < slots.len:
+		let slot = slots.data[s]
+		s = s + 1
+		off = inline alignTo(off + slot.size, slot.align)
+		slot.offset = off
+	function.frame_alignment = inline imax(16, lf.ir.frame_align)
+	# The outgoing stack arguments at the bottom of the frame, from rsp up, which keeps the frame's alignment.
+	function.stack_size = inline alignTo(off + lf.outgoing, function.frame_alignment)
+	# The locals' slots, where the debugger finds them.
+	let locals = &lf.ir.locals
+	let l: isize = 0
+	while l < locals.count:
+		let local = *ptrcast(**VLocal, offset(locals.keys, l * locals.keysize))
+		let slot = *ptrcast(**IrSlot, offset(locals.vals, l * locals.valsize))
+		local.slot = slot.offset
+		if slot.promoted:
+			local.slot = 0
+		l = l + 1
+	ret
+
+pub F em_inverse(op: isize) -> isize:
+	if op == VM_JE:
+		ret VM_JNE
+	if op == VM_JNE:
+		ret VM_JE
+	if op == VM_JL:
+		ret VM_JGE
+	if op == VM_JGE:
+		ret VM_JL
+	if op == VM_JLE:
+		ret VM_JG
+	if op == VM_JG:
+		ret VM_JLE
+	if op == VM_JB:
+		ret VM_JAE
+	if op == VM_JAE:
+		ret VM_JB
+	if op == VM_JBE:
+		ret VM_JA
+	if op == VM_JA:
+		ret VM_JBE
+	ret -1
+
+# em_frameless reports whether the function of e needs no frame: it calls nothing, uses no slot, keeps nothing in a
+# callee-saved register, passes nothing on the stack, and has no x87 conversion (which uses the frame). Its code
+# then runs at the caller's stack pointer, with the CFA rsp+8 throughout and rbp the caller's, which the debug
+# information records as for the first instruction of any function.
+pub F em_frameless(e: *Emitter) -> bool:
+	let lf = e.lf
+	if e.saved.len != 0 || lf.outgoing != 0:
+		ret false
+	# A slot is in the frame only for the instructions that use it (a memory operand at the slot).
+	let bi: isize = 0
+	while bi < lf.blocks.len:
+		let b = lf.blocks.data[bi]
+		bi = bi + 1
+		let k: isize = 0
+		while k < b.insts.len:
+			let inst = b.insts.data[k]
+			k = k + 1
+			if inst.op == VM_CALL || inst.op == LP_FCONV:
+				ret false
+			if em_uses_stack(inst.a) || em_uses_stack(inst.b):
+				ret false
+	ret true
+
+# em_uses_stack reports whether o reads or writes through rbp or rsp.
+pub F em_uses_stack(o: *LOp) -> bool:
+	if o == null || o.k != LO_MEM:
+		ret false
+	if o.slot != null || o.base == VM_REG_RBP || o.base == VM_REG_RSP:
+		ret true
+	ret o.index == VM_REG_RBP || o.index == VM_REG_RSP
+
+# em_prologue makes the frame: the caller's rbp pushed, rbp the rsp after it, the slots below, and the callee-saved
+# registers the body uses saved. The call leaves rsp 16-aligned after the push; a frame that needs more is aligned
+# further, and keeps the caller's rsp at rbp-8.
+pub F em_prologue(e: *Emitter, function: *VFunction):
+	let w = e.w
+	let prologue_saved = vorigin_enter(w, Origin{node: null, function: null, role: ORIGIN_PROLOGUE, context: 0})
+	vm_emit(w, VM_PUSH, vm_reg(w.lasting, VM_REG_RBP, 8), null)
+	vm_frame_effect(w, FrameRule{base: VM_REG_RSP, indirect: false, deref: 0, offset: 16, saved_rbp: true})
+	if function.frame_alignment <= 16:
+		vm_emit(w, VM_MOV, vm_reg(w.lasting, VM_REG_RBP, 8), vm_reg(w.lasting, VM_REG_RSP, 8))
+		vm_frame_effect(w, plain_body_frame())
+		if function.stack_size > 0:
+			vm_emit(w, VM_SUB, vm_reg(w.lasting, VM_REG_RSP, 8), vm_imm(w.lasting, cvt(u64, function.stack_size)))
+		em_save_registers(e)
+		vorigin_leave(w, prologue_saved)
+		ret
+	vm_emit(w, VM_MOV, vm_reg(w.lasting, VM_REG_R11, 8), vm_reg(w.lasting, VM_REG_RSP, 8))
+	vm_frame_effect(w, FrameRule{base: VM_REG_R11, indirect: false, deref: 0, offset: 16, saved_rbp: true})
+	vm_emit(w, VM_AND, vm_reg(w.lasting, VM_REG_RSP, 8), vm_imm(w.lasting, cvt(u64, 0 - function.frame_alignment)))
+	vm_emit(w, VM_MOV, vm_reg(w.lasting, VM_REG_RBP, 8), vm_reg(w.lasting, VM_REG_RSP, 8))
+	vm_emit(w, VM_SUB, vm_reg(w.lasting, VM_REG_RSP, 8), vm_imm(w.lasting, cvt(u64, function.stack_size)))
+	vm_emit(w, VM_MOV, vm_frame(w.lasting, 8, 0, 8), vm_reg(w.lasting, VM_REG_R11, 8))
+	vm_frame_effect(w, body_frame())
+	em_save_registers(e)
+	vorigin_leave(w, prologue_saved)
+	ret
+
+# em_save_registers stores the callee-saved registers the body uses in their slots of the frame.
+pub F em_save_registers(e: *Emitter):
+	let w = e.w
+	let sv: isize = 0
+	while sv < e.saved.len:
+		vm_emit(w, VM_MOV, vm_frame(w.lasting, e.save_off.data[sv], 0, 8), vm_reg(w.lasting, e.saved.data[sv], 8))
+		sv = sv + 1
+	ret
+
+# em_function emits the function whose LIR is lf: its header, prologue, body and traps.
+pub F em_function(w: *VProgram, function: *VFunction, lf: *LFunc):
+	let e = Emitter{w: w, lf: lf, labels: vec_new(lf.arena, cvt(isize, sizeof(isize))), saved: vec_new(lf.arena, cvt(isize, sizeof(isize))),
+		save_off: vec_new(lf.arena, cvt(isize, sizeof(isize))), frameless: false}
+	let start = w.machine.len
+	# The blocks reached from the entry, each with a label.
+	let reached: Vec[bool] = vec_new(lf.arena, cvt(isize, sizeof(bool)))
+	let bi: isize = 0
+	while bi < lf.blocks.len:
+		let no = false
+		vec_push(&reached, &no)
+		inline vec_push_isize(&e.labels, -1)
+		bi = bi + 1
+	let stack: Vec[*LBlock] = vec_new(lf.arena, cvt(isize, sizeof(*LBlock)))
+	let entry = lf.blocks.data[0]
+	vec_push(&stack, &entry)
+	reached.data[0] = true
+	while stack.len > 0:
+		let b = stack.data[stack.len - 1]
+		stack.len = stack.len - 1
+		let k: isize = 0
+		while k < b.succs.len:
+			let succ = b.succs.data[k]
+			k = k + 1
+			if !reached.data[succ.id]:
+				reached.data[succ.id] = true
+				vec_push(&stack, &succ)
+	let order: Vec[*LBlock] = vec_new(lf.arena, cvt(isize, sizeof(*LBlock)))
+	bi = 0
+	while bi < lf.blocks.len:
+		let b = lf.blocks.data[bi]
+		if reached.data[bi]:
+			e.labels.data[bi] = valabel(w)
+			# A block that only jumps on is not laid out: the jumps to it go where it goes.
+			if bi == 0 || em_forward(&e, b) == b:
+				vec_push(&order, &b)
+		bi = bi + 1
+	em_layout(&e, function)
+	e.frameless = em_frameless(&e)
+	if e.frameless:
+		# No frame: no local has a slot.
+		function.stack_size = 0
+		let locals = &lf.ir.locals
+		let l: isize = 0
+		while l < locals.count:
+			let local = *ptrcast(**VLocal, offset(locals.keys, l * locals.keysize))
+			local.slot = 0
+			l = l + 1
+	vm_emit(w, VM_ALIGN, vm_imm(w.lasting, 4), null)
+	if slen(function.export_symbol) > 0:
+		vm_emit(w, VM_GLOBAL, vm_symbol(w.lasting, function.export_symbol), null)
+		vm_emit(w, VM_FUNCTION_TYPE, vm_symbol(w.lasting, function.export_symbol), null)
+		vm_emit(w, VM_LABEL, vm_symbol(w.lasting, function.export_symbol), null)
+	vm_emit(w, VM_LABEL, vm_symbol(w.lasting, function.label), null)
+	vm_emit(w, VM_FUNCTION_NAME, vm_symbol(w.lasting, function.label), vm_symbol(w.lasting, str_cat3(w.lasting, vmodule_path(w.lasting, function.owner), "::", function.name)))
+	if !e.frameless:
+		em_prologue(&e, function)
+	em_rotate_loops(&e, &order)
+	let headers = em_loop_headers(&e, &order)
+	let oi: isize = 0
+	while oi < order.len:
+		let b = order.data[oi]
+		let next: *LBlock = null
+		if oi + 1 < order.len:
+			next = order.data[oi + 1]
+		# Where the block's code starts: its label, or the prologue for the entry (which only the entry follows).
+		let block_start = w.machine.len
+		if oi > 0:
+			if headers.data[oi]:
+				# A loop's head starts a 16-byte line, as the instructions fetch them.
+				vm_emit(w, VM_ALIGN, vm_imm(w.lasting, 4), null)
+			vm_emit(w, VM_LABEL, vm_label(w.lasting, VM_LABEL_LOCAL, cvt(u64, e.labels.data[b.id]), 0), null)
+		else:
+			block_start = start
+		oi = oi + 1
+		let n = b.insts.len
+		let k: isize = 0
+		while k < n:
+			let inst = b.insts.data[k]
+			k = k + 1
+			# jcc X; jmp Y with X next becomes jcc' Y; a jump to the next block goes.
+			if k == n - 1 && inst.a != null && inst.a.k == LO_BLOCK && em_forward(&e, inst.a.blk) == next && em_inverse(inst.op) >= 0:
+				let last = b.insts.data[n - 1]
+				if last.op == VM_JMP && last.a.k == LO_BLOCK:
+					em_inst(w.lasting, &e, inst, em_inverse(inst.op), em_operand(w.lasting, &e, last.a), null)
+					k = k + 1
+					continue
+			if inst.op == VM_JMP && inst.a.k == LO_BLOCK && em_forward(&e, inst.a.blk) == next && k == n:
+				continue
+			if inst.op == LP_DEBUG:
+				# No code: the instruction before it (the block's label at least) leaves the values there.
+				if w.machine.len > block_start:
+					em_results(w.lasting, &w.machine.data[w.machine.len - 1], inst)
+				continue
+			if inst.op == LP_FCONV:
+				let conv_saved = vorigin_enter(w, Origin{node: inst.node, function: null, role: ORIGIN_CODE, context: inst.ctx})
+				vaconvert_float(w, inst.node)
+				vorigin_leave(w, conv_saved)
+				continue
+			if inst.op == LP_RET:
+				let ret_saved = vorigin_enter(w, Origin{node: inst.node, function: null, role: ORIGIN_EPILOGUE, context: 0})
+				let r: isize = 0
+				while r < e.saved.len:
+					vm_emit(w, VM_MOV, vm_reg(w.lasting, e.saved.data[r], 8), vm_frame(w.lasting, e.save_off.data[r], 0, 8))
+					r = r + 1
+				if e.frameless:
+					vm_emit(w, VM_RET, null, null)
+				else:
+					vaepilogue(w)
+				vorigin_leave(w, ret_saved)
+				continue
+			let a: *Operand = null
+			let bo: *Operand = null
+			if inst.a != null:
+				a = em_operand(w.lasting, &e, inst.a)
+			if inst.b != null:
+				bo = em_operand(w.lasting, &e, inst.b)
+			em_inst(w.lasting, &e, inst, inst.op, a, bo)
+	# The traps, each its own ud2, so that the trapping pc names the check.
+	let t: isize = 0
+	while t < lf.traps.len:
+		let trap = lf.traps.data[t]
+		t = t + 1
+		let trap_saved = vorigin_enter(w, Origin{node: trap.node, function: null, role: ORIGIN_TRAP, context: trap.ctx})
+		vm_emit(w, VM_LABEL, vm_label(w.lasting, VM_LABEL_TRAP, cvt(u64, t), 0), null)
+		vm_emit(w, VM_UD2, null, null)
+		vorigin_leave(w, trap_saved)
+	# A checked node none of whose work is left in an instruction has a fate (the debug view).
+	if w.no_debug_view:
+		ret
+	let seen = table_new(lf.arena, 0, 8, 1)
+	let m = start
+	while m < w.machine.len:
+		let ins = &w.machine.data[m]
+		m = m + 1
+		let q: isize = 0
+		while q < ins.origins.len:
+			let o = &ins.origins.data[q]
+			q = q + 1
+			if o.node != null:
+				flag_set_of(&seen, &o.node, true)
+	let c: isize = 0
+	while c < function.checked_nodes.len:
+		let node = function.checked_nodes.data[c]
+		c = c + 1
+		if !flag_get_of(&seen, &node) && tab_get_of(&w.fates, &node) == null:
+			vfate(w, node, fate_folded())
+	ret
+
+# vaepilogue emits the frame teardown and the return.
+pub F vaepilogue(context: *VProgram):
+	let origin = Origin{node: null, function: null, role: ORIGIN_EPILOGUE, context: 0}
+	if context.origin != null:
+		origin.node = context.origin.node
+	let saved = vorigin_enter(context, origin)
+	if context.current_function.frame_alignment <= 16:
+		vm_emit(context, VM_MOV, vm_reg(context.lasting, VM_REG_RSP, 8), vm_reg(context.lasting, VM_REG_RBP, 8))
+	else:
+		vm_emit(context, VM_MOV, vm_reg(context.lasting, VM_REG_RSP, 8), vm_frame(context.lasting, 8, 0, 8))
+	vm_frame_effect(context, FrameRule{base: VM_REG_RSP, indirect: false, deref: 0, offset: 16, saved_rbp: true})
+	vm_emit(context, VM_POP, vm_reg(context.lasting, VM_REG_RBP, 8), null)
+	vm_frame_effect(context, entry_frame())
+	vm_emit(context, VM_RET, null, null)
+	context.origin = saved
+	ret

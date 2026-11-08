@@ -1,0 +1,13 @@
+# Spec: SPEC-values-copy
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: copy, let, storage
+# Focus: let copies a value independently of later storage updates.
+unit spec_example
+
+F main() -> i32 export "main":
+	let n: i32 = 42
+	let saved: i32 = n
+	n = 7
+	ret cvt(i32, saved - 42)

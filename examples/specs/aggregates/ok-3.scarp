@@ -1,0 +1,12 @@
+# Spec: SPEC-aggregate-aref
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: slice, storage, aref, get
+# Focus: Indexing reads a stored slice descriptor to select element storage.
+# Pair: ng-2.scarp
+unit spec_example
+
+F main() -> i32 export "main":
+	let descriptor: []i32 = []i32{42}
+	ret cvt(i32, descriptor[0] - 42)

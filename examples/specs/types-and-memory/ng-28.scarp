@@ -1,0 +1,10 @@
+# Spec: SPEC-types-unions
+# Kind: fragment
+# Expect: reject
+# Syntax: reject
+# Tags: union, opaque
+# Focus: A union needs fields; U Name alone declares nothing.
+# Pair: ok-12.scarp
+unit spec_example
+
+U Handle

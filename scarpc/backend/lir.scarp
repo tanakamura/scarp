@@ -1,0 +1,377 @@
+unit
+
+# The low-level IR of the optimizing backend: x86-64 instructions over physical and virtual registers, made by
+# instruction selection (isel.scarp) and given registers by the allocator (regalloc.scarp). Registers 0..15 are
+# the general ones, 16..31 xmm0..xmm15, and LREG_VIRTUAL and up are virtual.
+
+pub C LREG_XMM: isize = 16
+pub C LREG_VIRTUAL: isize = 32
+
+pub C LO_REG: isize = 1
+pub C LO_IMM: isize = 2
+pub C LO_MEM: isize = 3
+pub C LO_SYM: isize = 4
+pub C LO_BLOCK: isize = 5
+pub C LO_TRAP: isize = 6
+
+# Pseudo instructions beyond the MIR set.
+pub C LP_RET: isize = 1000
+# LP_FCONV is vaconvert_float of the conversion node: rax to rax, through rcx and the x87 unit.
+pub C LP_FCONV: isize = 1001
+pub C LP_DEBUG: isize = 1002
+# LP_NOMARK is a dropped LP_DEBUG, while the allocator removes it.
+pub C LP_NOMARK: isize = 1003
+
+# LOp is an operand. A memory operand is base + index * scale + disp (index -1: none; base -1: rip + sym), at slot when slot is set (rbp-relative,
+# placed by the frame layout); sym names a symbol or label; trap is the index of a trap of the function.
+pub R LOp:
+	k: isize
+	r: isize
+	w: isize
+	base: isize
+	disp: i64
+	slot: *IrSlot
+	sym: *Operand
+	imm: u64
+	blk: *LBlock
+	trap: isize
+	index: isize
+	scale: isize
+
+pub R LCall:
+	uses: Vec[isize]
+	defs: Vec[isize]
+
+# LInst is one instruction. move marks a register copy the allocator may coalesce. node, role and ctx (the inline
+# expansion, 0 outside every expansion) are its origin. After it, register result_regs[i] holds the value of node
+# results[i]; begins are the statements that begin with it (Instruction.results and begins). LP_DEBUG makes no code:
+# it marks that register a holds the values of its results from where it stands.
+pub R LInst:
+	op: isize
+	a: *LOp
+	b: *LOp
+	move: bool
+	call: *LCall
+	rets: Vec[isize]
+	node: *Node
+	role: isize
+	ctx: isize
+	results: Vec[*Node]
+	result_regs: Vec[isize]
+	begins: Vec[*Node]
+
+pub R LBlock:
+	id: isize
+	insts: Vec[*LInst]
+	succs: Vec[*LBlock]
+	live_in: Vec[u64]
+	live_out: Vec[u64]
+
+# LTrap is one check's trap: the ud2 its jump reaches, after the body.
+pub R LTrap:
+	node: *Node
+	ctx: isize
+
+pub R LFunc:
+	ir: *IrFunc
+	blocks: Vec[*LBlock]
+	nregs: isize
+	class: Vec[isize]
+	no_spill: Vec[bool]
+	spill_slots: Table
+	split_slots: Table
+	live_valid: bool
+	traps: Vec[LTrap]
+	outgoing: isize
+	arena: *Arena
+
+# linst_mark adds to i that register r holds the value of node n after it.
+pub F linst_mark(ar: *Arena, i: *LInst, n: *Node, r: isize):
+	if i.results.arena == null:
+		i.results = vec_new(ar, cvt(isize, sizeof(*Node)))
+		i.result_regs = vec_new(ar, cvt(isize, sizeof(isize)))
+	vec_push(&i.results, &n)
+	inline vec_push_isize(&i.result_regs, r)
+	ret
+
+pub F lop_new(ar: *Arena, k: isize) -> *LOp:
+	let o = ptrcast(*LOp, arena_alloc(ar, sizeof(LOp)))
+	o.k = k
+	o.base = -1
+	o.index = -1
+	ret o
+
+pub F lreg(ar: *Arena, r: isize, w: isize) -> *LOp:
+	let o = lop_new(ar, LO_REG)
+	o.r = r
+	o.w = w
+	ret o
+
+pub F limm(ar: *Arena, v: u64) -> *LOp:
+	let o = lop_new(ar, LO_IMM)
+	o.imm = v
+	ret o
+
+pub F lmem(ar: *Arena, base: isize, disp: i64, w: isize) -> *LOp:
+	let o = lop_new(ar, LO_MEM)
+	o.base = base
+	o.disp = disp
+	o.w = w
+	ret o
+
+pub F lblk(ar: *Arena, b: *LBlock) -> *LOp:
+	let o = lop_new(ar, LO_BLOCK)
+	o.blk = b
+	ret o
+
+pub F lreg_of(o: *LOp) -> isize attr(inline):
+	if o != null && o.k == LO_REG:
+		ret o.r
+	ret -1
+
+pub F lfunc_new_reg(lf: *LFunc, class: isize) -> isize:
+	let r = lf.nregs
+	lf.nregs = lf.nregs + 1
+	inline vec_push_isize(&lf.class, class)
+	let no = false
+	vec_push(&lf.no_spill, &no)
+	ret r
+
+pub F caller_saved_gp(ar: *Arena) -> Vec[isize]:
+	let v: Vec[isize] = vec_new(ar, cvt(isize, sizeof(isize)))
+	inline vec_push_isize(&v, VM_REG_RAX)
+	inline vec_push_isize(&v, VM_REG_RCX)
+	inline vec_push_isize(&v, VM_REG_RDX)
+	inline vec_push_isize(&v, VM_REG_RSI)
+	inline vec_push_isize(&v, VM_REG_RDI)
+	inline vec_push_isize(&v, VM_REG_R8)
+	inline vec_push_isize(&v, VM_REG_R9)
+	inline vec_push_isize(&v, VM_REG_R10)
+	inline vec_push_isize(&v, VM_REG_R11)
+	ret v
+
+# Register effects.
+
+pub F push_reg(out: *Vec[isize], r: isize) attr(inline):
+	if r >= 0 && r != VM_REG_RSP && r != VM_REG_RBP:
+		inline vec_push_isize(out, r)
+	ret
+
+pub F mem_regs(o: *LOp, out: *Vec[isize]):
+	if o != null && o.k == LO_MEM && o.base >= 0:
+		inline push_reg(out, o.base)
+	if o != null && o.k == LO_MEM && o.index >= 0:
+		inline push_reg(out, o.index)
+	ret
+
+pub F is_setcc(op: isize) -> bool:
+	ret (op == VM_SETA || op == VM_SETAE || op == VM_SETB || op == VM_SETBE || op == VM_SETE || op == VM_SETG ||
+			op == VM_SETGE || op == VM_SETL || op == VM_SETLE || op == VM_SETNE || op == VM_SETNP || op == VM_SETP)
+
+# linst_effects lists the registers an instruction defines and uses (rsp and rbp are never listed).
+pub F linst_effects(i: *LInst, defs: *Vec[isize], uses: *Vec[isize]):
+	defs.len = 0
+	uses.len = 0
+	let a = i.a
+	let b = i.b
+	mem_regs(a, uses)
+	mem_regs(b, uses)
+	let ra = inline lreg_of(a)
+	let rb = inline lreg_of(b)
+	let op = i.op
+	if (op == VM_MOV || op == VM_MOVZX || op == VM_MOVSX || op == VM_MOVSXD || op == VM_LEA || op == VM_MOVQ || op == VM_MOVD ||
+			(op >= VM_CVTSI2SD && op <= VM_CVTSS2SD)):
+		inline push_reg(defs, ra)
+		inline push_reg(uses, rb)
+		ret
+	if is_setcc(op):
+		inline push_reg(defs, ra)
+		ret
+	if (op == VM_XOR || op == VM_XORPS) && ra >= 0 && ra == rb:
+		# The zeroing idiom reads nothing.
+		inline push_reg(defs, ra)
+		ret
+	if (op == VM_ADD || op == VM_SUB || op == VM_AND || op == VM_OR || op == VM_XOR || op == VM_IMUL || op == VM_NEG ||
+			op == VM_NOT || op == VM_SHL || op == VM_SHR || op == VM_SAR || op == VM_ADDSD || op == VM_ADDSS ||
+			op == VM_SUBSD || op == VM_SUBSS || op == VM_MULSD || op == VM_MULSS || op == VM_DIVSD || op == VM_DIVSS ||
+			op == VM_XORPS):
+		inline push_reg(defs, ra)
+		inline push_reg(uses, ra)
+		inline push_reg(uses, rb)
+		ret
+	if op == VM_CMP || op == VM_TEST:
+		inline push_reg(uses, ra)
+		inline push_reg(uses, rb)
+		ret
+	if op == VM_MULW || op == VM_IMULW:
+		inline push_reg(uses, ra)
+		inline push_reg(uses, VM_REG_RAX)
+		inline push_reg(defs, VM_REG_RAX)
+		inline push_reg(defs, VM_REG_RDX)
+		ret
+	if op == VM_DIV || op == VM_IDIV:
+		inline push_reg(uses, ra)
+		inline push_reg(uses, VM_REG_RAX)
+		inline push_reg(uses, VM_REG_RDX)
+		inline push_reg(defs, VM_REG_RAX)
+		inline push_reg(defs, VM_REG_RDX)
+		ret
+	if op == VM_REP_MOVSB:
+		inline push_reg(uses, VM_REG_RDI)
+		inline push_reg(uses, VM_REG_RSI)
+		inline push_reg(uses, VM_REG_RCX)
+		inline push_reg(defs, VM_REG_RDI)
+		inline push_reg(defs, VM_REG_RSI)
+		inline push_reg(defs, VM_REG_RCX)
+		ret
+	if op == VM_REP_STOSB:
+		inline push_reg(uses, VM_REG_RDI)
+		inline push_reg(uses, VM_REG_RCX)
+		inline push_reg(uses, VM_REG_RAX)
+		inline push_reg(defs, VM_REG_RDI)
+		inline push_reg(defs, VM_REG_RCX)
+		ret
+	if op == VM_CQO:
+		inline push_reg(uses, VM_REG_RAX)
+		inline push_reg(defs, VM_REG_RDX)
+		ret
+	if op == VM_CALL:
+		inline push_reg(uses, ra)
+		let k: isize = 0
+		while k < i.call.uses.len:
+			inline push_reg(uses, i.call.uses.data[k])
+			k = k + 1
+		k = 0
+		while k < i.call.defs.len:
+			inline push_reg(defs, i.call.defs.data[k])
+			k = k + 1
+		ret
+	if op == LP_DEBUG:
+		# A mark: it reads nothing, so it keeps no register alive.
+		ret
+	if op == LP_FCONV:
+		inline push_reg(uses, VM_REG_RAX)
+		inline push_reg(defs, VM_REG_RAX)
+		inline push_reg(defs, VM_REG_RCX)
+		ret
+	if op == LP_RET:
+		let k: isize = 0
+		while k < i.rets.len:
+			inline push_reg(uses, i.rets.data[k])
+			k = k + 1
+		ret
+	if op == VM_JMP || op == VM_UD2 || op == VM_MFENCE || is_jump(op):
+		ret
+	inline push_reg(uses, ra)
+	inline push_reg(uses, rb)
+	ret
+
+# Bit sets over registers.
+
+pub F bits_new(ar: *Arena, n: isize) -> Vec[u64]:
+	let words = (n + 63) / 64
+	let v: Vec[u64] = vec_new(ar, cvt(isize, sizeof(u64)))
+	# The arena's memory comes zeroed: the words are there once reserved.
+	vec_reserve(&v, words)
+	v.len = words
+	ret v
+
+# The bit sets index their words directly (the words are u64, not a generic element): i is never negative.
+pub F bits_has(s: *Vec[u64], i: isize) -> bool attr(inline):
+	ret (s.data[i >> 6] >> cvt(u64, i & 63)) & 1 != 0
+
+pub F bits_set(s: *Vec[u64], i: isize) attr(inline):
+	s.data[i >> 6] = s.data[i >> 6] | (cvt(u64, 1) << cvt(u64, i & 63))
+	ret
+
+pub F bits_clear(s: *Vec[u64], i: isize) attr(inline):
+	s.data[i >> 6] = s.data[i >> 6] & ~(cvt(u64, 1) << cvt(u64, i & 63))
+	ret
+
+pub F bits_copy(to: *Vec[u64], from: *Vec[u64]):
+	let k: isize = 0
+	while k < to.len:
+		to.data[k] = from.data[k]
+		k = k + 1
+	ret
+
+pub F bits_equal(a: *Vec[u64], b: *Vec[u64]) -> bool:
+	let k: isize = 0
+	while k < a.len:
+		if a.data[k] != b.data[k]:
+			ret false
+		k = k + 1
+	ret true
+
+# lfunc_liveness computes the registers live into and out of each block.
+# lfunc_live computes the blocks' live sets unless they are those of the instructions as they stand: a change to
+# the instructions that moves what is live (a split, the spills' rewrite) clears live_valid.
+pub F lfunc_live(lf: *LFunc):
+	if !lf.live_valid:
+		lfunc_liveness(lf)
+		lf.live_valid = true
+	ret
+
+pub F lfunc_liveness(lf: *LFunc):
+	let n = lf.nregs
+	let gens: Vec[Vec[u64]] = vec_new(lf.arena, cvt(isize, sizeof(Vec[u64])))
+	let kills: Vec[Vec[u64]] = vec_new(lf.arena, cvt(isize, sizeof(Vec[u64])))
+	let defs: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	let uses: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	let bi: isize = 0
+	while bi < lf.blocks.len:
+		let b = lf.blocks.data[bi]
+		bi = bi + 1
+		b.live_in = bits_new(lf.arena, n)
+		b.live_out = bits_new(lf.arena, n)
+		let gen = bits_new(lf.arena, n)
+		let kill = bits_new(lf.arena, n)
+		let k: isize = 0
+		while k < b.insts.len:
+			linst_effects(b.insts.data[k], &defs, &uses)
+			k = k + 1
+			let u: isize = 0
+			while u < uses.len:
+				let r = uses.data[u]
+				if !inline bits_has(&kill, r):
+					inline bits_set(&gen, r)
+				u = u + 1
+			let d: isize = 0
+			while d < defs.len:
+				inline bits_set(&kill, defs.data[d])
+				d = d + 1
+		vec_push(&gens, &gen)
+		vec_push(&kills, &kill)
+	let tmp = bits_new(lf.arena, n)
+	let changed = true
+	while changed:
+		changed = false
+		let i = lf.blocks.len - 1
+		while i >= 0:
+			let b = lf.blocks.data[i]
+			let w: isize = 0
+			while w < tmp.len:
+				tmp.data[w] = 0
+				w = w + 1
+			let s: isize = 0
+			while s < b.succs.len:
+				let succ = b.succs.data[s]
+				s = s + 1
+				w = 0
+				while w < tmp.len:
+					tmp.data[w] = tmp.data[w] | succ.live_in.data[w]
+					w = w + 1
+			if !bits_equal(&tmp, &b.live_out):
+				bits_copy(&b.live_out, &tmp)
+				changed = true
+			let gen = &gens.data[i]
+			let kill = &kills.data[i]
+			w = 0
+			while w < tmp.len:
+				tmp.data[w] = gen.data[w] | (b.live_out.data[w] & ~kill.data[w])
+				w = w + 1
+			if !bits_equal(&tmp, &b.live_in):
+				bits_copy(&b.live_in, &tmp)
+				changed = true
+			i = i - 1
+	ret

@@ -1,0 +1,28 @@
+# Spec: SPEC-types-tuples
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: tuple, multiple-results, field
+# Focus: A function gives several results as a tuple, read and set by element.
+# Pair: ng-18.scarp
+unit spec_example
+
+F divmod(a: i64, b: i64) -> (i64, i64):
+	ret (a / b, a % b)
+
+F split(x: i64) -> ((i64, i64), bool):
+	ret (divmod(x, 10), x < 0)
+
+F main() -> i32 export "main":
+	let q = divmod(17, 5)
+	if q.0 != 3 || q.1 != 2:
+		ret 1
+	let s = split(42)
+	if s.0.0 != 4 || s.0.1 != 2 || s.1:
+		ret 2
+	q.1 = 9
+	if q.0 + q.1 != 12:
+		ret 3
+	if divmod(9, 4).1 != 1:
+		ret 4
+	ret 0

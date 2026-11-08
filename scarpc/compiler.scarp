@@ -1,0 +1,611 @@
+unit
+
+# The CLI (docs/user_guide/building.md): option parsing, the compile on the scheduler, the source snapshot check,
+# diagnostic rendering, the atomic publication of outputs, trace and stats.
+
+F write(fd: i32, data: *const u8, length: usize) -> i64 extern "write"
+F mkstemp(template: *u8) -> i32 extern "mkstemp"
+F close(fd: i32) -> i32 extern "close"
+F rename_c(old: *const u8, new: *const u8) -> i32 extern "rename"
+F unlink(path: *const u8) -> i32 extern "unlink"
+F mkdir_c(path: *const u8, mode: u32) -> i32 extern "mkdir"
+F clock_gettime(clock: i32, ts: *u64) -> i32 extern "clock_gettime"
+
+# write_all writes a whole string to a file descriptor.
+F write_all(fd: i32, s: Str):
+	if s.len != 0:
+		let done: usize = 0
+		while done < s.len:
+			let n = write(fd, offset(s.data, cvt(isize, done)), s.len - done)
+			if n <= 0:
+				ret
+			done = done + cvt(usize, n)
+	ret
+
+# write_fd writes a whole string (writeFd): an error when the write fails.
+F write_fd(fd: i32, s: Str) -> Err:
+	let done: usize = 0
+	while done < s.len:
+		let n = write(fd, offset(s.data, cvt(isize, done)), s.len - done)
+		if n <= 0:
+			ret "FileWrite"
+		done = done + cvt(usize, n)
+	ret err_none()
+
+# ensure_parent_directories creates the directories of path that are missing (os.Mkdir, errors ignored).
+F ensure_parent_directories(mem: *Arena, path: Str):
+	let i: isize = 0
+	while i < slen(path):
+		if path[cvt(usize, i)] == 47 && i != 0:
+			let dir = str_sub(path, 0, i)
+			mkdir_c(cstr(mem, dir), 511)
+		i = i + 1
+	ret
+
+# now_ns is the wall clock in nanoseconds (time.Now().UnixNano()).
+F now_ns() -> u64:
+	let ts = zero([2]u64)
+	clock_gettime(0, &ts[0])
+	ret ts[0] * 1000000000 + ts[1]
+
+# write_output writes bytes to path atomically: a temporary file in the same directory, then rename. The
+# temporary file is removed unless it was renamed.
+F write_output(mem: *Arena, path: Str, bytes: Str) -> Err:
+	ensure_parent_directories(mem, path)
+	let dir = path_dir(mem, path)
+	let base = path_base(path)
+	let template = str_cat3(mem, dir, "/", str_cat(mem, base, ".scarpc-XXXXXX"))
+	if slen(dir) == 0:
+		template = str_cat(mem, base, ".scarpc-XXXXXX")
+	let tcopy = cstr(mem, template)
+	let fd = mkstemp(tcopy)
+	if fd < 0:
+		ret "FileOpen"
+	let e = write_fd(fd, bytes)
+	if err_is(e):
+		close(fd)
+		unlink(tcopy)
+		ret e
+	if close(fd) != 0:
+		unlink(tcopy)
+		ret "FileWrite"
+	if rename_c(tcopy, cstr(mem, path)) != 0:
+		unlink(tcopy)
+		ret "FileWrite"
+	ret err_none()
+
+# path_base is filepath.Base.
+F path_base(path: Str) -> Str:
+	let i = str_last_index_byte(path, 47)
+	ret str_from(path, i + 1)
+
+# samePath reports two paths that resolve to the same file.
+F same_path(mem: *Arena, left: Str, right: Str, out: *bool) -> Err:
+	*out = str_eq(absolute_path(mem, left), absolute_path(mem, right))
+	ret err_none()
+
+# absolute_path is filepath.Abs (the path itself when it cannot be made absolute).
+F absolute_path(mem: *Arena, path: Str) -> Str:
+	if slen(path) > 0 && path[0] == 47:
+		ret path_clean(mem, path)
+	ret path_clean(mem, str_cat3(mem, getwd(mem), "/", path))
+
+# ensure_not_input_alias rejects an output that is one of the program's sources.
+F ensure_not_input_alias(program: *VProgram, output: Str) -> Err:
+	let canonical = str_empty()
+	let e = realpath(program.lasting, output, &canonical)
+	if err_is(e):
+		ret err_none()
+	canonical = absolute_path(program.lasting, canonical)
+	let i: isize = 0
+	while i < program.sources.len:
+		let source = program.sources.data[i]
+		i = i + 1
+		if str_eq(canonical, source.canonical):
+			ret "OutputAliasesInput"
+	ret err_none()
+
+# verify_source_snapshot checks that every source is still the text the program was built from, unless the
+# build did (frontend_sources_checked).
+F verify_source_snapshot(program: *VProgram) -> Err:
+	if frontend_sources_checked(program) || vsources_unchanged(program.lasting, program):
+		ret err_none()
+	ret "SourceChanged"
+
+# source_position is the diagnostic position: LF ends a line, the column counts bytes from the line start.
+# Both numbers are 1-based.
+F source_position(mem: *Arena, data: Str, offset: isize) -> Str:
+	let before = str_sub(data, 0, offset)
+	let line_start = str_last_index_byte(before, 10) + 1
+	let line = str_count(before, "\n") + 1
+	let column = offset - line_start + 1
+	ret str_cat3(mem, itoa(mem, line), ":", itoa(mem, column))
+
+# diagnostic_line gives the line and column of a diagnostic as numbers (sourcePosition).
+F position_line(data: Str, offset: isize) -> isize:
+	ret str_count(str_sub(data, 0, offset), "\n") + 1
+
+F position_column(data: Str, offset: isize) -> isize:
+	let before = str_sub(data, 0, offset)
+	ret offset - (str_last_index_byte(before, 10) + 1) + 1
+
+# diagnostic_location returns the file, the byte span and the 1-based line and column of a diagnostic.
+# A diagnostic without a token sits at the start of source.
+R DiagLoc:
+	file: Str
+	start: isize
+	end: isize
+	line: isize
+	column: isize
+
+F diagnostic_location(d: *Diagnostic, source: *VSource) -> DiagLoc:
+	let token = d.token
+	if token == null:
+		ret DiagLoc{file: source.path, start: 0, end: 0, line: 1, column: 1}
+	let data = token.source.data
+	ret DiagLoc{file: token.source.path, start: token.offset, end: token.end,
+		line: position_line(data, token.offset), column: position_column(data, token.offset)}
+
+# pad_left right-aligns s in a field of width (fmt's %Nd and %Ns).
+F pad_left(mem: *Arena, s: Str, width: isize) -> Str:
+	let b = buf_new(mem)
+	let n = slen(s)
+	while n < width:
+		buf_byte(&b, 32)
+		n = n + 1
+	buf_str(&b, s)
+	ret buf_text(&b)
+
+# diagnostic_context is the source around a diagnostic: the two lines before its line, its line, and a
+# caret under its column, each line numbered. A diagnostic without a position has none.
+F diagnostic_context(mem: *Arena, d: *Diagnostic) -> Str:
+	let token = d.token
+	if token == null || token.source == null:
+		ret ""
+	let data = token.source.data
+	let line = position_line(data, token.offset)
+	let column = position_column(data, token.offset)
+	let lines = str_split(mem, data, "\n")
+	let out = buf_new(mem)
+	let n = inline imax(1, line - 2)
+	while n <= line && n <= lines.len:
+		buf_str(&out, pad_left(mem, itoa(mem, n), 6))
+		buf_str(&out, " | ")
+		buf_str(&out, lines.data[n - 1])
+		buf_byte(&out, 10)
+		n = n + 1
+	if line <= lines.len:
+		let text = lines.data[line - 1]
+		let take = imin(column - 1, slen(text))
+		let lead = buf_new(mem)
+		let k: isize = 0
+		while k < take:
+			let c = text[cvt(usize, k)]
+			if c != 9:
+				buf_byte(&lead, 32)
+			else:
+				buf_byte(&lead, 9)
+			k = k + 1
+		buf_str(&out, pad_left(mem, "", 6))
+		buf_str(&out, " | ")
+		buf_bytes_of(&out, lead.data, lead.len)
+		buf_str(&out, "^")
+		buf_byte(&out, 10)
+	ret buf_text(&out)
+
+# json_string writes a JSON string literal (the escapes of compiler.go's jsonString).
+F json_string(b: *Buf, text: Str):
+	buf_byte(b, 34)
+	let i: usize = 0
+	while i < text.len:
+		let c = text[i]
+		i = i + 1
+		if c == 34:
+			buf_str(b, "\\\"")
+		elif c == 92:
+			buf_str(b, "\\\\")
+		elif c == 10:
+			buf_str(b, "\\n")
+		elif c == 13:
+			buf_str(b, "\\r")
+		elif c == 9:
+			buf_str(b, "\\t")
+		elif c == 8:
+			buf_str(b, "\\b")
+		elif c == 12:
+			buf_str(b, "\\f")
+		elif c < 32:
+			buf_str(b, "\\u00")
+			if c < 16:
+				buf_byte(b, 48)
+			buf_hex(b, cvt(u64, c))
+		else:
+			buf_byte(b, c)
+	buf_byte(b, 34)
+	ret
+
+# trim_nul removes the trailing NUL bytes (strings.TrimRight with "\x00").
+F trim_nul(s: Str) -> Str:
+	ret str_trim_right(s, "\x00")
+
+# plain_diagnostics renders the diagnostics as "file:line:col: error E0000: message" lines.
+F diagnostics_plain(program: *VProgram, source: *VSource) -> Str:
+	let out = buf_new(program.lasting)
+	let i: isize = 0
+	while i < program.diagnostics.len:
+		let d = &program.diagnostics.data[i]
+		i = i + 1
+		let code = str_cat(program.lasting, "E", pad_zero4(program.lasting, d.code))
+		let expected = trim_nul(d.expected)
+		let actual = trim_nul(d.actual)
+		let loc = diagnostic_location(d, source)
+		let rendered = buf_new(program.lasting)
+		buf_str(&rendered, loc.file)
+		buf_byte(&rendered, 58)
+		buf_str(&rendered, itoa(program.lasting, loc.line))
+		buf_byte(&rendered, 58)
+		buf_str(&rendered, itoa(program.lasting, loc.column))
+		buf_str(&rendered, ": error ")
+		buf_str(&rendered, code)
+		buf_str(&rendered, ": ")
+		buf_str(&rendered, d.message)
+		if slen(expected) != 0:
+			buf_str(&rendered, "; expected ")
+			buf_str(&rendered, expected)
+			buf_str(&rendered, ", actual ")
+			buf_str(&rendered, actual)
+		buf_byte(&rendered, 10)
+		buf_str(&out, buf_text(&rendered))
+		buf_str(&out, diagnostic_context(program.lasting, d))
+	ret buf_text(&out)
+
+# pad_zero4 is fmt's %04d of a non-negative value.
+F pad_zero4(mem: *Arena, v: isize) -> Str:
+	let s = itoa(mem, v)
+	let b = buf_new(mem)
+	let n = slen(s)
+	while n < 4:
+		buf_byte(&b, 48)
+		n = n + 1
+	buf_str(&b, s)
+	ret buf_text(&b)
+
+# diagnostics_json renders the diagnostics as the JSON of the CLI (compiler.go diagnosticsJSON).
+F diagnostics_json(program: *VProgram, source: *VSource) -> Str:
+	let b = buf_new(program.lasting)
+	buf_str(&b, "{\"version\":1,\"diagnostics\":[")
+	let i: isize = 0
+	while i < program.diagnostics.len:
+		let d = &program.diagnostics.data[i]
+		if i > 0:
+			buf_str(&b, ",")
+		let loc = diagnostic_location(d, source)
+		buf_str(&b, "{\"severity\":\"error\",\"code\":")
+		let code = buf_new(program.lasting)
+		buf_str(&code, "E")
+		buf_str(&code, pad_zero4(program.lasting, d.code))
+		json_string(&b, buf_text(&code))
+		buf_str(&b, ",\"message\":")
+		json_string(&b, d.message)
+		buf_str(&b, ",\"file\":")
+		json_string(&b, loc.file)
+		buf_str(&b, ",\"start\":")
+		buf_str(&b, itoa(program.lasting, loc.start))
+		buf_str(&b, ",\"end\":")
+		buf_str(&b, itoa(program.lasting, loc.end))
+		buf_str(&b, ",\"offset\":")
+		buf_str(&b, itoa(program.lasting, loc.start))
+		buf_str(&b, ",\"line\":")
+		buf_str(&b, itoa(program.lasting, loc.line))
+		buf_str(&b, ",\"column\":")
+		buf_str(&b, itoa(program.lasting, loc.column))
+		buf_str(&b, ",\"expected\":")
+		json_string(&b, trim_nul(d.expected))
+		buf_str(&b, ",\"actual\":")
+		json_string(&b, trim_nul(d.actual))
+		buf_str(&b, ",\"context\":")
+		json_string(&b, diagnostic_context(program.lasting, d))
+		buf_str(&b, ",\"symbol\":")
+		if d.code == 204 && d.token != null:
+			json_string(&b, d.token.data)
+		else:
+			buf_str(&b, "null")
+		buf_str(&b, "}")
+		i = i + 1
+	buf_str(&b, "]}")
+	ret buf_text(&b)
+
+# parse_u16 parses the decimal value of the --jobs option (strconv.ParseUint with 16 bits).
+F parse_u16(text: Str, out: *u64) -> Err:
+	let digits = text
+	if str_has_prefix(digits, "+"):
+		digits = str_from(digits, 1)
+	if slen(digits) == 0:
+		ret "InvalidCharacter"
+	let i: usize = 0
+	while i < digits.len:
+		if digits[i] < 48 || digits[i] > 57:
+			ret "InvalidCharacter"
+		i = i + 1
+	let value: u64 = 0
+	i = 0
+	while i < digits.len:
+		value = value * 10 + cvt(u64, digits[i] - 48)
+		if value > 65535:
+			ret "Overflow"
+		i = i + 1
+	*out = value
+	ret err_none()
+
+# write_trace writes --trace: the compile as one span and the scheduler's tasks on their workers' tracks, in the
+# Chrome trace format (microseconds).
+F write_trace(program: *VProgram, path: Str, start: u64, end: u64) -> Err:
+	let b = buf_new(program.lasting)
+	buf_str(&b, "{\"traceEvents\":[{\"name\":\"compile\",\"ph\":\"X\",\"pid\":1,\"tid\":0,\"ts\":")
+	buf_uint(&b, start / 1000)
+	buf_str(&b, ",\"dur\":")
+	buf_uint(&b, (end - start) / 1000)
+	buf_str(&b, "}")
+	if program.scheduler != null:
+		sched_trace_events(program.lasting, program.scheduler, &b)
+	buf_str(&b, "]}\n")
+	ret write_output(program.lasting, path, buf_text(&b))
+
+# format_sources prints each source in the canonical layout (scarpc fmt).
+F format_sources(mem: *Arena, paths: Vec[Str], out_code: *isize) -> Err:
+	let program: *VProgram = null
+	let e = vcontext(mem, &program)
+	if err_is(e):
+		ret e
+	let i: isize = 0
+	while i < paths.len:
+		let path = paths.data[i]
+		i = i + 1
+		let data = str_empty()
+		let e2 = read_file(mem, path, &data)
+		if err_is(e2):
+			ret e2
+		let source = ptrcast(*VSource, arena_alloc(mem, sizeof(VSource)))
+		*source = VSource{path: path, canonical: absolute_path(mem, path), data: data, lazy: false}
+		let text = str_empty()
+		let e3 = frontend_format(program, source, &text)
+		if err_is(e3) && !is_diag(e3):
+			ret e3
+		if program.diagnostics.len != 0:
+			write_all(2, str_cat(mem, diagnostics_json(program, source), "\n"))
+			*out_code = 1
+			ret err_none()
+		write_all(1, text)
+	*out_code = 0
+	ret err_none()
+
+# Options is what the command line says (docs/user_guide/building.md).
+R Options:
+	check_only: bool
+	assembly_only: bool
+	plain: bool
+	entry: Str
+	output: Str
+	trace: Str
+	stats: bool
+	verify_debug: bool
+	jobs: isize
+	schedule_seed: u64
+	task_log: Str
+	no_cache: bool
+	verify_cache: bool
+	cache_dir: Str
+
+# default_cache_dir is --cache-dir, else $XDG_CACHE_HOME/scarpc, else $HOME/.cache/scarpc; empty (no
+# cache) when none of them is set.
+F default_cache_dir(mem: *Arena, given: Str) -> Str:
+	if slen(given) > 0:
+		ret given
+	let xdg = base::getenv_c("XDG_CACHE_HOME\0".data)
+	if xdg != null && *xdg != 0:
+		ret check::path_join(mem, base::from_cstr(xdg), "scarpc")
+	let home = base::getenv_c("HOME\0".data)
+	if home != null && *home != 0:
+		let cache = check::path_join(mem, base::from_cstr(home), ".cache")
+		build::cache_mkdir(mem, cache)
+		ret check::path_join(mem, cache, "scarpc")
+	ret str_empty()
+
+# env_verify_debug reports whether SCARPC_VERIFY_DEBUG is 1: the tests check the debug information of
+# every compile, which changes no output.
+F env_verify_debug() -> bool:
+	let value = base::getenv_c("SCARPC_VERIFY_DEBUG\0".data)
+	ret value != null && *value == 49 && *offset(value, 1) == 0
+
+# option_value is the value after the option at *i, which moves past it; MissingValue when there is none.
+F option_value(args: *Vec[Str], i: *isize, out: *Str) -> Err:
+	*i = *i + 1
+	if *i >= args.len:
+		ret "MissingValue"
+	*out = args.data[*i]
+	ret err_none()
+
+# parse_options reads the options of a compile: scarpc [check] ENTRY [-S] [-o OUT] and the options of
+# docs/user_guide/building.md.
+F parse_options(args: *Vec[Str], opt: *Options) -> Err:
+	*opt = Options{check_only: false, assembly_only: false, plain: false, entry: str_empty(), output: str_empty(),
+		trace: str_empty(), stats: false, verify_debug: env_verify_debug(), jobs: 0, schedule_seed: 0,
+		task_log: str_empty(), no_cache: false, verify_cache: false, cache_dir: str_empty()}
+	let i: isize = 0
+	while i < args.len:
+		let arg = args.data[i]
+		let e = err_none()
+		let value = str_empty()
+		if str_eq(arg, "check") && i == 0:
+			opt.check_only = true
+		elif str_eq(arg, "-S"):
+			opt.assembly_only = true
+		elif str_eq(arg, "--diagnostic-format=plain"):
+			opt.plain = true
+		elif str_eq(arg, "--diagnostic-format=json"):
+			opt.plain = false
+		elif str_eq(arg, "-o"):
+			e = option_value(args, &i, &opt.output)
+		elif str_eq(arg, "--trace"):
+			e = option_value(args, &i, &opt.trace)
+		elif str_eq(arg, "--task-log"):
+			e = option_value(args, &i, &opt.task_log)
+		elif str_eq(arg, "--cache-dir"):
+			e = option_value(args, &i, &opt.cache_dir)
+		elif str_eq(arg, "--stats"):
+			opt.stats = true
+		elif str_eq(arg, "--verify-debug"):
+			opt.verify_debug = true
+		elif str_eq(arg, "--no-cache"):
+			opt.no_cache = true
+		elif str_eq(arg, "--verify-cache"):
+			opt.verify_cache = true
+		elif str_eq(arg, "--jobs"):
+			e = option_value(args, &i, &value)
+			let jobs: u64 = 0
+			if !err_is(e):
+				e = parse_u16(value, &jobs)
+			if !err_is(e) && (jobs < 1 || jobs > 256):
+				e = "InvalidJobs"
+			opt.jobs = cvt(isize, jobs)
+		elif str_eq(arg, "--schedule-seed"):
+			e = option_value(args, &i, &value)
+			if !err_is(e):
+				e = parse_u16(value, &opt.schedule_seed)
+		elif slen(arg) != 0 && arg[0] != 45:
+			if slen(opt.entry) != 0:
+				# One entry file names the program (SPEC-module-composition).
+				ret "UnexpectedArgument"
+			opt.entry = arg
+		else:
+			ret "UnknownOption"
+		if err_is(e):
+			ret e
+		i = i + 1
+	if slen(opt.entry) == 0:
+		ret "MissingEntry"
+	ret err_none()
+
+# run dispatches the commands (fmt, the questions refs, stmt and debug, check or compile): out_code is the exit
+# status.
+F run(mem: *Arena, args: Vec[Str], out_code: *isize) -> Err:
+	*out_code = 0
+	if args.len >= 1:
+		let word = args.data[0]
+		if str_eq(word, "fmt"):
+			ret format_sources(mem, sub_args(mem, &args, 1), out_code)
+		if str_eq(word, "refs") || str_eq(word, "stmt") || str_eq(word, "debug"):
+			ret question_command(mem, word, sub_args(mem, &args, 1), out_code)
+	let opt = zero(Options)
+	let eo = parse_options(&args, &opt)
+	if err_is(eo):
+		ret eo
+	let start = now_ns()
+	let program: *VProgram = null
+	let e0 = vcontext(mem, &program)
+	if err_is(e0):
+		ret e0
+	let object = heap_buf_new()
+	let e = run_program(mem, program, &opt, start, &object, out_code)
+	# The diagnostics and the output point into the build's arenas: they go once both are written, when the
+	# memory is checked (the process's exit gives it back faster).
+	if mem_gives_back():
+		buf_free(&object)
+		frontend_free(program)
+	ret e
+
+# run_program builds the program of opt.entry, prints its diagnostics and writes its output (run). The whole
+# compile runs as tasks on the scheduler (frontend_build): Parse, Structure, Resolve, Plan, the Body of each
+# function (its check, and its code unless check) and Merge.
+F run_program(mem: *Arena, program: *VProgram, options: *Options, start: u64, object: *Buf, out_code: *isize) -> Err:
+	let opt = *options
+	let assembly = str_empty()
+	let cache_dir = str_empty()
+	if !opt.no_cache:
+		cache_dir = default_cache_dir(mem, opt.cache_dir)
+	let e3 = frontend_build(program, opt.entry, opt.jobs, opt.schedule_seed, opt.check_only, opt.assembly_only, opt.verify_debug,
+		cache_dir, opt.verify_cache, object, &assembly)
+	if slen(opt.task_log) > 0:
+		let el = write_output(mem, opt.task_log, sched_log(mem, program.scheduler))
+		if err_is(el):
+			ret el
+	if err_is(e3) && !is_diag(e3):
+		ret e3
+	let source = program.sources.data[0]
+	# The sources must still be the text the program was built from: the build compared them once its Bodies
+	# ended (SourceChanged from frontend_build); a build that stopped before has them compared here.
+	let e4 = verify_source_snapshot(program)
+	if err_is(e4):
+		ret e4
+	if program.diagnostics.len != 0:
+		if opt.plain:
+			write_all(2, diagnostics_plain(program, source))
+		else:
+			write_all(2, str_cat(mem, diagnostics_json(program, source), "\n"))
+		*out_code = 1
+		ret err_none()
+	if opt.check_only:
+		if !opt.plain:
+			write_all(2, "{\"version\":1,\"diagnostics\":[]}\n")
+		if opt.stats:
+			write_stats(mem, start)
+		ret err_none()
+	if slen(opt.output) == 0:
+		ret "MissingOutput"
+	let ef = ensure_not_input_alias(program, opt.output)
+	if err_is(ef):
+		ret ef
+	if slen(opt.trace) > 0:
+		let eg = ensure_not_input_alias(program, opt.trace)
+		if err_is(eg):
+			ret eg
+		let same = false
+		let eh = same_path(mem, opt.trace, opt.output, &same)
+		if err_is(eh):
+			ret eh
+		if same:
+			ret "OutputPathCollision"
+	let bytes = buf_text(object)
+	if opt.assembly_only:
+		bytes = assembly
+	let ei = write_output(mem, opt.output, bytes)
+	if err_is(ei):
+		ret ei
+	if slen(opt.trace) > 0:
+		let ej = write_trace(program, opt.trace, start, now_ns())
+		if err_is(ej):
+			ret ej
+	if opt.stats:
+		write_stats(mem, start)
+	ret err_none()
+
+# write_stats writes --stats: the wall time since start, and the memory taken by each kind of owner with the peak
+# held (the allocation layer).
+F write_stats(mem: *Arena, start: u64):
+	let sb = buf_new(mem)
+	buf_str(&sb, "{\"build_wall_ns\":")
+	buf_uint(&sb, now_ns() - start)
+	buf_str(&sb, ",\"memory\":")
+	mem_stats_json(&sb)
+	buf_str(&sb, "}\n")
+	write_all(1, buf_text(&sb))
+	ret
+
+# sub_args is args[from:].
+F sub_args(mem: *Arena, args: *Vec[Str], from: isize) -> Vec[Str]:
+	let out: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+	let i = from
+	while i < args.len:
+		let a = args.data[i]
+		vec_push(&out, &a)
+		i = i + 1
+	ret out
+
+# main_entry runs the CLI and reports an error by its name with status 2 (mainEntry).
+F main_entry(mem: *Arena, args: Vec[Str]) -> isize:
+	let code: isize = 0
+	let e = run(mem, args, &code)
+	if err_is(e):
+		write_all(2, str_cat3(mem, "scarpc: ", e, "\n"))
+		ret 2
+	ret code

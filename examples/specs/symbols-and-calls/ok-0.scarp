@@ -1,0 +1,15 @@
+# Spec: SPEC-call-evaluation
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: call, pointer, function, dereference
+# Focus: Dereference a function pointer to select the function storage required by call.
+# Pair: ng-0.scarp
+unit spec_example
+
+F identity(n: i32) -> i32:
+	ret n
+
+F main() -> i32 export "main":
+	let callback: *fn(i32) -> i32 = &identity
+	ret cvt(i32, (*callback)(42) - 42)

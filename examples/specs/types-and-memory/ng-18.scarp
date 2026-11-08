@@ -1,0 +1,11 @@
+# Spec: SPEC-types-tuples
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: tuple, field
+# Focus: An element index at or past the element count is an unknown field.
+# Pair: ok-8.scarp
+unit spec_example
+
+F last(t: (i64, i64)) -> i64:
+	ret t.2

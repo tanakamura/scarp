@@ -1,0 +1,12 @@
+# Spec: SPEC-expression-bool
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: bool, condition, type
+# Focus: An integer is not implicitly a bool condition.
+unit spec_example
+
+F main() -> i32 export "main":
+	if 1:
+		ret 0
+	ret 1

@@ -1,0 +1,9 @@
+# Spec: SPEC-values-constants
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: constant, literal, float
+# Focus: A C without a type takes an integer literal only.
+unit spec_example
+
+C HALF = 0.5

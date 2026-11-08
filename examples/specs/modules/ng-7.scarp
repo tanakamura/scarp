@@ -1,0 +1,15 @@
+# Spec: SPEC-module-paths
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: module, path, name-resolution
+# Focus: An unqualified child-module name does not search the parent module.
+unit spec_example
+
+mod unqualified
+
+F secret() -> i32:
+	ret 42
+
+F main() -> i32 export "main":
+	ret unqualified::read_parent()

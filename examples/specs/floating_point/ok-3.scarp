@@ -1,0 +1,30 @@
+# Spec: SPEC-float-nan
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: float, nan, comparison
+# Focus: With a NaN operand != is true and every other comparison false, as a branch and as a value.
+unit spec_example
+
+F main() -> i32 export "main":
+	let zero: f64 = 0.0
+	let n: f64 = zero / zero
+	let one: f64 = 1.0
+	let two: f64 = 2.0
+	if n == n || n < one || n <= one || n > one || n >= one:
+		ret 1
+	if one < n || one <= n || one > n || one >= n || one == n:
+		ret 2
+	if !(n != n):
+		ret 3
+	let values: bool = n == n || n < one || n <= one || n > one || n >= one || !(n != one)
+	if values:
+		ret 4
+	if !(one < two) || !(one <= one) || !(two > one) || !(one >= one) || !(one == one) || !(one != two):
+		ret 5
+	if two < one || two <= one || one > two || one >= two || one == two || one != one:
+		ret 6
+	let ordered: bool = one < two && one <= one && two > one && one >= one && one == one && one != two
+	if !ordered:
+		ret 7
+	ret 0

@@ -1,0 +1,11 @@
+# Spec: SPEC-call-evaluation
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: call, pointer, function, dereference
+# Focus: call does not implicitly dereference a function pointer.
+# Pair: ok-0.scarp
+unit spec_example
+
+F invoke(callback: *fn(i32) -> i32) -> i32:
+	ret callback(42)

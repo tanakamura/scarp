@@ -1,0 +1,12 @@
+# Spec: SPEC-module-composition
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: module, source, fragment, private
+# Focus: source fragments share private declarations within one module.
+unit spec_example
+
+source helper
+
+F main() -> i32 export "main":
+	ret cvt(i32, fragment_value() - 42)

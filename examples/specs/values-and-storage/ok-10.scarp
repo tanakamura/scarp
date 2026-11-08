@@ -1,0 +1,21 @@
+# Spec: SPEC-values-constants
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: constant, literal, array, integer
+# Focus: The name of a C without a type is the integer literal: it takes the type of each position, folds with literals, and counts an array.
+unit spec_example
+
+C N = 4
+C BIG = 300
+
+F main() -> i32 export "main":
+	let small: u8 = N * 2
+	let wide: u16 = BIG
+	let negative: i32 = -N
+	let a: [N]u32 = zero([N]u32)
+	if small != 8 || wide != 300 || negative != -4 || sizeof([N]u32) != 16:
+		ret 1
+	if a[N - 1] != 0:
+		ret 2
+	ret 0

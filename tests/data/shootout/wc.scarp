@@ -1,0 +1,39 @@
+# Wc (Great Computer Language Shootout's wc), on text made in memory: the lines, words and bytes, one byte at a
+# time.
+unit wc
+
+C BYTES: i64 = 100000000
+
+F main() -> i32 export "main":
+	let alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789     \n\n"
+	let text: *u8 = ptrcast(*u8, malloc(cvt(usize, BYTES)))
+	let state: u64 = 2463534242
+	let i: i64 = 0
+	while i < BYTES:
+		state = state ^ state << 13
+		state = state ^ state >> 7
+		state = state ^ state << 17
+		text[i] = cvt(u8, alphabet[state >> 32 % 69])
+		i = i + 1
+	let lines: i64 = 0
+	let words: i64 = 0
+	let in_word: bool = false
+	i = 0
+	while i < BYTES:
+		# 10 is a newline, 32 a space, 9 a tab.
+		let c: u8 = text[i]
+		if c == 10:
+			lines = lines + 1
+		if c == 32 || c == 10 || c == 9:
+			in_word = false
+		elif !in_word:
+			in_word = true
+			words = words + 1
+		i = i + 1
+	printf("%lld %lld %lld\n\0".data, lines, words, BYTES)
+	free(ptrcast(*void, text))
+	ret 0
+
+F printf(format: *const char, ...) -> i32 extern "printf"
+F malloc(bytes: usize) -> *void extern "malloc"
+F free(memory: *void) extern "free"

@@ -1,0 +1,14 @@
+# Spec: SPEC-module-paths
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: module, path, super
+# Focus: super cannot resolve above the program root.
+# Pair: ok-6.scarp
+unit spec_example
+
+F secret() -> i32:
+	ret 42
+
+F main() -> i32 export "main":
+	ret super::secret()

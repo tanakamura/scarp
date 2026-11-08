@@ -1,0 +1,14 @@
+# Spec: SPEC-attribute-inline
+# Kind: program
+# Expect: trap
+# Syntax: accept
+# Tags: inline, attribute, trap, bounds
+# Focus: A run-time check in an expansion traps as in the call.
+unit spec_example
+
+F pick(s: []i64, i: u64) -> i64 attr(inline):
+	ret s[i]
+
+F main() -> i32 export "main":
+	let s = []i64{1, 2}
+	ret cvt(i32, inline pick(s, 2))

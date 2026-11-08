@@ -1,0 +1,11 @@
+# Spec: SPEC-float-conversions
+# Kind: program
+# Expect: trap
+# Syntax: accept
+# Tags: float, cvt, nan, trap
+# Focus: Converting NaN to an integer traps.
+unit spec_example
+
+F main() -> i32 export "main":
+	let invalid: i32 = cvt(i32, cvt(f64, nan), rtz)
+	ret 0

@@ -1,0 +1,28 @@
+# Spec: SPEC-memory-pointers
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: pointer, alias, load, store
+# Focus: A read through a pointer sees the last write to its place, made through another pointer or in a call.
+unit spec_example
+
+R Cell:
+	value: i64
+
+F bump(cell: *Cell):
+	cell.value = cell.value + 10
+	ret
+
+F main() -> i32 export "main":
+	let cell: Cell = Cell{value: 0}
+	let p: *Cell = &cell
+	let q: *Cell = &cell
+	p.value = 1
+	q.value = 2
+	if p.value != 2:
+		ret 1
+	p.value = 3
+	bump(q)
+	if p.value != 13:
+		ret 2
+	ret 0

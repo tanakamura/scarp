@@ -1,0 +1,39 @@
+# Spec: SPEC-symbol-data
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: data, global, storage, zero, literal, lifetime
+# Focus: A V the program defines starts as zero or as its literal, and keeps what any function writes for the whole program.
+# Pair: ng-1.scarp
+unit spec_example
+
+R Point:
+	x: i64
+	y: f64
+
+V hits: i64
+V start: i64 = -3
+V scale: f64 = 2.5
+V on: bool = true
+V last: *i64
+V points: [4]Point
+V level: u8 = 200
+
+F hit(n: i64):
+	hits = hits + n
+	last = &hits
+
+F main() -> i32 export "main":
+	if hits != 0 || last != null || points[3].x != 0 || points[3].y != 0.0:
+		ret 1
+	if start != -3 || scale != 2.5 || !on || level != 200:
+		ret 2
+	hit(4)
+	hit(start)
+	if hits != 1 || *last != 1:
+		ret 3
+	points[1].y = scale
+	let p = &points[1]
+	if p.y != 2.5:
+		ret 4
+	ret 0

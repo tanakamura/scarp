@@ -1,0 +1,12 @@
+# Spec: SPEC-static-if
+# Kind: fixture-entry
+# Syntax: accept
+# Tags: module, fixture
+# Focus: Supporting declarations; load only through the numbered entry that needs them.
+unit sif_fast
+
+C SCALE = 10
+
+static_if SCALE == 10 && super::FAST == 1:
+	pub F speed() -> i32:
+		ret 1000

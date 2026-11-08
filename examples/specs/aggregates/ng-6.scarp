@@ -1,0 +1,14 @@
+# Spec: SPEC-aggregate-fields
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: field, pointer, dereference
+# Focus: A field follows only a pointer to a record or slice.
+# Pair: ok-7.scarp
+unit spec_example
+
+R Pair:
+	f: i32
+
+F read(p: *i32) -> i32:
+	ret p.f

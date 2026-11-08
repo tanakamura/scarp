@@ -1,0 +1,20 @@
+# Spec: SPEC-types-enums
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: enum, variant
+# Focus: A variant without data takes no argument.
+# Pair: ok-4.scarp
+unit spec_example
+
+R Rect:
+	w: i64
+	h: i64
+
+E Shape:
+	RECT(Rect)
+	CIRCLE(i64)
+	EMPTY
+
+F f() -> Shape:
+	ret Shape::EMPTY(1)

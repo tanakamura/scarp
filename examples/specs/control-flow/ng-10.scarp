@@ -1,0 +1,26 @@
+# Spec: SPEC-flow-match
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: match, case
+# Focus: A variant has one case.
+# Pair: ok-9.scarp
+unit spec_example
+
+R Rect:
+	w: i64
+	h: i64
+
+E Shape:
+	RECT(Rect)
+	CIRCLE(i64)
+	EMPTY
+
+F f(s: Shape):
+	match s:
+		case Shape::EMPTY:
+			ret
+		case Shape::EMPTY:
+			ret
+		else:
+			ret

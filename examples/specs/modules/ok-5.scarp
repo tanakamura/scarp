@@ -1,0 +1,14 @@
+# Spec: SPEC-module-use
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: module, use, alias
+# Focus: A module alias resolves the original child module and its public function.
+# Pair: ng-5.scarp
+unit spec_example
+
+mod child
+use self::child as c
+
+F main() -> i32 export "main":
+	ret cvt(i32, c::public_value() - 42)

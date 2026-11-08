@@ -1,0 +1,11 @@
+# Spec: SPEC-flow-reachability
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: reachability, name, ret
+# Focus: Unreachable code still undergoes name and type checks.
+unit spec_example
+
+F main() -> i32 export "main":
+	ret 0
+	ret absent

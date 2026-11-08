@@ -1,0 +1,12 @@
+# Spec: SPEC-values-bindings
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: let, value, get
+# Focus: Use a let value directly.
+# Pair: ng-1.scarp
+unit spec_example
+
+F main() -> i32 export "main":
+	let n: i32 = 42
+	ret cvt(i32, n - 42)

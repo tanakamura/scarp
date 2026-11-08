@@ -1,0 +1,9 @@
+# Spec: SPEC-module-visibility
+# Kind: fixture-entry
+# Syntax: accept
+# Tags: module, fixture
+# Focus: Supporting declarations; load only through the numbered entry that needs them.
+unit sibling
+
+pub F read_private() -> i32:
+	ret super::child::private_value()

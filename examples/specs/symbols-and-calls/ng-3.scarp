@@ -1,0 +1,14 @@
+# Spec: SPEC-call-variadic
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: call, extern, variadic, literal, null
+# Focus: A further argument needs a type that C receives; null has none there.
+# Pair: ok-3.scarp
+unit spec_example
+
+F printf(format: *const char, ...) -> i32 extern "printf"
+
+F main() -> i32 export "main":
+	printf("%p\n\0".data, null)
+	ret 0

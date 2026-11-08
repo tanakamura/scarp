@@ -1,0 +1,13 @@
+# Spec: SPEC-values-access
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: storage, pointer, get, dereference
+# Focus: Dereference reads a pointer held in storage.
+# Pair: ng-4.scarp
+unit spec_example
+
+F main() -> i32 export "main":
+	let n: i32 = 42
+	let pointer: *i32 = &n
+	ret cvt(i32, *pointer - 42)

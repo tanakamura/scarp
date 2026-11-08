@@ -1,0 +1,43 @@
+unit memory_test
+
+F malloc(p0: u64) -> *u8 extern "malloc"
+F free(p0: *u8) extern "free"
+F scarp_print_i64(p0: i64) extern "scarp_print_i64"
+F scarp_newline() extern "scarp_newline"
+F scarp_test_invoke(p0: *fn(i64) -> i64, p1: i64) -> i64 extern "scarp_test_invoke"
+
+F f10(p0: i64) -> i64:
+	let v0: i64 = p0
+	ret v0 + 5
+
+F main() -> i64 export "main":
+	let v0: *u8 = malloc(64)
+	*ptrcast(*i64, offset(v0, 0)) = -9223372036854775808
+	scarp_print_i64(*ptrcast(*i64, offset(v0, 0)))
+	scarp_newline()
+	*ptrcast(*u16, offset(v0, 1)) = 65535
+	scarp_print_i64(cvt(i64, *ptrcast(*u16, offset(v0, 1))))
+	scarp_newline()
+	*ptrcast(*i16, offset(v0, 3)) = -12345
+	scarp_print_i64(cvt(i64, *ptrcast(*i16, offset(v0, 3))))
+	scarp_newline()
+	*ptrcast(*i32, offset(v0, 8)) = -2000000000
+	scarp_print_i64(cvt(i64, *ptrcast(*i32, offset(v0, 8))))
+	scarp_newline()
+	*ptrcast(*u32, offset(v0, 16)) = 4294967295
+	scarp_print_i64(cvt(i64, *ptrcast(*u32, offset(v0, 16))))
+	scarp_newline()
+	*ptrcast(**u8, offset(v0, 24)) = bytes("ABC\0Z")
+	scarp_print_i64(cvt(i64, *ptrcast(*u8, offset(*ptrcast(**u8, offset(v0, 24)), 4))))
+	scarp_newline()
+	*ptrcast(*i8, offset(v0, 40)) = -128
+	scarp_print_i64(cvt(i64, *ptrcast(*i8, offset(v0, 40))))
+	scarp_newline()
+	scarp_print_i64(scarp_test_invoke(&f10, 37))
+	scarp_newline()
+	free(v0)
+	free(null)
+	ret 0
+
+F bytes(value: []const char) -> *u8:
+	ret ptrcast(*u8, value.data)

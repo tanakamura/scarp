@@ -1,0 +1,28 @@
+# Spec: SPEC-types-generics
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: generic, record, recursion
+# Focus: A generic record may name itself through a pointer, and a generic function may call another with its own parameter.
+unit spec_example
+
+R Node[K, V]:
+	key: *K
+	value: *V
+	next: *Node[K, V]
+
+F last[K, V](n: *Node[K, V]) -> *Node[K, V]:
+	if n.next == null:
+		ret n
+	ret last(n.next)
+
+F value_of_last[K, V](n: *Node[K, V]) -> *V:
+	ret last(n).value
+
+F main() -> i32 export "main":
+	let k: i32 = 1
+	let v: i64 = 42
+	let w: i64 = 0
+	let tail: Node[i32, i64] = Node{key: &k, value: &v, next: null}
+	let head: Node[i32, i64] = Node{key: &k, value: &w, next: &tail}
+	ret cvt(i32, *value_of_last(&head) - 42)

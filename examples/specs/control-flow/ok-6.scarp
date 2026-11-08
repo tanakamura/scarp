@@ -1,0 +1,32 @@
+# Spec: SPEC-flow-match
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: match, copy
+# Focus: Matching a value binds a copy of the datum.
+# Pair: ng-7.scarp
+unit spec_example
+
+R Rect:
+	w: i64
+	h: i64
+
+E Shape:
+	RECT(Rect)
+	CIRCLE(i64)
+	EMPTY
+
+F main() -> i32 export "main":
+	let s = Shape::RECT(Rect{w: 2, h: 3})
+	match s:
+		case Shape::RECT(r):
+			r.w = 100
+		else:
+			ret 1
+	match s:
+		case Shape::RECT(r):
+			if r.w != 2:
+				ret 2
+		else:
+			ret 3
+	ret 0

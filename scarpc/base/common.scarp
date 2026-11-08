@@ -1,0 +1,1575 @@
+unit
+
+# Port of bootstrap/go/frontend/common.go plus the library the port needs in place of the Go
+# standard library: strings (Str), growable vectors (Vec), byte builders (Buf), output, files.
+
+pub T Str = []const char
+pub T Err = []const char
+pub T BytePtr = *u8
+
+pub F malloc(bytes: usize) -> *void extern "malloc"
+pub F calloc(count: usize, size: usize) -> *void extern "calloc"
+pub F realloc(memory: *void, bytes: usize) -> *void extern "realloc"
+pub F free(memory: *void) extern "free"
+pub F mmap(addr: *void, length: usize, prot: i32, flags: i32, fd: i32, at: i64) -> *u8 extern "mmap"
+pub F munmap(addr: *u8, length: usize) -> i32 extern "munmap"
+pub F madvise(addr: *u8, length: usize, advice: i32) -> i32 extern "madvise"
+pub F memcpy(dst: *u8, src: *const u8, count: usize) -> *u8 extern "memcpy"
+pub F memcmp(a: *const u8, b: *const u8, count: usize) -> i32 extern "memcmp"
+pub F memset(dst: *u8, value: i32, count: usize) -> *u8 extern "memset"
+pub F pthread_create(thread: *u64, attr: *void, start: *fn(*void) -> *void, arg: *void) -> i32 extern "pthread_create"
+pub F pthread_join(thread: u64, result: **void) -> i32 extern "pthread_join"
+pub F pthread_mutex_init(mutex: *void, attr: *void) -> i32 extern "pthread_mutex_init"
+pub F pthread_mutex_lock(mutex: *void) -> i32 extern "pthread_mutex_lock"
+pub F pthread_mutex_unlock(mutex: *void) -> i32 extern "pthread_mutex_unlock"
+pub F pthread_mutexattr_init(attr: *void) -> i32 extern "pthread_mutexattr_init"
+pub F pthread_mutexattr_settype(attr: *void, kind: i32) -> i32 extern "pthread_mutexattr_settype"
+pub F pthread_cond_init(cond: *void, attr: *void) -> i32 extern "pthread_cond_init"
+pub F pthread_cond_wait(cond: *void, mutex: *void) -> i32 extern "pthread_cond_wait"
+pub F pthread_cond_broadcast(cond: *void) -> i32 extern "pthread_cond_broadcast"
+pub F pthread_cond_signal(cond: *void) -> i32 extern "pthread_cond_signal"
+pub F sysconf(name: i32) -> i64 extern "sysconf"
+pub F write(fd: i32, data: *const u8, length: usize) -> i64 extern "write"
+pub F read(fd: i32, data: *u8, length: usize) -> i64 extern "read"
+pub F exit(status: i32) attr(noreturn) extern "exit"
+pub F fopen(path: *const u8, mode: *const u8) -> *void extern "fopen"
+pub F fread(data: *u8, size: usize, count: usize, file: *void) -> usize extern "fread"
+pub F fclose(file: *void) -> i32 extern "fclose"
+pub F stat_path(path: *const u8, info: *u64) -> i32 extern "stat"
+pub F realpath_c(path: *const u8, resolved: *u8) -> *u8 extern "realpath"
+pub F getcwd_c(buffer: *u8, size: usize) -> *u8 extern "getcwd"
+pub F getenv_c(name: *const u8) -> *u8 extern "getenv"
+pub F strlen_c(s: *const u8) -> usize extern "strlen"
+pub F fseek_c(file: *void, offset: i64, whence: i32) -> i32 extern "fseek"
+pub F ftell_c(file: *void) -> i64 extern "ftell"
+
+# The error of a Go function: an empty Err is nil; a non-empty one is the named error.
+pub C ERR_DIAGNOSTIC_NAME: usize = 10
+
+pub F err_none() -> Err:
+	let e = zero(Err)
+	ret e
+
+pub F err_is(e: Err) -> bool:
+	ret e.len != 0
+
+pub F str_eq(a: Str, b: Str) -> bool:
+	if a.len != b.len:
+		ret false
+	if a.len == 0:
+		ret true
+	ret memcmp(a.data, b.data, a.len) == 0
+
+pub F slen(s: Str) -> isize:
+	ret cvt(isize, s.len)
+
+# substring of s from start (inclusive) to end (exclusive); both checked by the caller.
+pub F str_sub(s: Str, start: isize, end: isize) -> Str:
+	ret subslice(s, cvt(usize, start), cvt(usize, end))
+
+pub F str_from(s: Str, start: isize) -> Str:
+	ret subslice(s, cvt(usize, start), s.len)
+
+pub F str_at(s: Str, i: isize) -> u8:
+	ret s[cvt(usize, i)]
+
+pub F str_empty() -> Str:
+	let s = ""
+	ret s
+
+# The functions that make a string take the arena it goes to first.
+pub F str_cat(arena: *Arena, a: Str, b: Str) -> Str:
+	let total = a.len + b.len
+	let out = arena_alloc(arena, total + 1)
+	if a.len > 0:
+		memcpy(out, a.data, a.len)
+	if b.len > 0:
+		memcpy(offset(out, cvt(isize, a.len)), b.data, b.len)
+	let made = []const char{len: total, data: ptrcast(*const char, out)}
+	ret made
+
+pub F str_cat3(arena: *Arena, a: Str, b: Str, c: Str) -> Str:
+	let total = a.len + b.len + c.len
+	let out = arena_alloc(arena, total + 1)
+	if a.len > 0:
+		memcpy(out, a.data, a.len)
+	if b.len > 0:
+		memcpy(offset(out, cvt(isize, a.len)), b.data, b.len)
+	if c.len > 0:
+		memcpy(offset(out, cvt(isize, a.len + b.len)), c.data, c.len)
+	let made = []const char{len: total, data: ptrcast(*const char, out)}
+	ret made
+
+pub F str_dup(arena: *Arena, s: Str) -> Str:
+	let out = arena_alloc(arena, s.len + 1)
+	if s.len > 0:
+		memcpy(out, s.data, s.len)
+	let made = []const char{len: s.len, data: ptrcast(*const char, out)}
+	ret made
+
+pub F str_index_byte(s: Str, c: u8) -> isize:
+	let i: usize = 0
+	while i < s.len:
+		if s[i] == c:
+			ret cvt(isize, i)
+		i = i + 1
+	ret -1
+
+pub F str_last_index_byte(s: Str, c: u8) -> isize:
+	let i = cvt(isize, s.len) - 1
+	while i >= 0:
+		if s[cvt(usize, i)] == c:
+			ret i
+		i = i - 1
+	ret -1
+
+pub F str_has_prefix(s: Str, prefix: Str) -> bool:
+	if s.len < prefix.len:
+		ret false
+	if prefix.len == 0:
+		ret true
+	ret memcmp(s.data, prefix.data, prefix.len) == 0
+
+pub F str_has_suffix(s: Str, suffix: Str) -> bool:
+	if s.len < suffix.len:
+		ret false
+	if suffix.len == 0:
+		ret true
+	ret memcmp(offset(ptrcast(*u8, s.data), cvt(isize, s.len - suffix.len)), suffix.data, suffix.len) == 0
+
+pub F str_trim_prefix(s: Str, prefix: Str) -> Str:
+	if str_has_prefix(s, prefix):
+		ret str_from(s, slen(prefix))
+	ret s
+
+pub F str_trim_suffix(s: Str, suffix: Str) -> Str:
+	if str_has_suffix(s, suffix):
+		ret str_sub(s, 0, slen(s) - slen(suffix))
+	ret s
+
+# str_index finds the first occurrence of pattern in s, or -1.
+pub F str_index(s: Str, pattern: Str) -> isize:
+	if pattern.len == 0:
+		ret 0
+	if s.len < pattern.len:
+		ret -1
+	let i: usize = 0
+	while i + pattern.len <= s.len:
+		if s[i] == pattern[0] && memcmp(offset(ptrcast(*u8, s.data), cvt(isize, i)), pattern.data, pattern.len) == 0:
+			ret cvt(isize, i)
+		i = i + 1
+	ret -1
+
+pub F str_contains(s: Str, pattern: Str) -> bool:
+	ret str_index(s, pattern) >= 0
+
+pub F str_count(s: Str, pattern: Str) -> isize:
+	if pattern.len == 0:
+		ret slen(s) + 1
+	let n: isize = 0
+	let rest = s
+	while true:
+		let at = str_index(rest, pattern)
+		if at < 0:
+			break
+		n = n + 1
+		rest = str_from(rest, at + slen(pattern))
+	ret n
+
+# str_trim_space trims the ASCII white space of Go's strings.TrimSpace.
+pub F str_trim_space(s: Str) -> Str:
+	let start: usize = 0
+	let end = s.len
+	while start < end && is_space(s[start]):
+		start = start + 1
+	while end > start && is_space(s[end - 1]):
+		end = end - 1
+	ret subslice(s, cvt(usize, start), cvt(usize, end))
+
+pub F is_space(c: u8) -> bool:
+	ret c == 32 || (c >= 9 && c <= 13)
+
+# str_trim_right trims the bytes in cutset from the end.
+pub F str_trim_right(s: Str, cutset: Str) -> Str:
+	let end = slen(s)
+	while end > 0 && str_index_byte(cutset, s[cvt(usize, end - 1)]) >= 0:
+		end = end - 1
+	ret str_sub(s, 0, end)
+
+# str_split splits s around each occurrence of sep (sep non-empty), like strings.Split.
+pub F str_split(arena: *Arena, s: Str, sep: Str) -> Vec[Str]:
+	let out: Vec[Str] = vec_new(arena, cvt(isize, sizeof(Str)))
+	let rest = s
+	while true:
+		let at = str_index(rest, sep)
+		if at < 0:
+			let last = rest
+			vec_push(&out, &last)
+			break
+		let piece = str_sub(rest, 0, at)
+		vec_push(&out, &piece)
+		rest = str_from(rest, at + slen(sep))
+	ret out
+
+# str_join joins parts with sep.
+pub F str_join(arena: *Arena, parts: *Vec[Str], sep: Str) -> Str:
+	let out = buf_new(arena)
+	let i: isize = 0
+	while i < parts.len:
+		if i > 0:
+			buf_str(&out, sep)
+		buf_str(&out, parts.data[i])
+		i = i + 1
+	ret buf_text(&out)
+
+pub F str_join_one(sep: Str, a: Str) -> Str:
+	ret a
+
+# Lexicographic comparison as Go's string ordering: negative, zero or positive.
+pub F str_cmp(a: Str, b: Str) -> i32:
+	let n = a.len
+	if b.len < n:
+		n = b.len
+	let i: usize = 0
+	while i < n:
+		if a[i] != b[i]:
+			if a[i] < b[i]:
+				ret -1
+			ret 1
+		i = i + 1
+	if a.len < b.len:
+		ret -1
+	if a.len > b.len:
+		ret 1
+	ret 0
+
+# Byte builder (strings.Builder and []byte appends). Like a vector, it grows in its arena (buf_new), or on the heap
+# (heap_buf_new), where its owner gives it back with buf_free.
+pub R Buf:
+	data: *u8
+	len: isize
+	cap: isize
+	arena: *Arena
+
+pub F buf_new(arena: *Arena) -> Buf:
+	ret Buf{data: null, len: 0, cap: 0, arena: arena}
+
+pub F heap_buf_new() -> Buf:
+	ret Buf{data: null, len: 0, cap: 0, arena: &heap_owner}
+
+pub F buf_reserve(b: *Buf, extra: isize):
+	if b.len + extra <= b.cap:
+		ret
+	let ncap = b.cap * 2 + 16
+	if ncap < b.len + extra:
+		ncap = b.len + extra
+	# The bytes past len stay zero.
+	if b.arena == &heap_owner:
+		b.data = mem_regrow(MEM_HEAP, b.data, cvt(usize, b.cap + 1), cvt(usize, ncap + 1))
+	else:
+		let grown = arena_alloc(inline owner_of(b.arena), cvt(usize, ncap + 1))
+		if b.len > 0:
+			memcpy(grown, b.data, cvt(usize, b.len))
+		b.data = grown
+	b.cap = ncap
+	ret
+
+# buf_free gives back a heap buffer's bytes; the buffer is empty after.
+pub F buf_free(b: *Buf):
+	if b.arena == &heap_owner && b.data != null:
+		mem_give(MEM_HEAP, b.data, cvt(usize, b.cap + 1))
+	b.data = null
+	b.len = 0
+	b.cap = 0
+	ret
+
+pub F buf_byte(b: *Buf, c: u8):
+	buf_reserve(b, 1)
+	*offset(b.data, b.len) = c
+	b.len = b.len + 1
+	ret
+
+pub F buf_str(b: *Buf, s: Str):
+	buf_reserve(b, slen(s))
+	if s.len > 0:
+		memcpy(offset(b.data, b.len), s.data, s.len)
+	b.len = b.len + slen(s)
+	ret
+
+pub F buf_text(b: *Buf) -> Str:
+	let made = []const char{len: cvt(usize, b.len), data: ptrcast(*const char, b.data)}
+	ret made
+
+pub F buf_bytes_of(b: *Buf, data: *const u8, n: isize):
+	buf_reserve(b, n)
+	if n > 0:
+		memcpy(offset(b.data, b.len), data, cvt(usize, n))
+	b.len = b.len + n
+	ret
+
+pub F buf_int(b: *Buf, value: i64):
+	if value < 0:
+		buf_byte(b, 45)
+		buf_uint(b, cvt(u64, 0 - value))
+	else:
+		buf_uint(b, cvt(u64, value))
+	ret
+
+pub F buf_uint(b: *Buf, value: u64):
+	let digits = zero([24]u8)
+	let n: usize = 0
+	let v = value
+	while true:
+		digits[n] = cvt(u8, 48 + v % 10)
+		n = n + 1
+		v = v / 10
+		if v == 0:
+			break
+	while n > 0:
+		n = n - 1
+		buf_byte(b, digits[n])
+	ret
+
+# buf_hex writes value in lower-case hex without a prefix.
+pub F buf_hex(b: *Buf, value: u64):
+	let digits = zero([24]u8)
+	let n: usize = 0
+	let v = value
+	while true:
+		let d = v % 16
+		if d < 10:
+			digits[n] = cvt(u8, 48 + d)
+		else:
+			digits[n] = cvt(u8, 87 + d)
+		n = n + 1
+		v = v / 16
+		if v == 0:
+			break
+	while n > 0:
+		n = n - 1
+		buf_byte(b, digits[n])
+	ret
+
+# Decimal text of an isize, as strconv.Itoa.
+pub F itoa(arena: *Arena, value: i64) -> Str:
+	let b = buf_new(arena)
+	buf_int(&b, value)
+	ret buf_text(&b)
+
+pub F utoa(arena: *Arena, value: u64) -> Str:
+	let b = buf_new(arena)
+	buf_uint(&b, value)
+	ret buf_text(&b)
+
+# The allocation layer (scarpc_v1_fastcompile_design.md, "memory"): the only caller of malloc, realloc and free.
+# It counts, for each kind of owner, the bytes taken and the bytes not given back yet. --check-leaks checks that
+# nothing is held when a run ends; --poison-free fills what is given back with POISON_BYTE, so that a use after
+# it reads a broken value.
+pub C MEM_PROGRAM: isize = 0
+pub C MEM_TASK: isize = 1
+pub C MEM_SHARED: isize = 2
+pub C MEM_HEAP: isize = 3
+pub C POISON_BYTE: i32 = 165
+
+# MemoryLayer: held and taken are by kind (MEM_*); live is what is held in all, peak its largest value. They are
+# counted only when counting (--check-leaks, --stats read them): the count takes a lock every thread shares. give_back:
+# what a command holds at its end is given back (--check-leaks, --poison-free); otherwise the process's exit does it.
+pub R MemoryLayer:
+	lock: Mutex
+	poison: bool
+	give_back: bool
+	counting: bool
+	held: [4]i64
+	taken: [4]i64
+	live: i64
+	peak: i64
+
+V memory_layer: MemoryLayer
+
+F pthread_self() -> u64 extern "pthread_self"
+
+pub F mem_set_poison(on: bool):
+	memory_layer.poison = on
+	ret
+
+pub F mem_set_give_back(on: bool):
+	memory_layer.give_back = on
+	ret
+
+pub F mem_gives_back() -> bool:
+	ret memory_layer.give_back
+
+# mem_set_counting turns the counts on, before anything is taken.
+pub F mem_set_counting(on: bool):
+	memory_layer.counting = on
+	ret
+
+pub F mem_count(kind: isize, bytes: i64):
+	if !memory_layer.counting:
+		ret
+	mutex_lock(&memory_layer.lock)
+	memory_layer.held[cvt(usize, kind)] = memory_layer.held[cvt(usize, kind)] + bytes
+	if bytes > 0:
+		memory_layer.taken[cvt(usize, kind)] = memory_layer.taken[cvt(usize, kind)] + bytes
+	memory_layer.live = memory_layer.live + bytes
+	if memory_layer.live > memory_layer.peak:
+		memory_layer.peak = memory_layer.live
+	mutex_unlock(&memory_layer.lock)
+	ret
+
+# mem_take returns bytes of zeroed memory of the kind; mem_give gives them back.
+pub F mem_take(kind: isize, bytes: usize) -> *u8:
+	let p = ptrcast(*u8, calloc(1, bytes))
+	if p == null:
+		fatal("out of memory")
+	mem_count(kind, cvt(i64, bytes))
+	ret p
+
+pub F mem_give(kind: isize, p: *u8, bytes: usize):
+	if p == null:
+		ret
+	if memory_layer.poison:
+		memset(p, POISON_BYTE, bytes)
+	free(ptrcast(*void, p))
+	mem_count(kind, 0 - cvt(i64, bytes))
+	ret
+
+# mem_map returns bytes (a multiple of 2 MB) of zeroed memory of the kind, mapped from the kernel on huge pages
+# where it has them: a page fault then fills 2 MB instead of 4 KB. mem_unmap gives them back.
+pub F mem_map(kind: isize, bytes: usize) -> *u8:
+	# PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS.
+	let p = mmap(null, bytes, 3, 34, -1, 0)
+	# A failed mmap gives MAP_FAILED, an address no page starts at: madvise (MADV_NORMAL) fails on it, and
+	# succeeds on any mapping.
+	if madvise(p, bytes, 0) != 0:
+		fatal("out of memory")
+	# MADV_HUGEPAGE; without huge pages the memory is the same, in small pages.
+	madvise(p, bytes, 14)
+	mem_count(kind, cvt(i64, bytes))
+	ret p
+
+pub F mem_unmap(kind: isize, p: *u8, bytes: usize):
+	munmap(p, bytes)
+	mem_count(kind, 0 - cvt(i64, bytes))
+	ret
+
+# mem_regrow moves bytes old of p to a block of bytes new (zeroed past old), and gives p back.
+pub F mem_regrow(kind: isize, p: *u8, old: usize, new: usize) -> *u8:
+	let fresh = mem_take(kind, new)
+	if p != null:
+		if old > 0:
+			memcpy(fresh, p, umin(old, new))
+		mem_give(kind, p, old)
+	ret fresh
+
+pub F umin(a: usize, b: usize) -> usize:
+	if a < b:
+		ret a
+	ret b
+
+# mem_held is what is not given back yet, in all.
+pub F mem_held() -> i64:
+	mutex_lock(&memory_layer.lock)
+	let live = memory_layer.live
+	mutex_unlock(&memory_layer.lock)
+	ret live
+
+# mem_snapshot copies the counts, so that they are written without the lock (writing may take memory).
+pub F mem_snapshot() -> MemoryLayer:
+	mutex_lock(&memory_layer.lock)
+	let copy = memory_layer
+	mutex_unlock(&memory_layer.lock)
+	ret copy
+
+# mem_stats_json writes the bytes taken by kind and the peak held, as a JSON object.
+pub F mem_stats_json(b: *Buf):
+	let m = mem_snapshot()
+	buf_str(b, "{\"program\":")
+	buf_int(b, m.taken[0])
+	buf_str(b, ",\"task\":")
+	buf_int(b, m.taken[1])
+	buf_str(b, ",\"shared\":")
+	buf_int(b, m.taken[2])
+	buf_str(b, ",\"heap\":")
+	buf_int(b, m.taken[3])
+	buf_str(b, ",\"peak\":")
+	buf_int(b, m.peak)
+	buf_str(b, "}")
+	ret
+
+# mem_report writes what each kind holds of what it took, and the peak.
+pub F mem_report(b: *Buf):
+	let m = mem_snapshot()
+	let names = zero([4]Str)
+	names[0] = "program"
+	names[1] = "task"
+	names[2] = "shared"
+	names[3] = "heap"
+	let k: usize = 0
+	while k < 4:
+		if k > 0:
+			buf_str(b, ", ")
+		buf_str(b, names[k])
+		buf_str(b, " ")
+		buf_int(b, m.held[k])
+		buf_str(b, " of ")
+		buf_int(b, m.taken[k])
+		k = k + 1
+	buf_str(b, " bytes held of taken; peak ")
+	buf_int(b, m.peak)
+	ret
+
+# Arenas (scarpc_v1_fastcompile_design.md, "memory"): what an owner keeps until it gives all of it back at once.
+# A chunk of ARENA_CHUNK or ARENA_LARGE_CHUNK bytes goes back to the arena's spare list when it is reset (up to
+# ARENA_SPARE bytes of them); a larger one, made for one large allocation, goes back to the layer at once. Once an
+# arena of what lasts the build (MEM_PROGRAM) or of a task (MEM_TASK) has filled ARENA_LARGE_AFTER bytes, its new
+# chunks are of ARENA_LARGE_CHUNK bytes, on huge pages (mem_map): a small program does not pay for them, and a large
+# one takes far fewer page faults. An arena is used by the thread that made it (thread), or, when shared, by the
+# thread holding the lock that guards it (thread 0); another thread stops the compiler.
+pub C ARENA_CHUNK: isize = 65536
+pub C ARENA_HEADER: isize = 24
+pub C ARENA_SPARE: isize = 16777216
+pub C ARENA_LARGE_CHUNK: isize = 2097152
+pub C ARENA_LARGE_AFTER: isize = 262144
+
+# ArenaChunk heads a chunk: used is how far from its start it was written (zero past it).
+pub R ArenaChunk:
+	next: *ArenaChunk
+	size: isize
+	used: isize
+
+# Arena: chunks holds the chunks in use, the first one being filled up to at; spare the chunks to use again, spares
+# their bytes; taken the bytes of the chunks it has filled since it was reset.
+pub R Arena:
+	chunks: *ArenaChunk
+	at: isize
+	spare: *ArenaChunk
+	spares: isize
+	kind: isize
+	thread: u64
+	taken: isize
+
+# heap_owner is not an arena: a vector, table or buffer whose arena is &heap_owner grows on the heap, and its
+# owner gives it back (vec_free, table_free, buf_free).
+V heap_owner: Arena
+
+pub F arena_new(kind: isize) -> *Arena:
+	let a = ptrcast(*Arena, mem_take(kind, sizeof(Arena)))
+	a.kind = kind
+	if kind != MEM_SHARED:
+		a.thread = pthread_self()
+	ret a
+
+# arena_adopt makes a the arena of this thread: its use moves to a thread that runs after the one that had it
+# (the tasks of the program, one after the other, and the caller after the build).
+pub F arena_adopt(a: *Arena):
+	a.thread = pthread_self()
+	ret
+
+# owner_of is a, checked: an arena of this thread (or a shared one); a vector without an owner, or one of
+# another thread's arena, stops the compiler.
+pub F owner_of(a: *Arena) -> *Arena attr(inline):
+	if a == null:
+		fatal("memory without an owner")
+	if a.thread != 0 && a.thread != pthread_self():
+		fatal("an arena used by a thread other than its own")
+	ret a
+
+# arena_chunk makes a chunk of at least size bytes, zero; all of it counts as used until arena_alloc says how much it
+# filled. A chunk of ARENA_LARGE_AFTER bytes or more is mapped (mem_map), in whole ARENA_LARGE_CHUNK units.
+pub F arena_chunk(a: *Arena, size: isize) -> *ArenaChunk:
+	let c: *ArenaChunk = null
+	let bytes = size
+	if size >= ARENA_LARGE_AFTER:
+		bytes = (size + ARENA_LARGE_CHUNK - 1) / ARENA_LARGE_CHUNK * ARENA_LARGE_CHUNK
+		c = ptrcast(*ArenaChunk, mem_map(a.kind, cvt(usize, bytes)))
+	else:
+		c = ptrcast(*ArenaChunk, mem_take(a.kind, cvt(usize, bytes)))
+	c.size = bytes
+	c.used = bytes
+	ret c
+
+# arena_next_chunk is the chunk arena_alloc fills next: a spare one, zeroed where it was written, or a new one.
+pub F arena_next_chunk(a: *Arena) -> *ArenaChunk:
+	if a.spare != null:
+		let c = a.spare
+		a.spare = c.next
+		a.spares = a.spares - c.size
+		memset(offset(ptrcast(*u8, c), ARENA_HEADER), 0, cvt(usize, c.used - ARENA_HEADER))
+		ret c
+	if a.taken >= ARENA_LARGE_AFTER && (a.kind == MEM_PROGRAM || a.kind == MEM_TASK):
+		ret arena_chunk(a, ARENA_LARGE_CHUNK)
+	ret arena_chunk(a, ARENA_CHUNK)
+
+# chunk_give gives a chunk back to the layer.
+pub F chunk_give(a: *Arena, c: *ArenaChunk):
+	if c.size >= ARENA_LARGE_AFTER:
+		mem_unmap(a.kind, ptrcast(*u8, c), cvt(usize, c.size))
+	else:
+		mem_give(a.kind, ptrcast(*u8, c), cvt(usize, c.size))
+	ret
+
+# arena_alloc returns bytes of zeroed memory of a, aligned to 8 (no record asks for more), that live until a is
+# reset.
+pub F arena_alloc(arena: *Arena, bytes: usize) -> *u8:
+	let a = inline owner_of(arena)
+	let n = inline imax(inline alignTo(cvt(isize, bytes), 8), 8)
+	if n > ARENA_CHUNK / 4:
+		# A large allocation takes a chunk of its own, behind the one being filled.
+		let big = arena_chunk(a, n + ARENA_HEADER)
+		if a.chunks == null:
+			big.next = null
+			a.chunks = big
+			a.at = big.size
+		else:
+			big.next = a.chunks.next
+			a.chunks.next = big
+		ret offset(ptrcast(*u8, big), ARENA_HEADER)
+	if a.chunks == null || a.at + n > a.chunks.size:
+		if a.chunks != null:
+			a.chunks.used = a.at
+		let c = arena_next_chunk(a)
+		a.taken = a.taken + c.size
+		c.next = a.chunks
+		a.chunks = c
+		a.at = ARENA_HEADER
+	# The chunk is zero past at: calloc or mmap gave it, or arena_next_chunk zeroed it.
+	let p = offset(ptrcast(*u8, a.chunks), a.at)
+	a.at = a.at + n
+	ret p
+
+# arena_reset gives back everything a holds: the chunks of the usual sizes to its spare list (up to ARENA_SPARE
+# bytes of them), the others to the layer.
+pub F arena_reset(a: *Arena):
+	let c = a.chunks
+	if c != null:
+		c.used = a.at
+	while c != null:
+		let next = c.next
+		if (c.size == ARENA_CHUNK || c.size == ARENA_LARGE_CHUNK) && a.spares + c.size <= ARENA_SPARE:
+			if memory_layer.poison:
+				memset(offset(ptrcast(*u8, c), ARENA_HEADER), POISON_BYTE, cvt(usize, c.size - ARENA_HEADER))
+				c.used = c.size
+			c.next = a.spare
+			a.spare = c
+			a.spares = a.spares + c.size
+		else:
+			chunk_give(a, c)
+		c = next
+	a.chunks = null
+	a.at = 0
+	a.taken = 0
+	ret
+
+# arena_free gives back a and everything it holds, its spare chunks too.
+pub F arena_free(a: *Arena):
+	if a == null:
+		ret
+	arena_reset(a)
+	let c = a.spare
+	while c != null:
+		let next = c.next
+		chunk_give(a, c)
+		c = next
+	mem_give(a.kind, ptrcast(*u8, a), sizeof(Arena))
+	ret
+
+# Growable vectors. The element size is passed at creation; T itself is never read or written by value here, only
+# through pointers. A vector grows in its arena (vec_new), or on the heap (heap_vec_new), where its owner gives it
+# back with vec_free.
+pub R Vec[T]:
+	data: *T
+	len: isize
+	cap: isize
+	size: isize
+	arena: *Arena
+
+pub F vec_new[T](a: *Arena, size: isize) -> Vec[T]:
+	ret Vec{data: null, len: 0, cap: 0, size: size, arena: a}
+
+pub F heap_vec_new[T](size: isize) -> Vec[T]:
+	ret Vec{data: null, len: 0, cap: 0, size: size, arena: &heap_owner}
+
+pub F vec_push[T](v: *Vec[T], value: *T):
+	if v.len == v.cap:
+		# From 4: most lists of a node or an instruction hold one to four entries.
+		let ncap = v.cap * 2
+		if ncap == 0:
+			ncap = 4
+		vec_grow(v, ncap)
+	let to = offset(ptrcast(*u8, v.data), v.len * v.size)
+	if v.size == 8:
+		# Most elements are a pointer or an integer: no call to copy them.
+		*ptrcast(*u64, to) = *ptrcast(*u64, value)
+	else:
+		memcpy(to, ptrcast(*u8, value), cvt(usize, v.size))
+	v.len = v.len + 1
+	ret
+
+# vec_grow gives v room for ncap elements.
+pub F vec_grow[T](v: *Vec[T], ncap: isize):
+	if v.arena == &heap_owner:
+		v.data = ptrcast(*T, mem_regrow(MEM_HEAP, ptrcast(*u8, v.data), cvt(usize, v.cap * v.size), cvt(usize, ncap * v.size)))
+	else:
+		let a = inline owner_of(v.arena)
+		# The last allocation of its chunk grows where it is: the chunk is zero past at.
+		let old_n = inline imax(inline alignTo(v.cap * v.size, 8), 8)
+		let new_n = inline imax(inline alignTo(ncap * v.size, 8), 8)
+		if (v.data != null && a.chunks != null && ptrcast(*u8, v.data) == offset(ptrcast(*u8, a.chunks), a.at - old_n) &&
+				a.at - old_n + new_n <= a.chunks.size):
+			a.at = a.at - old_n + new_n
+			v.cap = ncap
+			ret
+		let grown = arena_alloc(a, cvt(usize, ncap * v.size))
+		if v.len > 0:
+			memcpy(grown, ptrcast(*u8, v.data), cvt(usize, v.len * v.size))
+		v.data = ptrcast(*T, grown)
+	v.cap = ncap
+	ret
+
+# vec_reserve makes room for n elements in all.
+pub F vec_reserve[T](v: *Vec[T], n: isize):
+	if n > v.cap:
+		vec_grow(v, n)
+	ret
+
+# vec_free gives back a heap vector's elements; the vector is empty after.
+pub F vec_free[T](v: *Vec[T]):
+	if v.arena == &heap_owner && v.data != null:
+		mem_give(MEM_HEAP, ptrcast(*u8, v.data), cvt(usize, v.cap * v.size))
+	v.data = null
+	v.len = 0
+	v.cap = 0
+	ret
+
+pub F vec_at[T](v: *Vec[T], i: isize) -> *T attr(inline):
+	ret ptrcast(*T, offset(ptrcast(*u8, v.data), i * v.size))
+
+pub F vec_pop[T](v: *Vec[T]):
+	v.len = v.len - 1
+	ret
+
+pub F vec_clear[T](v: *Vec[T]):
+	v.len = 0
+	ret
+
+
+# fatal reports an internal failure the way Go's panic does, and exits with status 2.
+pub F fatal(message: Str):
+	write(2, "panic: \0".data, 8)
+	write(2, message.data, message.len)
+	write(2, "\n".data, 1)
+	exit(2)
+	ret
+
+# fatal4 is fatal of a message in four parts; it allocates nothing.
+pub F fatal4(a: Str, b: Str, c: Str, d: Str):
+	write(2, "panic: \0".data, 8)
+	write(2, a.data, a.len)
+	write(2, b.data, b.len)
+	write(2, c.data, c.len)
+	write(2, d.data, d.len)
+	write(2, "\n".data, 1)
+	exit(2)
+	ret
+
+# decimal_into writes value in decimal into the 24 bytes at digits and returns the text there.
+pub F decimal_into(digits: *u8, value: u64) -> Str:
+	let first = digits
+	let n: isize = 24
+	let v = value
+	while true:
+		n = n - 1
+		*offset(first, n) = cvt(u8, 48 + v % 10)
+		v = v / 10
+		if v == 0:
+			break
+	let made = []const char{len: cvt(usize, 24 - n), data: ptrcast(*const char, offset(first, n))}
+	ret made
+
+# Tables: the Go maps of the port. Keys and values are stored as bytes of a fixed size (valsize
+# may be 1 for a set). mode 0 keys are keysize raw bytes compared with memcmp; mode 1 keys are
+# Str values (keysize 16) compared by content. Iteration follows insertion order (dense arrays).
+pub R Table:
+	mode: isize
+	keysize: isize
+	valsize: isize
+	count: isize
+	dense_cap: isize
+	keys: *u8
+	vals: *u8
+	hashes: *u64
+	index_cap: isize
+	index: *isize
+	arena: *Arena
+
+# A table grows in its arena (table_new), or on the heap (heap_table_new), where its owner gives it back with
+# table_free. A caller may still point into the values of a table that grew, so the old values of a heap table stay
+# until table_free: each block of them begins with TABLE_VALS_HEADER bytes, the previous block and its size.
+pub C TABLE_VALS_HEADER: isize = 16
+
+pub F table_new(a: *Arena, mode: isize, keysize: isize, valsize: isize) -> Table:
+	ret Table{mode: mode, keysize: keysize, valsize: valsize, count: 0, dense_cap: 0, keys: null, vals: null, hashes: null, index_cap: 0, index: null, arena: a}
+
+pub F heap_table_new(mode: isize, keysize: isize, valsize: isize) -> Table:
+	ret table_new(&heap_owner, mode, keysize, valsize)
+
+# table_free gives back a heap table's arrays (with the old values a caller may still point into).
+pub F table_free(t: *Table):
+	if t.arena == &heap_owner:
+		mem_give(MEM_HEAP, t.keys, cvt(usize, t.dense_cap * t.keysize + 1))
+		mem_give(MEM_HEAP, ptrcast(*u8, t.hashes), cvt(usize, t.dense_cap * 8))
+		mem_give(MEM_HEAP, ptrcast(*u8, t.index), cvt(usize, t.index_cap * 8))
+		let block = t.vals
+		while block != null:
+			let start = offset(block, 0 - TABLE_VALS_HEADER)
+			let previous = *ptrcast(**u8, start)
+			mem_give(MEM_HEAP, start, *ptrcast(*usize, offset(start, 8)))
+			block = previous
+	t.keys = null
+	t.vals = null
+	t.hashes = null
+	t.index = null
+	t.count = 0
+	t.dense_cap = 0
+	t.index_cap = 0
+	ret
+
+# table_hash mixes the key 8 bytes at a time; the order of iteration is the insertion order, so
+# the hash decides no output.
+pub F hash_mix(h: u64, w: u64) -> u64 attr(inline):
+	let x = (h ^ w) * 11400714819323198485
+	ret x ^ (x >> 29)
+
+pub F hash_bytes(data: *const u8, n: usize) -> u64:
+	let h: u64 = 14695981039346656037 ^ n
+	let i: usize = 0
+	while i + 8 <= n:
+		h = inline hash_mix(h, *ptrcast(*const u64, offset(data, cvt(isize, i))))
+		i = i + 8
+	if i < n:
+		let w: u64 = 0
+		let shift: u64 = 0
+		while i < n:
+			w = w | (cvt(u64, *offset(data, cvt(isize, i))) << shift)
+			shift = shift + 8
+			i = i + 1
+		h = inline hash_mix(h, w)
+	ret inline hash_mix(h, 0)
+
+pub F table_hash(t: *Table, key: *u8) -> u64:
+	if t.mode == 1:
+		let s = ptrcast(*Str, key)
+		ret hash_bytes(s.data, s.len)
+	if t.keysize == 8:
+		ret inline hash_mix(inline hash_mix(14695981039346656037, *ptrcast(*u64, key)), 0)
+	ret hash_bytes(key, cvt(usize, t.keysize))
+
+pub F table_key_eq(t: *Table, a: *u8, b: *u8) -> bool:
+	if t.mode == 1:
+		ret str_eq(*ptrcast(*Str, a), *ptrcast(*Str, b))
+	if t.keysize == 8:
+		ret *ptrcast(*u64, a) == *ptrcast(*u64, b)
+	if t.keysize == 0:
+		ret true
+	ret memcmp(a, b, cvt(usize, t.keysize)) == 0
+
+# table_find returns the dense index of key, or -1.
+pub F table_find(t: *Table, key: *u8) -> isize:
+	if t.count == 0:
+		ret -1
+	let h = table_hash(t, key)
+	let mask = cvt(u64, t.index_cap - 1)
+	let slot = h & mask
+	while true:
+		let di = *offset(t.index, cvt(isize, slot))
+		if di < 0:
+			ret -1
+		if *offset(t.hashes, di) == h && table_key_eq(t, offset(t.keys, di * t.keysize), key):
+			ret di
+		slot = (slot + 1) & mask
+	ret -1
+
+# table_get returns the value bytes of key, or null when the key is absent.
+pub F table_get(t: *Table, key: *u8) -> *u8:
+	let di = table_find(t, key)
+	if di < 0:
+		ret null
+	ret offset(t.vals, di * t.valsize)
+
+pub F table_has(t: *Table, key: *u8) -> bool:
+	ret table_find(t, key) >= 0
+
+pub F table_index_insert(t: *Table, di: isize, h: u64):
+	let mask = cvt(u64, t.index_cap - 1)
+	let slot = h & mask
+	while *offset(t.index, cvt(isize, slot)) >= 0:
+		slot = (slot + 1) & mask
+	*offset(t.index, cvt(isize, slot)) = di
+	ret
+
+pub F table_rebuild_index(t: *Table, cap: isize):
+	if t.arena == &heap_owner:
+		mem_give(MEM_HEAP, ptrcast(*u8, t.index), cvt(usize, t.index_cap * 8))
+		t.index = ptrcast(*isize, mem_take(MEM_HEAP, cvt(usize, cap * 8)))
+	else:
+		t.index = ptrcast(*isize, arena_alloc(inline owner_of(t.arena), cvt(usize, cap * 8)))
+	t.index_cap = cap
+	# All bytes 0xff: every slot -1.
+	memset(ptrcast(*u8, t.index), 255, cvt(usize, cap * 8))
+	let di: isize = 0
+	while di < t.count:
+		table_index_insert(t, di, *offset(t.hashes, di))
+		di = di + 1
+	ret
+
+# table_grow makes room for ncap entries in the dense arrays.
+pub F table_grow(t: *Table, ncap: isize):
+	if t.arena != &heap_owner:
+		let arena = inline owner_of(t.arena)
+		let akeys = arena_alloc(arena, cvt(usize, ncap * t.keysize + 1))
+		let avals = arena_alloc(arena, cvt(usize, ncap * t.valsize + 1))
+		let ahashes = ptrcast(*u64, arena_alloc(arena, cvt(usize, ncap * 8)))
+		if t.count > 0:
+			memcpy(akeys, t.keys, cvt(usize, t.count * t.keysize))
+			memcpy(avals, t.vals, cvt(usize, t.count * t.valsize))
+			memcpy(ptrcast(*u8, ahashes), ptrcast(*u8, t.hashes), cvt(usize, t.count * 8))
+		t.keys = akeys
+		t.vals = avals
+		t.hashes = ahashes
+		t.dense_cap = ncap
+		ret
+	let nkeys = mem_take(MEM_HEAP, cvt(usize, ncap * t.keysize + 1))
+	let vals_bytes = cvt(usize, ncap * t.valsize + 1 + TABLE_VALS_HEADER)
+	let vals_block = mem_take(MEM_HEAP, vals_bytes)
+	*ptrcast(**u8, vals_block) = t.vals
+	*ptrcast(*usize, offset(vals_block, 8)) = vals_bytes
+	let nvals = offset(vals_block, TABLE_VALS_HEADER)
+	let nhashes = ptrcast(*u64, mem_take(MEM_HEAP, cvt(usize, ncap * 8)))
+	if t.count > 0:
+		memcpy(nkeys, t.keys, cvt(usize, t.count * t.keysize))
+		memcpy(nvals, t.vals, cvt(usize, t.count * t.valsize))
+		memcpy(ptrcast(*u8, nhashes), ptrcast(*u8, t.hashes), cvt(usize, t.count * 8))
+	# The keys and the hashes are the table's own; a caller may still hold a pointer into the old
+	# values, so they stay until table_free.
+	mem_give(MEM_HEAP, t.keys, cvt(usize, t.dense_cap * t.keysize + 1))
+	mem_give(MEM_HEAP, ptrcast(*u8, t.hashes), cvt(usize, t.dense_cap * 8))
+	t.keys = nkeys
+	t.vals = nvals
+	t.hashes = nhashes
+	t.dense_cap = ncap
+	ret
+
+# table_reserve makes room for n entries, so that the next puts neither grow nor rebuild the index.
+pub F table_reserve(t: *Table, n: isize):
+	if n > t.dense_cap:
+		table_grow(t, n)
+	let cap = t.index_cap
+	if cap < 16:
+		cap = 16
+	while n * 2 >= cap:
+		cap = cap * 2
+	if cap != t.index_cap:
+		table_rebuild_index(t, cap)
+	ret
+
+# table_put stores value (valsize bytes) under key and returns the stored value bytes.
+pub F table_put(t: *Table, key: *u8, value: *u8) -> *u8:
+	let di = table_find(t, key)
+	if di < 0:
+		if t.count == t.dense_cap:
+			table_grow(t, t.dense_cap * 2 + 8)
+		di = t.count
+		if t.keysize > 0:
+			memcpy(offset(t.keys, di * t.keysize), key, cvt(usize, t.keysize))
+		let h = table_hash(t, key)
+		*offset(t.hashes, di) = h
+		t.count = t.count + 1
+		if t.count * 2 >= t.index_cap:
+			let cap = t.index_cap * 2
+			if cap < 16:
+				cap = 16
+			table_rebuild_index(t, cap)
+		else:
+			table_index_insert(t, di, h)
+	if t.valsize > 0 && value != null:
+		memcpy(offset(t.vals, di * t.valsize), value, cvt(usize, t.valsize))
+	ret offset(t.vals, di * t.valsize)
+
+# Mutex and Cond hold a pthread_mutex_t and a pthread_cond_t: larger than either on x86-64 and aarch64,
+# and aligned to 8.
+pub R Mutex:
+	bytes: [8]u64
+
+pub R Cond:
+	bytes: [8]u64
+
+pub F mutex_init(m: *Mutex):
+	pthread_mutex_init(ptrcast(*void, m), null)
+	ret
+
+# mutex_init_recursive makes a mutex the thread that holds it may take again (PTHREAD_MUTEX_RECURSIVE).
+pub F mutex_init_recursive(m: *Mutex):
+	let attr = zero([2]u64)
+	pthread_mutexattr_init(ptrcast(*void, &attr))
+	pthread_mutexattr_settype(ptrcast(*void, &attr), 1)
+	pthread_mutex_init(ptrcast(*void, m), ptrcast(*void, &attr))
+	ret
+
+pub F mutex_lock(m: *Mutex):
+	pthread_mutex_lock(ptrcast(*void, m))
+	ret
+
+pub F mutex_unlock(m: *Mutex):
+	pthread_mutex_unlock(ptrcast(*void, m))
+	ret
+
+# table_merge puts every entry of from into t, in from's order.
+pub F table_merge(t: *Table, from: *Table):
+	let i: isize = 0
+	while i < from.count:
+		table_put(t, offset(from.keys, i * from.keysize), offset(from.vals, i * from.valsize))
+		i = i + 1
+	ret
+
+# Typed helpers: K is the type of the key; key is the address of the key value.
+pub F tab_get_of[K](t: *Table, key: *K) -> *u8:
+	ret table_get(t, ptrcast(*u8, key))
+
+pub F tab_put_of[K](t: *Table, key: *K, value: *u8) -> *u8:
+	ret table_put(t, ptrcast(*u8, key), value)
+
+pub F errDiagnostic() -> Err:
+	ret "Diagnostic"
+
+pub F table_put_str(t: *Table, key: Str, value: *u8) -> *u8:
+	let k = key
+	ret table_put(t, ptrcast(*u8, &k), value)
+
+pub F table_get_str(t: *Table, key: Str) -> *u8:
+	let k = key
+	ret table_get(t, ptrcast(*u8, &k))
+
+pub F table_find_str(t: *Table, key: Str) -> isize:
+	let k = key
+	ret table_find(t, ptrcast(*u8, &k))
+
+pub F table_has_str(t: *Table, key: Str) -> bool:
+	let k = key
+	ret table_find(t, ptrcast(*u8, &k)) >= 0
+
+pub F imax(a: isize, b: isize) -> isize attr(inline):
+	if a > b:
+		ret a
+	ret b
+
+pub F umax(a: usize, b: usize) -> usize:
+	if a > b:
+		ret a
+	ret b
+
+# Character classes and the small helpers of common.go.
+pub F vb(data: Str, index: isize) -> isize:
+	if cvt(usize, index) < data.len && index >= 0:
+		ret cvt(isize, data[cvt(usize, index)])
+	ret 0
+
+pub F host_digit(c: isize) -> bool:
+	ret c >= 48 && c <= 57
+
+pub F alpha(c: isize) -> bool:
+	ret c == 95 || (c >= 97 && c <= 122) || (c >= 65 && c <= 90)
+
+pub F ws(c: isize) -> bool:
+	ret c == 32 || c == 9 || c == 13 || c == 10
+
+# hex returns the value of a hexadecimal digit, or 256 when c is not one.
+pub F hex(c: isize) -> isize:
+	if c >= 48 && c <= 57:
+		ret c - 48
+	if c >= 97 && c <= 102:
+		ret c - 97 + 10
+	if c >= 65 && c <= 70:
+		ret c - 65 + 10
+	ret 256
+
+# vf_float_bits returns the binary64 pattern of the decimal text t (strconv.ParseFloat, correctly
+# rounded; out of range values become infinities, underflow becomes zero).
+pub F vf_float_bits(mem: *Arena, t: Str, out: *u64) -> Err:
+	*out = float_bits(mem, t, 53, 1074, 1023, 11, 52)
+	ret err_none()
+
+# vf_float32_bits returns the binary32 pattern of t (strconv.ParseFloat with bitSize 32).
+pub F vf_float32_bits(mem: *Arena, t: Str, out: *u64) -> Err:
+	*out = float_bits(mem, t, 24, 149, 127, 8, 23)
+	ret err_none()
+
+# Natural numbers for the exact decimal to binary conversion: little-endian base 2^32 limbs.
+pub R Nat:
+	limbs: Vec[u32]
+
+pub F nat_new(mem: *Arena) -> Nat:
+	ret Nat{limbs: vec_new(mem, 4)}
+
+pub F nat_trim(a: *Nat):
+	while a.limbs.len > 0 && a.limbs.data[a.limbs.len - 1] == 0:
+		a.limbs.len = a.limbs.len - 1
+	ret
+
+pub F nat_copy(mem: *Arena, a: *Nat) -> Nat:
+	let out = nat_new(mem)
+	let i: isize = 0
+	while i < a.limbs.len:
+		let v = a.limbs.data[i]
+		vec_push(&out.limbs, &v)
+		i = i + 1
+	ret out
+
+pub F nat_from_u64(mem: *Arena, v: u64) -> Nat:
+	let a = nat_new(mem)
+	let lo = cvt(u32, v)
+	let hi = cvt(u32, v >> 32)
+	vec_push(&a.limbs, &lo)
+	vec_push(&a.limbs, &hi)
+	nat_trim(&a)
+	ret a
+
+pub F nat_is_zero(a: *Nat) -> bool:
+	ret a.limbs.len == 0
+
+pub F nat_bitlen(a: *Nat) -> isize:
+	if a.limbs.len == 0:
+		ret 0
+	let top = cvt(u64, a.limbs.data[a.limbs.len - 1])
+	let bits: isize = 0
+	while top != 0:
+		bits = bits + 1
+		top = top >> 1
+	ret (a.limbs.len - 1) * 32 + bits
+
+pub F nat_mul_small(a: *Nat, m: u32):
+	let carry: u64 = 0
+	let i: isize = 0
+	while i < a.limbs.len:
+		let p = &a.limbs.data[i]
+		let t = cvt(u64, *p) * cvt(u64, m) + carry
+		*p = cvt(u32, t)
+		carry = t >> 32
+		i = i + 1
+	if carry != 0:
+		let c = cvt(u32, carry)
+		vec_push(&a.limbs, &c)
+	ret
+
+pub F nat_add_small(a: *Nat, m: u32):
+	let carry = cvt(u64, m)
+	let i: isize = 0
+	while carry != 0 && i < a.limbs.len:
+		let p = &a.limbs.data[i]
+		let t = cvt(u64, *p) + carry
+		*p = cvt(u32, t)
+		carry = t >> 32
+		i = i + 1
+	if carry != 0:
+		let c = cvt(u32, carry)
+		vec_push(&a.limbs, &c)
+	ret
+
+pub F nat_shl(mem: *Arena, a: *Nat, bits: isize) -> Nat:
+	let out = nat_new(mem)
+	if a.limbs.len == 0:
+		ret out
+	let words = bits / 32
+	let shift = cvt(u64, bits % 32)
+	let i: isize = 0
+	while i < words:
+		let z: u32 = 0
+		vec_push(&out.limbs, &z)
+		i = i + 1
+	let carry: u32 = 0
+	let j: isize = 0
+	while j < a.limbs.len:
+		let v = cvt(u64, a.limbs.data[j])
+		let t = (v << shift) | cvt(u64, carry)
+		let w = cvt(u32, t)
+		vec_push(&out.limbs, &w)
+		carry = cvt(u32, t >> 32)
+		j = j + 1
+	if carry != 0:
+		vec_push(&out.limbs, &carry)
+	nat_trim(&out)
+	ret out
+
+pub F nat_cmp(a: *Nat, b: *Nat) -> i32:
+	if a.limbs.len != b.limbs.len:
+		if a.limbs.len < b.limbs.len:
+			ret -1
+		ret 1
+	let i = a.limbs.len - 1
+	while i >= 0:
+		let x = a.limbs.data[i]
+		let y = b.limbs.data[i]
+		if x != y:
+			if x < y:
+				ret -1
+			ret 1
+		i = i - 1
+	ret 0
+
+# nat_sub_inplace computes a - b for a >= b.
+pub F nat_sub_inplace(a: *Nat, b: *Nat):
+	let borrow: i64 = 0
+	let i: isize = 0
+	while i < a.limbs.len:
+		let y: i64 = 0
+		if i < b.limbs.len:
+			y = cvt(i64, b.limbs.data[i])
+		let x = cvt(i64, a.limbs.data[i])
+		let t = x - y - borrow
+		borrow = 0
+		if t < 0:
+			t = t + 4294967296
+			borrow = 1
+		a.limbs.data[i] = cvt(u32, t)
+		i = i + 1
+	nat_trim(a)
+	ret
+
+pub F nat_mul(mem: *Arena, a: *Nat, b: *Nat) -> Nat:
+	let out = nat_new(mem)
+	let k: isize = 0
+	while k < a.limbs.len + b.limbs.len:
+		let z: u32 = 0
+		vec_push(&out.limbs, &z)
+		k = k + 1
+	let i: isize = 0
+	while i < a.limbs.len:
+		let carry: u64 = 0
+		let j: isize = 0
+		while j < b.limbs.len:
+			let cell = &out.limbs.data[i + j]
+			let t = cvt(u64, a.limbs.data[i]) * cvt(u64, b.limbs.data[j]) + cvt(u64, *cell) + carry
+			*cell = cvt(u32, t)
+			carry = t >> 32
+			j = j + 1
+		let top = &out.limbs.data[i + b.limbs.len]
+		*top = cvt(u32, cvt(u64, *top) + carry)
+		i = i + 1
+	nat_trim(&out)
+	ret out
+
+pub F nat_pow10(mem: *Arena, k: isize) -> Nat:
+	let a = nat_from_u64(mem, 1)
+	let i: isize = 0
+	while i < k:
+		nat_mul_small(&a, 10)
+		i = i + 1
+	ret a
+
+# Quot is num/den as computed at one exponent: the quotient, the remainder and the divisor used.
+pub R Quot:
+	q: u64
+	rem: Nat
+	den: Nat
+
+# nat_quot divides num * 2^(-l) by den * 2^l (the scaled value), by shift-and-subtract. The
+# quotient must fit in p+4 bits, which the caller ensures by choosing l.
+pub F nat_quot(mem: *Arena, num: *Nat, den: *Nat, l: isize, p: isize) -> Quot:
+	let n2 = nat_copy(mem, num)
+	let d2 = nat_copy(mem, den)
+	if l >= 0:
+		d2 = nat_shl(mem, den, l)
+	else:
+		n2 = nat_shl(mem, num, 0 - l)
+	let q: u64 = 0
+	let i = p + 3
+	while i >= 0:
+		let t = nat_shl(mem, &d2, i)
+		if nat_cmp(&t, &n2) <= 0:
+			nat_sub_inplace(&n2, &t)
+			q = q | (cvt(u64, 1) << cvt(u64, i))
+		i = i - 1
+	ret Quot{q: q, rem: n2, den: d2}
+
+# float_bits converts the decimal text t exactly: value = mantissa * 10^exponent, rounded to p
+# significant bits (round half to even). The least bit is at least 2^(-minlsb), so values below
+# the normal range are subnormal. The result packs sign, an expbits-bit exponent field with bias
+# and a fracbits-bit fraction. Out of range values become infinity; zero keeps its sign.
+pub F float_bits(mem: *Arena, t: Str, p: isize, minlsb: isize, bias: isize, expbits: isize, fracbits: isize) -> u64:
+	let negative = false
+	let i: usize = 0
+	if t.len > 0 && t[0] == 45:
+		negative = true
+		i = 1
+	let sign: u64 = 0
+	if negative:
+		sign = cvt(u64, 1) << cvt(u64, expbits + fracbits)
+	let mant = nat_new(mem)
+	let digits: isize = 0
+	let exp10: isize = 0
+	let seen_dot = false
+	while i < t.len:
+		let c = cvt(isize, t[i])
+		if c == 46:
+			seen_dot = true
+		elif c >= 48 && c <= 57:
+			if !(nat_is_zero(&mant) && c == 48):
+				digits = digits + 1
+			nat_mul_small(&mant, 10)
+			nat_add_small(&mant, cvt(u32, c - 48))
+			if seen_dot:
+				exp10 = exp10 - 1
+		elif c == 101 || c == 69:
+			let rest = str_from(t, cvt(isize, i) + 1)
+			let neg_exp = false
+			let j: usize = 0
+			if rest.len > 0 && (rest[0] == 43 || rest[0] == 45):
+				neg_exp = rest[0] == 45
+				j = 1
+			let e: isize = 0
+			while j < rest.len:
+				let d = cvt(isize, rest[j]) - 48
+				if e < 100000000:
+					e = e * 10 + d
+				j = j + 1
+			if neg_exp:
+				e = 0 - e
+			exp10 = exp10 + e
+			break
+		i = i + 1
+	let zero_bits = sign
+	if nat_is_zero(&mant):
+		ret zero_bits
+	let infinite = sign | (cvt(u64, (cvt(u64, 1) << cvt(u64, expbits)) - 1) << cvt(u64, fracbits))
+	let mag = digits + exp10
+	if p == 53 && mag > 311:
+		ret infinite
+	if p == 24 && mag > 40:
+		ret infinite
+	if p == 53 && mag < -360:
+		ret zero_bits
+	if p == 24 && mag < -60:
+		ret zero_bits
+	let num = mant
+	let den = nat_from_u64(mem, 1)
+	if exp10 >= 0:
+		let pw = nat_pow10(mem, exp10)
+		num = nat_mul(mem, &mant, &pw)
+	else:
+		den = nat_pow10(mem, 0 - exp10)
+	# l is the exponent of the least kept bit: num/den in [2^(l+p-1), 2^(l+p)).
+	let l = nat_bitlen(&num) - nat_bitlen(&den) - p
+	if l < 0 - minlsb:
+		l = 0 - minlsb
+	let qr = zero(Quot)
+	while true:
+		qr = nat_quot(mem, &num, &den, l, p)
+		if qr.q >= cvt(u64, 1) << cvt(u64, p):
+			l = l + 1
+			continue
+		if qr.q < cvt(u64, 1) << cvt(u64, p - 1) && l > 0 - minlsb:
+			l = l - 1
+			continue
+		break
+	let q = qr.q
+	# Round half to even on the remainder: compare 2*rem with den.
+	let twice = nat_shl(mem, &qr.rem, 1)
+	let c = nat_cmp(&twice, &qr.den)
+	if c > 0 || (c == 0 && q & 1 == 1):
+		q = q + 1
+		if q == cvt(u64, 1) << cvt(u64, p):
+			q = cvt(u64, 1) << cvt(u64, p - 1)
+			l = l + 1
+	if q == 0:
+		ret zero_bits
+	if q < cvt(u64, 1) << cvt(u64, p - 1):
+		# subnormal: exponent field 0, fraction q
+		ret sign | q
+	let biased = l + (p - 1) + bias
+	if biased >= cvt(isize, (cvt(u64, 1) << cvt(u64, expbits)) - 1):
+		ret infinite
+	let fraction = q - (cvt(u64, 1) << cvt(u64, p - 1))
+	ret sign | (cvt(u64, biased) << cvt(u64, fracbits)) | fraction
+
+pub F imin(a: isize, b: isize) -> isize:
+	if a < b:
+		ret a
+	ret b
+
+# cstr returns a NUL-terminated copy of s, for C calls.
+pub F cstr(arena: *Arena, s: Str) -> *u8:
+	let out = arena_alloc(arena, s.len + 1)
+	if s.len > 0:
+		memcpy(out, s.data, s.len)
+	ret out
+
+# from_cstr returns the bytes of a NUL-terminated C string (without the NUL).
+pub F from_cstr(p: *u8) -> Str:
+	let n = strlen_c(p)
+	let made = []const char{len: n, data: ptrcast(*const char, p)}
+	ret made
+
+# read_file is readFile: a whole-file read with the 64 MiB limit. Err is FileNotFound for a missing
+# path or a directory, SourceTooLarge over the limit, ReadFailed when the read is short.
+pub F read_file(arena: *Arena, path: Str, out: *Str) -> Err:
+	*out = str_empty()
+	let info = zero([18]u64)
+	if stat_path(cstr(arena, path), &info[0]) != 0:
+		ret "FileNotFound"
+	let mode = info[3] & 4294967295
+	if mode & 61440 == 16384:
+		ret "FileNotFound"
+	let size = info[6]
+	if size > 67108864:
+		ret "SourceTooLarge"
+	let fp = fopen(cstr(arena, path), "rb\0".data)
+	if fp == null:
+		ret "ReadFailed"
+	# One byte more, zero: the text ends with a NUL for the C calls that read it.
+	let data = arena_alloc(arena, size + 1)
+	let got = fread(data, 1, size, fp)
+	fclose(fp)
+	if cvt(u64, got) != size:
+		ret "ReadFailed"
+	*out = []const char{len: size, data: ptrcast(*const char, data)}
+	ret err_none()
+
+# file_size is the size in bytes of the file at path (0 when there is none).
+pub F file_size(arena: *Arena, path: Str) -> isize:
+	let info = zero([18]u64)
+	if stat_path(cstr(arena, path), &info[0]) != 0:
+		ret 0
+	ret cvt(isize, info[6])
+
+# realpath is the realpath of a path (filepath.Abs and EvalSymlinks): an error when it does not exist.
+pub F realpath(arena: *Arena, path: Str, out: *Str) -> Err:
+	*out = str_empty()
+	let resolved = realpath_c(cstr(arena, path), null)
+	if resolved == null:
+		ret "FileNotFound"
+	*out = str_dup(arena, from_cstr(resolved))
+	free(ptrcast(*void, resolved))
+	ret err_none()
+
+# getwd is os.Getwd.
+pub F getwd(arena: *Arena) -> Str:
+	let buffer = arena_alloc(arena, 4097)
+	let r = getcwd_c(buffer, 4096)
+	if r == null:
+		ret str_empty()
+	ret from_cstr(buffer)
+
+# vec_make_zero makes a vector of count zeroed elements of size bytes each.
+pub F vec_make_zero[T](a: *Arena, size: isize, count: isize) -> Vec[T]:
+	let total = cvt(usize, size * count)
+	let data = ptrcast(*T, arena_alloc(a, total))
+	ret Vec{data: data, len: count, cap: count, size: size, arena: a}
+
+# tab_key_at and tab_val_at give the stored key and value bytes of the i-th entry (insertion order).
+pub F tab_key_at(t: *Table, i: isize) -> *u8:
+	ret offset(t.keys, i * t.keysize)
+
+pub F tab_val_at(t: *Table, i: isize) -> *u8:
+	ret offset(t.vals, i * t.valsize)
+
+# alignTo rounds value up to a multiple of alignment: by a mask when alignment is a power of two, as every type's
+# and slot's is (a division is an idiv where alignment is not a constant).
+pub F alignTo(value: isize, alignment: isize) -> isize attr(inline):
+	if alignment > 0 && (alignment & (alignment - 1)) == 0:
+		ret (value + alignment - 1) & (0 - alignment)
+	ret (value + alignment - 1) / alignment * alignment
+
+F getpid_c() -> i32 extern "getpid"
+
+# Fp is a 128-bit fingerprint: two 64-bit hashes of the same bytes with different seeds.
+pub R Fp:
+	a: u64
+	b: u64
+
+pub F hash_seeded(data: *const u8, n: usize, seed: u64) -> u64:
+	let h: u64 = seed ^ n
+	let i: usize = 0
+	while i + 8 <= n:
+		h = inline hash_mix(h, *ptrcast(*const u64, offset(data, cvt(isize, i))))
+		i = i + 8
+	if i < n:
+		let w: u64 = 0
+		let shift: u64 = 0
+		while i < n:
+			w = w | (cvt(u64, *offset(data, cvt(isize, i))) << shift)
+			shift = shift + 8
+			i = i + 1
+		h = inline hash_mix(h, w)
+	ret inline hash_mix(inline hash_mix(h, 0), seed)
+
+pub F fp_of(s: Str) -> Fp:
+	ret Fp{a: hash_seeded(s.data, s.len, 14695981039346656037), b: hash_seeded(s.data, s.len, 9650029242287828579)}
+
+pub F fp_eq(x: Fp, y: Fp) -> bool:
+	ret x.a == y.a && x.b == y.b
+
+pub F fp_hex(mem: *Arena, x: Fp) -> Str:
+	let b = buf_new(mem)
+	hex16(&b, x.a)
+	hex16(&b, x.b)
+	ret buf_text(&b)
+
+# hex16 writes value as 16 lower-case hex digits.
+pub F hex16(b: *Buf, value: u64):
+	let k: u64 = 0
+	while k < 16:
+		let d = (value >> ((15 - k) * 4)) & 15
+		if d < 10:
+			buf_byte(b, cvt(u8, 48 + d))
+		else:
+			buf_byte(b, cvt(u8, 87 + d))
+		k = k + 1
+	ret
+
+pub F hex_value(s: Str, from: isize, to: isize) -> u64:
+	let v: u64 = 0
+	let i = from
+	while i < to:
+		let c = cvt(u64, s[cvt(usize, i)])
+		let d: u64 = 0
+		if c >= 48 && c <= 57:
+			d = c - 48
+		elif c >= 97 && c <= 102:
+			d = c - 87
+		v = v * 16 + d
+		i = i + 1
+	ret v
+
+pub F fp_parse(s: Str) -> Fp:
+	if slen(s) != 32:
+		ret Fp{a: 0, b: 0}
+	ret Fp{a: hex_value(s, 0, 16), b: hex_value(s, 16, 32)}
+
+# write_file_atomic writes bytes to path through a temporary file and a rename. tag tells the temporary files of
+# the threads of one process apart.
+pub F write_file_atomic(mem: *Arena, path: Str, bytes: Str, tag: isize) -> bool:
+	let tmp = str_cat3(mem, path, ".tmp.", str_cat3(mem, itoa(mem, cvt(i64, getpid_c())), ".", itoa(mem, tag)))
+	let file = fopen(cstr(mem, tmp), "wb\0".data)
+	if file == null:
+		ret false
+	let wrote = fwrite_c(bytes.data, 1, bytes.len, file)
+	fclose(file)
+	if wrote != bytes.len:
+		ret false
+	ret rename_c(cstr(mem, tmp), cstr(mem, path)) == 0
+
+F clock_gettime(clock: i32, ts: *u64) -> i32 extern "clock_gettime"
+
+# clock_ns is CLOCK_REALTIME in nanoseconds, the clock of --trace.
+pub F clock_ns() -> u64:
+	let ts = zero([2]u64)
+	clock_gettime(0, &ts[0])
+	ret ts[0] * 1000000000 + ts[1]
+
+pub F vec_push_isize(v: *Vec[isize], value: isize) attr(inline):
+	vec_push(v, &value)
+	ret
+
+pub F fwrite_c(data: *const u8, size: usize, count: usize, file: *void) -> usize extern "fwrite"
+
+pub F rename_c(old: *const u8, new: *const u8) -> i32 extern "rename"

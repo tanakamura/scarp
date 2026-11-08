@@ -1,0 +1,31 @@
+# Spec: SPEC-attribute-inline
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: inline, attribute, defer, lifetime, recursion
+# Focus: Each expansion has its own locals and defer bodies, and its ret runs the callee's bodies, not the caller's; the body can call itself without inline.
+unit spec_example
+
+V trace: i64
+
+F count_down(n: i64) -> i64 attr(inline):
+	let i: i64 = n
+	defer trace = trace * 10 + n
+	while i > 0:
+		i = i - 1
+	if n > 3:
+		ret count_down(n - 1) + 1
+	ret i + n
+
+F main() -> i32 export "main":
+	defer trace = 0
+	let a = inline count_down(2)
+	if trace != 2:
+		ret 3
+	let b = inline count_down(5)
+	if a != 2 || b != 5 || trace != 2345:
+		ret 1
+	let p = &a
+	if *p != 2:
+		ret 2
+	ret 0

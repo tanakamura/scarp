@@ -1,0 +1,42 @@
+# Spec: SPEC-memory-pointers
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: pointer, null, allocation, buffer, string
+# Focus: Allocate a typed object and grow a byte buffer without losing realloc's old pointer on failure.
+unit allocation_buffer
+
+R Item:
+	number: i32
+	next: *Item
+
+F allocate(size: usize) -> *void extern "malloc"
+F resize(pointer: *void, size: usize) -> *void extern "realloc"
+F release(pointer: *void) extern "free"
+
+F main() -> i32 export "main":
+	let item: *Item = ptrcast(*Item, allocate(sizeof(Item)))
+	if item == null:
+		ret 1
+	*item = Item{number: 42, next: null}
+	let buffer: *char = ptrcast(*char, allocate(2))
+	if buffer == null:
+		release(ptrcast(*void, item))
+		ret 2
+	buffer[0] = 52
+	buffer[1] = 0
+	let grown: *char = ptrcast(*char, resize(ptrcast(*void, buffer), 3))
+	if grown == null:
+		release(ptrcast(*void, buffer))
+		release(ptrcast(*void, item))
+		ret 3
+	buffer = grown
+	buffer[1] = 50
+	buffer[2] = 0
+	let text: []const char = []const char{len: 2, data: buffer}
+	let correct: bool = item.number == 42 && text[1] == 50
+	release(ptrcast(*void, buffer))
+	release(ptrcast(*void, item))
+	if correct:
+		ret 0
+	ret 4

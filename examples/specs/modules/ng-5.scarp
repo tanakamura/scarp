@@ -1,0 +1,13 @@
+# Spec: SPEC-module-use
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: module, use, declaration
+# Focus: use does not load an undeclared module even when its files exist.
+# Pair: ok-5.scarp
+unit spec_example
+
+use self::child::public_value as answer
+
+F main() -> i32 export "main":
+	ret 0

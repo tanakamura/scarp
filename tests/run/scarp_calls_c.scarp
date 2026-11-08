@@ -1,0 +1,16 @@
+unit scarp_calls_c_test
+
+F scarp_print_i64(p0: i64) extern "scarp_print_i64"
+F scarp_newline() extern "scarp_newline"
+F c_weighted8(p0: i64, p1: i64, p2: i64, p3: i64, p4: i64, p5: i64, p6: i64, p7: i64) -> i64 extern "c_weighted8"
+F c_low_byte(p0: i64) -> u8 extern "c_low_byte"
+F c_low_short(p0: i64) -> i16 extern "c_low_short"
+
+F main() -> i32 export "main":
+	scarp_print_i64(c_weighted8(1, 2, 3, 4, 5, 6, 7, 8))
+	scarp_newline()
+	scarp_print_i64(cvt(i64, c_low_byte(0x1234)))
+	scarp_newline()
+	scarp_print_i64(cvt(i64, c_low_short(0x18000)))
+	scarp_newline()
+	ret 3

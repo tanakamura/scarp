@@ -1,0 +1,17 @@
+# Spec: SPEC-symbol-data
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: data, global, record, literal, zero
+# Focus: A record takes no literal; a V of a record type starts as zero only.
+# Pair: ok-1.scarp
+unit spec_example
+
+R Point:
+	x: i64
+	y: i64
+
+V origin: Point = 0
+
+F main() -> i32 export "main":
+	ret 0

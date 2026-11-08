@@ -1,0 +1,569 @@
+unit
+
+# Port of bootstrap/go/frontend/ast.go: Token, semantic Type, checked Node, Program and constants.
+# Go `int` is isize; `uint64` is u64; `string` is Str; maps are Table (table.scarp of common).
+
+pub R Diagnostic:
+	token: *Token
+	code: isize
+	message: Str
+	expected: Str
+	actual: Str
+
+pub R Token:
+	kind: isize
+	data: Str
+	offset: isize
+	end: isize
+	source: *VSource
+
+# private marks a type a Body made from its syntax (vresolve_syntax_type), or a function's parameter or result type:
+# its thread resolves it without the type lock, as no other thread sees it before.
+# is_tuple marks a tuple (A, B, ...): a record of fields "0", "1", ... with no declaration (SPEC-types-tuples).
+# union marks a record declared with U: every field at offset 0 (SPEC-types-unions).
+pub R Type:
+	kind: isize
+	name: Str
+	owner: *VModule
+	visible: isize
+	target: *Type
+	record_fields: Vec[*VField]
+	parameters: Vec[*Type]
+	field_count: isize
+	size: isize
+	alignment: isize
+	resolve_state: isize
+	canonical: *Type
+	token: *Token
+	result: *Type
+	layout_state: isize
+	array_count: *Token
+	attributes: isize
+	is_param: bool
+	type_params: Vec[*Type]
+	generic: *Type
+	type_args: Vec[*Type]
+	instances: Vec[*Type]
+	bare: bool
+	private: bool
+	enum_type: bool
+	union: bool
+	variants: Vec[*VField]
+	is_tuple: bool
+	view: *Type
+	storage: *Type
+
+# VModule is one module of the module tree (SPEC-module-composition). scope is the static_if branch
+# holding its mod declaration (0 at the top); scopes is the stack of branches being read in it, the
+# innermost last (SPEC-static-if).
+# type_index, function_index, constant_index and external_index map a name to its first index in
+# types, functions, constant_values and external_data. The lists only grow; each index covers the
+# first *_indexed entries and is extended when a lookup finds it behind.
+pub R VModule:
+	name: Str
+	parent: *VModule
+	directory: Str
+	visible: isize
+	types: Vec[*Type]
+	functions: Vec[*VFunction]
+	constant_values: Vec[*VConstant]
+	external_data: Vec[*VExternalData]
+	children: Vec[*VModule]
+	imports: Vec[*VImport]
+	files: Vec[*VSource]
+	source: *VSource
+	scope: isize
+	scopes: Vec[isize]
+	type_index: Table
+	types_indexed: isize
+	function_index: Table
+	functions_indexed: isize
+	constant_index: Table
+	constants_indexed: isize
+	external_index: Table
+	externals_indexed: isize
+
+# VImport is one use binding of a module. scope is the static_if branch that declares it (0 outside
+# every branch) (SPEC-static-if).
+pub R VImport:
+	path: Str
+	alias: Str
+	owner: *VModule
+	target: *VDeclaration
+	space: isize
+	state: isize
+	token: *Token
+	at: *Token
+	scope: isize
+
+# VDeclaration is what a name or path names in one namespace.
+pub R VDeclaration:
+	type_ref: *Type
+	function: *VFunction
+	value: *VNamedValue
+	module: *VModule
+
+# TaskSpan is a phase of a task, in clock_ns time: the trace shows it inside the task.
+pub R TaskSpan:
+	name: Str
+	start: u64
+	end: u64
+
+# VProgram is one program being compiled. inline_expansions lists the expansions by inline_id - 1
+# (SPEC-attribute-inline). lasting is the arena of what it makes that lasts the build. Each worker has its own
+# copy of the program, whose lasting is the worker's; the tasks of the program itself, which run one after the
+# other, take its arena on their thread (arena_adopt). arena is the arena of the code of one function, given back
+# when its fragment is made. spans takes the phases of the task the program's worker runs (span_mark); null outside
+# a Body. no_debug_view: no visited marks and fates are kept (a build whose debug view nobody reads); no_text_view: a
+# fragment keeps no instructions and lines once laid out, and the merge makes no program instructions (a build that
+# writes only the object); parsed_dir: where the compile cache marks the sources read whole without an error (a
+# source marked is read lazily, VSource.lazy; empty: none); types_private: the types vtype_of makes are private (vresolve_syntax_type); no_references: no references of names to declarations are kept (only scarpc refs reads
+# them, from its own check).
+pub R VProgram:
+	spans: *Vec[TaskSpan]
+	no_debug_view: bool
+	no_text_view: bool
+	types_private: bool
+	parsed_dir: Str
+	no_references: bool
+	type_scope: Vec[*Type]
+	types: Vec[*Type]
+	functions: Vec[*VFunction]
+	constants: Vec[*VConstant]
+	sources: Vec[*VSource]
+	assembly: Buf
+	machine: Vec[Instruction]
+	rodata: Vec[Data]
+	root_module: *VModule
+	modules: Vec[*VModule]
+	current_function: *VFunction
+	next_label: isize
+	primitives: Vec[*Type]
+	external_data: Vec[*VExternalData]
+	diagnostics: Vec[Diagnostic]
+	broken: Table
+	unknown: Table
+	references: Table
+	silent: isize
+	diagnostic_expected: Str
+	diagnostic_actual: Str
+	origin: *Origin
+	visited: Table
+	fates: Table
+	traps: Vec[Trap]
+	scope_serial: isize
+	inline_expansions: Vec[*VFunction]
+	arena: *Arena
+	lasting: *Arena
+	defined_data: isize
+	scheduler: *Scheduler
+	build: *BuildJob
+	defined: Table
+	image: *Image
+	deps: *Table
+
+pub R VSource:
+	path: Str
+	canonical: Str
+	data: Str
+	lazy: bool
+
+# VConstant is a constant. untyped is a C without a type (its value is the integer literal initializer);
+# scope is the static_if branch that declares it (0 outside every branch) (SPEC-static-if).
+pub R VConstant:
+	name: Str
+	owner: *VModule
+	visible: isize
+	type_ref: *Type
+	typ: *Type
+	initializer: *Token
+	bits: u64
+	state: isize
+	token: *Token
+	untyped: bool
+	scope: isize
+
+# VExternalData is a V: an extern one (defined false) or one the program defines (defined true). A defined V
+# has the symbol of its export, or the local label .Lscarp_data_N; initializer is its literal (null: zero),
+# and bits is the value of the literal (SPEC-symbol-data).
+pub R VExternalData:
+	name: Str
+	owner: *VModule
+	visible: isize
+	type_ref: *Type
+	typ: *Type
+	token: *Token
+	symbol: Str
+	defined: bool
+	exported: bool
+	initializer: *Token
+	bits: u64
+
+pub R VNamedValue:
+	kind: isize
+	constant: *VConstant
+	external_data: *VExternalData
+
+pub R VField:
+	name: Str
+	type_ref: *Type
+	typ: *Type
+	offset: isize
+	token: *Token
+	tag: isize
+
+pub R VParameter:
+	name: Str
+	type_ref: *Type
+	typ: *Type
+	local: *VLocal
+	token: *Token
+
+pub R VLocal:
+	name: Str
+	typ: *Type
+	token: *Token
+	slot: isize
+	active: isize
+
+pub R VABILocation:
+	is_stack: isize
+	stack_offset: isize
+	registers: Vec[isize]
+	typ: *Type
+
+pub R VABIPlan:
+	arguments: Vec[*VABILocation]
+	stack_bytes: isize
+	stack_align: isize
+	result_by_ref: isize
+	result_classes: Vec[isize]
+
+pub R VCFGVertex:
+	successor: *VCFGVertex
+	alternate: *VCFGVertex
+	visited: isize
+	kind: isize
+
+# VFunction is one function. inlinable is attr(inline) on an F with a body. An expansion (inline_of set) is a
+# VFunction that holds the checked body of one inline call: its locals and nodes move into the frame of the
+# function holding the call when it is checked; inline_parent is that function (SPEC-attribute-inline). body_fp
+# is the fingerprint of its text (function_body_fp) for the compile cache, made once by its Signatures task. decl is
+# its F with a body; of a lazy source the body is read when it is needed (vfunction_body).
+pub R VFunction:
+	body_fp: Fp
+	decl: *Func
+	name: Str
+	type_params: Vec[*Type]
+	owner: *VModule
+	visible: isize
+	parameters: Vec[*VParameter]
+	result_ref: *Type
+	result: *Type
+	body: *AstBlock
+	export_symbol: Str
+	extern_symbol: Str
+	id: isize
+	signature: *Type
+	token: *Token
+	label: Str
+	locals: Vec[*VLocal]
+	stack_size: isize
+	frame_alignment: isize
+	checked_body: *Node
+	checked_nodes: Vec[*Node]
+	attributes: isize
+	inlinable: bool
+	inline_of: *VFunction
+	inline_parent: *VFunction
+	inline_id: isize
+	inline_call: *Node
+	inline_token: *Token
+	expanded_locals: Vec[*VLocal]
+
+# VCheckContext holds the state of checking one function body. In an expansion (in_inline set), ret stores
+# its value in inline_result and leaves the expansion (SPEC-attribute-inline). has_defer is set when the body
+# holds a defer statement, so that ret keeps its value until the defer bodies have run (SPEC-flow-defer).
+pub R VCheckContext:
+	record_type: AstType
+	program: *VProgram
+	function: *VFunction
+	locals: Vec[*VLocal]
+	loop_depth: isize
+	defer_depth: isize
+	has_defer: bool
+	nats: isize
+	nat_diagnostics: isize
+	in_inline: bool
+	inline_result: *VLocal
+	expanded_locals: Vec[*VLocal]
+
+pub R VRecordInitializer:
+	value: *Node
+	field: *VField
+
+# Node is the head of every checked node: its kind, flags (1: the statement does not continue; for a call, 1:
+# through a function pointer; for a convert, its rounding mode), type and token. The rest is in the record of its
+# kind, which begins with the head: node_new allocates that record, and the as_* functions reach it (a wrong kind is
+# an internal error). Kinds without a record of their own (ZERO, BREAK, CONTINUE, TRAP, EXPAND_END, EXIT) are the
+# head alone.
+pub R Node:
+	kind: isize
+	flags: isize
+	type_ref: *Type
+	token: *Token
+
+# NLiteral is LITERAL: bits is the value; constant is the C it names, if any.
+pub R NLiteral:
+	head: Node
+	bits: u64
+	constant: *VConstant
+
+# NString is STRING: label is the label of its bytes, made when generated first goes from 0. A defer body is
+# generated once per exit it leaves (SPEC-flow-defer), and the bytes are shared.
+pub R NString:
+	head: Node
+	label: isize
+	generated: isize
+
+# NLocal is LOCAL.
+pub R NLocal:
+	head: Node
+	local: *VLocal
+
+# NExternal is EXTERNAL: a V.
+pub R NExternal:
+	head: Node
+	external_data: *VExternalData
+
+# NFunction is FUNCTION and FUNCTION_ADDRESS.
+pub R NFunction:
+	head: Node
+	function: *VFunction
+
+# NUnary is ADDRESS, AUTOVIEW, CAST, CONVERT, DEREF, DISCARD_CALL, SUPPRESS_VIEW and RETURN (value null: no value).
+pub R NUnary:
+	head: Node
+	value: *Node
+
+# NBinary is BINARY: right is null for a unary operator.
+pub R NBinary:
+	head: Node
+	operator: isize
+	left: *Node
+	right: *Node
+	operand_type: *Type
+
+# NField is FIELD.
+pub R NField:
+	head: Node
+	base: *Node
+	field: *VField
+
+# NIndex is AREF and OFFSET. For AREF, bounds is the kind (TYPE_ARRAY, TYPE_SLICE) whose length the index is
+# checked against, and container_type is the type indexed.
+pub R NIndex:
+	head: Node
+	base: *Node
+	index: *Node
+	container_type: *Type
+	bounds: isize
+
+# NSubslice is SUBSLICE.
+pub R NSubslice:
+	head: Node
+	base: *Node
+	first: *Node
+	last: *Node
+
+# NCall is CALL: function is the function called by name, callee the function pointer called (flags 1).
+pub R NCall:
+	head: Node
+	callee: *Node
+	function: *VFunction
+	function_type: *Type
+	arguments: Vec[*Node]
+
+# NInline is INLINE, an expanded inline call: statements (the parameters' lets, the first count of them, the body,
+# then the EXPAND_END that ends the expansion), then value, the read of the result (SPEC-attribute-inline).
+pub R NInline:
+	head: Node
+	function: *VFunction
+	function_type: *Type
+	count: isize
+	statements: Vec[*Node]
+	value: *Node
+
+# NRecord is RECORD.
+pub R NRecord:
+	head: Node
+	initializers: Vec[*VRecordInitializer]
+
+# NArray is ARRAY_LITERAL: count elements, in backing_bytes of a frame slot.
+pub R NArray:
+	head: Node
+	values: Vec[*Node]
+	count: isize
+	backing_bytes: isize
+
+# NBlock is BLOCK. wrapper marks a block that only groups the statements of an expansion's ret.
+pub R NBlock:
+	head: Node
+	statements: Vec[*Node]
+
+# NLet is LET.
+pub R NLet:
+	head: Node
+	local: *VLocal
+	value: *Node
+
+# NSet is SET.
+pub R NSet:
+	head: Node
+	target: *Node
+	value: *Node
+
+# NIf is IF: else_branch is null without else.
+pub R NIf:
+	head: Node
+	condition: *Node
+	then_branch: *Node
+	else_branch: *Node
+
+# NWhile is WHILE.
+pub R NWhile:
+	head: Node
+	condition: *Node
+	body: *Node
+
+# NDefer is DEFER.
+pub R NDefer:
+	head: Node
+	body: *Node
+
+# NFence is FENCE: operator is the FENCE_* kind (SPEC-memory-sharing).
+pub R NFence:
+	head: Node
+	operator: isize
+
+pub C TOKEN_INTEGER: isize = 256
+pub C TOKEN_IDENTIFIER: isize = 257
+pub C TOKEN_STRING: isize = 259
+pub C TOKEN_FLOAT: isize = 260
+
+pub C VDECL_CONSTANT: isize = 0
+pub C VDECL_EXTERNAL_DATA: isize = 1
+
+pub C VABI_REGISTER: isize = 0
+pub C VABI_STACK: isize = 1
+pub C VABI_RESULT_DIRECT: isize = 0
+pub C VABI_RESULT_INDIRECT: isize = 1
+pub C VABI_CLASS_NONE: isize = 0
+pub C VABI_CLASS_INTEGER: isize = 1
+pub C VABI_CLASS_SSE: isize = 2
+pub C VABI_FP_REGISTER_BASE: isize = 100
+
+pub C TYPE_VOID: isize = 0
+pub C TYPE_BOOL: isize = 1
+pub C TYPE_I8: isize = 2
+pub C TYPE_U8: isize = 3
+pub C TYPE_I16: isize = 4
+pub C TYPE_U16: isize = 5
+pub C TYPE_I32: isize = 6
+pub C TYPE_U32: isize = 7
+pub C TYPE_I64: isize = 8
+pub C TYPE_U64: isize = 9
+pub C TYPE_F64: isize = 10
+pub C TYPE_PTR: isize = 11
+pub C TYPE_RECORD: isize = 12
+pub C TYPE_ARRAY: isize = 13
+pub C TYPE_FORWARD_RECORD: isize = 14
+pub C TYPE_FUNCTION: isize = 15
+pub C TYPE_NAMED: isize = 16
+pub C TYPE_ALIAS: isize = 17
+pub C TYPE_F32: isize = 19
+pub C TYPE_SLICE: isize = 20
+pub C TYPE_CONST: isize = 21
+pub C TYPE_VIEW: isize = 22
+pub C TYPE_STORAGE: isize = 23
+pub C TYPE_NAT: isize = 24
+
+pub C VLINK_EXPORT: isize = 0
+pub C VLINK_EXTERN: isize = 1
+
+pub C NODE_LITERAL: isize = 0
+pub C NODE_LOCAL: isize = 1
+pub C NODE_STRING: isize = 2
+pub C NODE_BINARY: isize = 4
+pub C NODE_CONVERT: isize = 5
+pub C NODE_CALL: isize = 6
+pub C NODE_FIELD: isize = 7
+pub C NODE_AREF: isize = 8
+pub C NODE_DEREF: isize = 9
+pub C NODE_ADDRESS: isize = 10
+pub C NODE_CAST: isize = 11
+pub C NODE_OFFSET: isize = 12
+pub C NODE_RECORD: isize = 13
+pub C NODE_ZERO: isize = 15
+pub C NODE_FUNCTION: isize = 17
+pub C NODE_ARRAY_LITERAL: isize = 18
+pub C NODE_SUBSLICE: isize = 19
+pub C NODE_BLOCK: isize = 20
+pub C NODE_LET: isize = 21
+pub C NODE_SET: isize = 22
+pub C NODE_EXTERNAL: isize = 23
+pub C NODE_RETURN: isize = 24
+pub C NODE_IF: isize = 25
+pub C NODE_WHILE: isize = 26
+pub C NODE_BREAK: isize = 27
+pub C NODE_CONTINUE: isize = 28
+pub C NODE_DISCARD_CALL: isize = 29
+pub C NODE_EXPAND_END: isize = 30
+pub C NODE_EXIT: isize = 31
+pub C NODE_AUTOVIEW: isize = 32
+pub C NODE_FUNCTION_ADDRESS: isize = 33
+pub C NODE_SUPPRESS_VIEW: isize = 34
+pub C NODE_TRAP: isize = 35
+# NODE_INLINE is an expanded inline call (NInline). NODE_EXIT is a ret inside an expansion: it runs the defers it
+# leaves and jumps to the end of the expansion.
+pub C NODE_DEFER: isize = 38
+pub C NODE_INLINE: isize = 36
+# NODE_FENCE is rmb, wmb or mb (NFence).
+pub C NODE_FENCE: isize = 37
+
+pub C FENCE_READ: isize = 0
+pub C FENCE_WRITE: isize = 1
+pub C FENCE_FULL: isize = 2
+
+# FN_VARIADIC is the function-type attribute of a fn type or an extern F ending in ... (SPEC-call-variadic). It is
+# part of the type: a function pointer with ... differs from one without it.
+pub C FN_VARIADIC: isize = 8
+
+pub C OP_ADD: isize = 0
+pub C OP_SUB: isize = 1
+pub C OP_MUL: isize = 2
+pub C OP_DIV: isize = 3
+pub C OP_REM: isize = 4
+pub C OP_AND: isize = 5
+pub C OP_OR: isize = 6
+pub C OP_XOR: isize = 7
+pub C OP_SHL: isize = 8
+pub C OP_SHR: isize = 9
+pub C OP_NEG: isize = 10
+pub C OP_NOT: isize = 11
+pub C OP_EQ: isize = 12
+pub C OP_NE: isize = 13
+pub C OP_LT: isize = 14
+pub C OP_LE: isize = 15
+pub C OP_GT: isize = 16
+pub C OP_GE: isize = 17
+pub C OP_LAND: isize = 18
+pub C OP_LOR: isize = 19
+pub C OP_LNOT: isize = 20
+
+# unqualified (SPEC-types-const): strip outer const.
+pub F unqualified(ty: *Type) -> *Type:
+	let result = ty
+	while result != null && result.kind == TYPE_CONST:
+		result = result.target
+	ret result

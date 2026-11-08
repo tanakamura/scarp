@@ -1,0 +1,135 @@
+-- SCARP iter2 AST.
+--
+-- This file is the only public definition of the AST. Tools name nodes by
+-- their constructor and product names (Func, Call, block, param).
+-- The surface syntax for every constructor is in syntax-to-ast.md.
+--
+-- Not part of the AST: positions (file:line:column, query.md), source
+-- spans, and checker results (types, resolved symbols). Comments are part of
+-- the AST, but only where a declaration or a statement can stand
+-- (TopComment, Comment).
+--
+-- ASDL builtin types used: identifier, string, int.
+-- Literal text is kept as written (string) so that scarpc fmt reproduces it.
+
+module Scarp
+{
+    -- A program is its entry file and the files its mod and source directives read.
+    program = (compilation_unit* units)
+
+    -- One file: unit name and its items is a module entry, unit and its items
+    -- a source fragment. header holds the comment lines before it.
+    compilation_unit = (string path, decl* header, identifier? name, decl* decls)
+
+    -- Items of a unit. Each module has its own namespaces; pub declarations are visible to
+    -- other modules (modules.md). Directives: Mod reads name/lib.scarp, Fragment name.scarp.
+    decl = Func(identifier name, identifier* type_params, param* params, type ret, attr* attrs,
+                string? export, block body)
+         | ExternFunc(identifier name, param* params, bool variadic, type ret, attr* attrs,
+                      string symbol)                  -- variadic: ... after params
+         | Record(identifier name, identifier* type_params, attr* attrs, field* fields,
+                  bool union)                     -- union: declared with U, every field at offset 0
+         | Opaque(identifier name)
+         | Enum(identifier name, identifier* type_params, variant* variants)
+         | Alias(identifier name, type target)
+         | Const(identifier name, type? type, literal value)  -- type? : literal type when absent
+         | ExternData(identifier name, type type, string symbol)
+         | Data(identifier name, type type, literal? init, string? export)  -- zero when no init
+         | TopComment(string text)
+         | Mod(identifier name)
+         | Fragment(identifier name)
+         | Use(path path, identifier? alias)
+         -- static_if at item position (modules.md#spec-static-if); elif is an orelse holding
+         -- one StaticIfItems.
+         | StaticIfItems(expr cond, decl* then, decl* orelse)
+           attributes (bool pub)
+
+    -- A name or root::a::b, self::x, super::super::y (modules.md#spec-module-paths). Names in
+    -- references (Name, Named, array counts) are paths; declarations take identifiers.
+    path = identifier
+
+    param = (identifier name, type type)
+    field = (identifier name, type type)
+    variant = (identifier name, type? payload)
+
+    attr = NoReturn | ReturnsTwice | Inline | Align(int bytes)
+
+    type = Prim(prim kind)
+         | Named(path name, type* args)
+         | Ptr(type target)
+         | View(type target)
+         | Storage(type target)
+         | ConstOf(type target)
+         | Slice(type elem)
+         | Array(type elem, count count)
+         | Tuple(type* elems)                         -- (A, B, ...), two or more
+         | Fn(type* params, bool variadic, type ret, attr* attrs)
+
+    prim = Void | Bool | I8 | U8 | I16 | U16 | I32 | U32 | I64 | U64
+         | Usize | Isize | Char | F32 | F64
+
+    count = CountLit(string text) | CountConst(identifier name)
+
+    block = (stmt* stmts)
+
+    stmt = Let(identifier name, type? type, expr init)             -- type? : inferred when absent
+         | Set(expr place, expr value)
+         | Ret(expr? value)
+         | If(expr cond, block then, block? orelse)
+         | StaticIf(expr cond, block then, block? orelse)  -- the chosen block stands in this one
+         | While(expr cond, block body)
+         | Match(expr value, case* cases, block? orelse)
+         | Break
+         | Fence(fence kind)                          -- rmb, wmb, mb (memory.md#spec-memory-sharing)
+         | Continue
+         | Defer(block body)                          -- runs when its block is left (control-flow.md#spec-flow-defer)
+         | Nested(block body)
+         | Discard(expr call)
+         | Comment(string text)
+
+    expr = Lit(literal value)
+         | Name(path id)
+         | AddrOf(expr operand)                       -- &e
+         | Deref(expr operand)                        -- *e
+         | ViewOf(expr operand)                       -- $e
+         | NoView(expr operand)                       -- ^e
+         | Get(expr operand)                          -- @e
+         | Field(expr base, identifier* path)         -- b.f.g; an element of a tuple is 0, 1, ...
+         | Index(expr base, expr index)               -- b[i]
+         | Offset(expr pointer, expr count)
+         | PtrCast(type target, expr operand)
+         | SizeOf(type type)
+         | AlignOf(type type)
+         | RecordLit(type type, field_init* inits)
+         | SliceLit(type elem, expr* elems)          -- []T{e, ...}
+         | Zero(type type)
+         | Subslice(expr base, expr start, expr end)
+         | Cvt(type target, expr operand, rounding? rounding)
+         | Unary(unop op, expr operand)
+         | Binary(binop op, expr lhs, expr rhs)
+         | Call(expr callee, expr* args, bool inline) -- inline f(...): expanded (SPEC-attribute-inline)
+         | TupleLit(expr* elems)                      -- (a, b, ...), two or more
+
+    case = (path variant, identifier? binding, block body)
+
+    field_init = (identifier name, expr value)
+
+    literal = Int(string text)
+            | Float(string text)
+            | Str(string bytes)
+            | True | False | Null | Nan | Inf
+
+    unop = Neg       -- -e
+         | BitNot    -- ~e
+         | Not       -- !e
+
+    binop = Add | Sub | Mul | Div | Rem          -- + - * / %
+          | BitAnd | BitOr | BitXor              -- & | ^
+          | Shl | Shr                            -- << >>
+          | LogAnd | LogOr                       -- && ||  (short-circuit)
+          | Eq | Ne | Lt | Le | Gt | Ge          -- == != < <= > >=
+
+    rounding = Rne | Rtz | Rdn | Rup
+
+    fence = Read | Write | Full                      -- rmb | wmb | mb
+}

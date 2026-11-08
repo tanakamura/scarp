@@ -1,0 +1,29 @@
+# Spec: SPEC-flow-match
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: match, case
+# Focus: A case names a variant of the matched enum.
+# Pair: ok-9.scarp
+unit spec_example
+
+R Rect:
+	w: i64
+	h: i64
+
+E Shape:
+	RECT(Rect)
+	CIRCLE(i64)
+	EMPTY
+
+E Color:
+	RED
+	GREEN
+	BLUE
+
+F f(s: Shape):
+	match s:
+		case Color::RED:
+			ret
+		else:
+			ret

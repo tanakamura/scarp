@@ -1,0 +1,106 @@
+# Spec: SPEC-expression-extern
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: extern, file, path, string, abi
+# Focus: Create, read, rename and remove a unique temporary file through fixed-signature libc calls.
+# Companion: linux-layout.c
+unit libc_files
+
+R File
+R Directory
+
+R Stat:
+	words: [18]u64
+
+F copy(dst: *void, src: *void, count: usize) -> *void extern "memcpy"
+F temp(path: *char) -> i32 extern "mkstemp"
+F write(fd: i32, data: *void, count: usize) -> i64 extern "write"
+F read(fd: i32, data: *void, count: usize) -> i64 extern "read"
+F seek(fd: i32, offset_: i64, whence: i32) -> i64 extern "lseek"
+F close(fd: i32) -> i32 extern "close"
+F rename(old: *const char, new: *const char) -> i32 extern "rename"
+F unlink(path: *const char) -> i32 extern "unlink"
+F mkdir(path: *const char, mode: u32) -> i32 extern "mkdir"
+F rmdir(path: *const char) -> i32 extern "rmdir"
+F realpath(path: *const char, resolved: *char) -> *char extern "realpath"
+F free(pointer: *void) extern "free"
+F stat(path: *const char, info: *Stat) -> i32 extern "stat"
+F opendir(path: *const char) -> *Directory extern "opendir"
+F readdir(directory: *Directory) -> *void extern "readdir"
+F closedir(directory: *Directory) -> i32 extern "closedir"
+F fopen(path: *const char, mode: *const char) -> *File extern "fopen"
+F fclose(file: *File) -> i32 extern "fclose"
+
+F exercise(fd: i32, path: *const char, moved: *const char) -> i32:
+	let contents: []const char = "42"
+	let sent: usize = 0
+	while sent < contents.len:
+		let count: i64 = write(fd, ptrcast(*void, offset(contents.data, cvt(i64, sent))), contents.len - sent)
+		if count <= 0:
+			ret 1
+		sent = sent + cvt(usize, count)
+	if seek(fd, 0, 0) != 0:
+		ret 2
+	let bytes: [2]char = zero([2]char)
+	let received: usize = 0
+	while received < 2:
+		let count_read: i64 = read(fd, ptrcast(*void, &bytes[received]), 2 - received)
+		if count_read <= 0:
+			ret 3
+		received = received + cvt(usize, count_read)
+	if bytes[1] != 50:
+		ret 4
+	let info: Stat = zero(Stat)
+	if stat(path, &info) != 0:
+		ret 5
+	let mode: *u32 = ptrcast(*u32, offset(ptrcast(*char, &info), 24))
+	if cvt(u32, *mode & 61440) != 32768:
+		ret 6
+	let absolute: *char = realpath(path, null)
+	if absolute == null:
+		ret 7
+	free(ptrcast(*void, absolute))
+	let open_mode: []const char = "rb\0"
+	let stream: *File = fopen(path, open_mode.data)
+	if stream == null:
+		ret 8
+	if fclose(stream) != 0:
+		ret 9
+	ret rename(path, moved)
+
+F main() -> i32 export "main":
+	let pattern: []const char = "/tmp/scarp-guide-XXXXXX\0"
+	let path: [64]char = zero([64]char)
+	let pointer: *char = &path[0]
+	copy(ptrcast(*void, pointer), ptrcast(*void, pattern.data), pattern.len)
+	let fd: i32 = temp(pointer)
+	if fd < 0:
+		ret 10
+	let moved: [80]char = zero([80]char)
+	let new_path: *char = &moved[0]
+	copy(ptrcast(*void, new_path), ptrcast(*void, pointer), pattern.len - 1)
+	let suffix: []const char = ".moved\0"
+	copy(ptrcast(*void, offset(new_path, cvt(i64, pattern.len - 1))), ptrcast(*void, suffix.data), suffix.len)
+	let result: i32 = exercise(fd, pointer, new_path)
+	let close_status: i32 = close(fd)
+	unlink(pointer)
+	unlink(new_path)
+	if result != 0 || close_status != 0:
+		ret 11
+	if mkdir(new_path, 448) != 0:
+		ret 12
+	let directory: *Directory = opendir(new_path)
+	if directory == null:
+		rmdir(new_path)
+		ret 13
+	let entry: *void = readdir(directory)
+	let entry_ok: bool = false
+	if entry != null:
+		let name: *char = offset(ptrcast(*char, entry), 19)
+		entry_ok = *name == 46
+	let closed: i32 = closedir(directory)
+	let removed: i32 = rmdir(new_path)
+	if !entry_ok || (closed != 0 || removed != 0):
+		ret 14
+	ret 0

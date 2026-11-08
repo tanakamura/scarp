@@ -1,0 +1,1127 @@
+unit
+
+# Port of bootstrap/go/frontend/query_core.go: debug queries over core files (docs/iter2/debug_server.md).
+# The JSON of the replies (encoding/json in the Go code) is the JVal model below: maps are objects with
+# their keys written in sorted order, as json.Marshal writes them. Numbers are integers here: every
+# number a reply holds is one.
+
+# JVal is a JSON value of a reply.
+pub E JVal:
+	NUL
+	BOOL(bool)
+	INT(i64)
+	STR(Str)
+	ARR(*JArr)
+	OBJ(*JObj)
+
+pub R JArr:
+	items: Vec[JVal]
+
+pub R JObj:
+	keys: Vec[Str]
+	vals: Vec[JVal]
+
+pub F jarr_new(mem: *Arena) -> *JArr:
+	let a = ptrcast(*JArr, arena_alloc(mem, sizeof(JArr)))
+	a.items = vec_new(mem, cvt(isize, sizeof(JVal)))
+	ret a
+
+pub F jobj_new(mem: *Arena) -> *JObj:
+	let o = ptrcast(*JObj, arena_alloc(mem, sizeof(JObj)))
+	o.keys = vec_new(mem, cvt(isize, sizeof(Str)))
+	o.vals = vec_new(mem, cvt(isize, sizeof(JVal)))
+	ret o
+
+# jobj_set sets key to v, replacing an existing key (a Go map assignment).
+pub F jobj_set(o: *JObj, key: Str, v: JVal):
+	let i: isize = 0
+	while i < o.keys.len:
+		if str_eq(o.keys.data[i], key):
+			o.vals.data[i] = v
+			ret
+		i = i + 1
+	let k = key
+	vec_push(&o.keys, &k)
+	vec_push(&o.vals, &v)
+	ret
+
+# jobj_get returns the value of key; NUL when absent (a Go nil).
+pub F jobj_get(o: *JObj, key: Str) -> JVal:
+	let i: isize = 0
+	while i < o.keys.len:
+		if str_eq(o.keys.data[i], key):
+			ret o.vals.data[i]
+		i = i + 1
+	ret JVal::NUL
+
+pub F jstr(s: Str) -> JVal:
+	ret JVal::STR(s)
+
+pub F jint(v: i64) -> JVal:
+	ret JVal::INT(v)
+
+pub F jbool(v: bool) -> JVal:
+	ret JVal::BOOL(v)
+
+pub F jobj_val(o: *JObj) -> JVal:
+	ret JVal::OBJ(o)
+
+pub F jarr_val(a: *JArr) -> JVal:
+	ret JVal::ARR(a)
+
+# json_write writes a JSON value (encoding/json's Marshal of a map[string]any, keys sorted).
+pub F json_write(mem: *Arena, b: *Buf, v: JVal):
+	match v:
+		case JVal::NUL:
+			buf_str(b, "null")
+		case JVal::BOOL(x):
+			if x:
+				buf_str(b, "true")
+			else:
+				buf_str(b, "false")
+		case JVal::INT(x):
+			if x < 0:
+				buf_byte(b, 45)
+				buf_uint(b, cvt(u64, 0 - x))
+			else:
+				buf_uint(b, cvt(u64, x))
+		case JVal::STR(x):
+			json_string_html(b, x)
+		case JVal::ARR(x):
+			buf_byte(b, 91)
+			let i: isize = 0
+			while i < x.items.len:
+				if i > 0:
+					buf_byte(b, 44)
+				json_write(mem, b, x.items.data[i])
+				i = i + 1
+			buf_byte(b, 93)
+		case JVal::OBJ(x):
+			buf_byte(b, 123)
+			let order = sorted_key_order(mem, x)
+			let k: isize = 0
+			while k < order.len:
+				if k > 0:
+					buf_byte(b, 44)
+				let idx = order.data[k]
+				json_string_html(b, x.keys.data[idx])
+				buf_byte(b, 58)
+				json_write(mem, b, x.vals.data[idx])
+				k = k + 1
+			buf_byte(b, 125)
+	ret
+
+# sorted_key_order lists the indexes of an object's keys in byte order.
+pub F sorted_key_order(mem: *Arena, o: *JObj) -> Vec[isize]:
+	let order: Vec[isize] = vec_new(mem, cvt(isize, sizeof(isize)))
+	let i: isize = 0
+	while i < o.keys.len:
+		inline vec_push_isize(&order, i)
+		i = i + 1
+	# insertion sort by key (stable)
+	let a: isize = 1
+	while a < order.len:
+		let cur = order.data[a]
+		let j = a
+		while j > 0 && str_cmp(o.keys.data[order.data[j - 1]], o.keys.data[cur]) > 0:
+			order.data[j] = order.data[j - 1]
+			j = j - 1
+		order.data[j] = cur
+		a = a + 1
+	ret order
+
+# json_string_html writes a string as encoding/json does by default: the escapes of " \ and control bytes,
+# <, > and & as < > &, U+2028 and U+2029, and invalid UTF-8 as U+FFFD.
+pub F json_string_html(b: *Buf, s: Str):
+	buf_byte(b, 34)
+	let i: usize = 0
+	while i < s.len:
+		let c = s[i]
+		let width = utf8_width(s, i)
+		if width == 0:
+			buf_str(b, "\\ufffd")
+			i = i + 1
+			continue
+		if width > 1:
+			let code = utf8_value(s, i, width)
+			if code == 8232:
+				buf_str(b, "\\u2028")
+			elif code == 8233:
+				buf_str(b, "\\u2029")
+			else:
+				let k: usize = 0
+				while k < width:
+					buf_byte(b, s[i + k])
+					k = k + 1
+			i = i + width
+			continue
+		i = i + 1
+		if c == 34:
+			buf_str(b, "\\\"")
+		elif c == 92:
+			buf_str(b, "\\\\")
+		elif c == 10:
+			buf_str(b, "\\n")
+		elif c == 13:
+			buf_str(b, "\\r")
+		elif c == 9:
+			buf_str(b, "\\t")
+		elif c == 60:
+			buf_str(b, "\\u003c")
+		elif c == 62:
+			buf_str(b, "\\u003e")
+		elif c == 38:
+			buf_str(b, "\\u0026")
+		elif c < 32:
+			buf_str(b, "\\u00")
+			if c < 16:
+				buf_byte(b, 48)
+			buf_hex(b, cvt(u64, c))
+		else:
+			buf_byte(b, c)
+	buf_byte(b, 34)
+	ret
+
+# utf8_width is the length of the valid UTF-8 sequence at i: 1 for ASCII, 0 when invalid.
+pub F utf8_width(s: Str, i: usize) -> usize:
+	let c = cvt(u64, s[i])
+	if c < 128:
+		ret 1
+	if c >= 194 && c <= 223:
+		if i + 1 < s.len && cont_byte(s[i + 1]):
+			ret 2
+		ret 0
+	if c >= 224 && c <= 239:
+		if i + 2 < s.len && cont_byte(s[i + 1]) && cont_byte(s[i + 2]):
+			let v = utf8_value(s, i, 3)
+			if v >= 2048 && (v < 55296 || v > 57343):
+				ret 3
+		ret 0
+	if c >= 240 && c <= 244:
+		if i + 3 < s.len && cont_byte(s[i + 1]) && cont_byte(s[i + 2]) && cont_byte(s[i + 3]):
+			let v4 = utf8_value(s, i, 4)
+			if v4 >= 65536 && v4 <= 1114111:
+				ret 4
+		ret 0
+	ret 0
+
+pub F cont_byte(c: u8) -> bool:
+	ret c >= 128 && c <= 191
+
+# utf8_value decodes the code point of a sequence of width bytes at i.
+pub F utf8_value(s: Str, i: usize, width: usize) -> u64:
+	let c = cvt(u64, s[i])
+	if width == 2:
+		ret ((c & 31) << 6) | (cvt(u64, s[i + 1]) & 63)
+	if width == 3:
+		ret ((c & 15) << 12) | ((cvt(u64, s[i + 1]) & 63) << 6) | (cvt(u64, s[i + 2]) & 63)
+	if width == 4:
+		ret ((c & 7) << 18) | ((cvt(u64, s[i + 1]) & 63) << 12) | ((cvt(u64, s[i + 2]) & 63) << 6) | (cvt(u64, s[i + 3]) & 63)
+	ret c
+
+# json_marshal writes the JSON text of a value.
+pub F json_marshal(mem: *Arena, v: JVal) -> Str:
+	let b = buf_new(mem)
+	json_write(mem, &b, v)
+	ret buf_text(&b)
+
+# ---------------------------------------------------------------- ELF reading (debug/elf)
+
+pub R ElfProg:
+	type_kind: u64
+	flags: u64
+	offset: u64
+	vaddr: u64
+	filesz: u64
+
+pub R ElfSect:
+	name: Str
+	kind: u64
+	addr: u64
+	offset: u64
+	size: u64
+
+# ElfFile is an ELF file read into memory: the program headers, the section headers and the bytes.
+pub R ElfFile:
+	bytes: Buf
+	kind: u64
+	machine: u64
+	entry: u64
+	progs: Vec[ElfProg]
+	sects: Vec[ElfSect]
+
+pub C PT_LOAD: u64 = 1
+pub C PT_NOTE: u64 = 4
+pub C ET_CORE: u64 = 4
+pub C EM_X86_64: u64 = 62
+
+pub F elf_u16(b: *const u8) -> u64:
+	ret cvt(u64, *b) | (cvt(u64, *offset(b, 1)) << 8)
+
+pub F elf_u32(b: *const u8) -> u64:
+	ret elf_u16(b) | (elf_u16(offset(b, 2)) << 16)
+
+pub F elf_u64(b: *const u8) -> u64:
+	ret elf_u32(b) | (elf_u32(offset(b, 4)) << 32)
+
+# elf_open reads an ELF64 little-endian file. ok is false when it is not one.
+pub F elf_open(mem: *Arena, path: Str, out: **ElfFile) -> Err:
+	*out = null
+	let data = str_empty()
+	let e = read_file(mem, path, &data)
+	if err_is(e):
+		ret "NOT_FOUND"
+	if data.len < 64 || !str_has_prefix(data, "\x7fELF"):
+		ret "not an ELF file"
+	let f = ptrcast(*ElfFile, arena_alloc(mem, sizeof(ElfFile)))
+	f.bytes = buf_new(mem)
+	buf_str(&f.bytes, data)
+	let p = f.bytes.data
+	if *offset(p, 4) != 2 || *offset(p, 5) != 1:
+		ret "not a 64-bit little-endian ELF file"
+	f.kind = elf_u16(offset(p, 16))
+	f.machine = elf_u16(offset(p, 18))
+	f.entry = elf_u64(offset(p, 24))
+	let phoff = elf_u64(offset(p, 32))
+	let shoff = elf_u64(offset(p, 40))
+	let phentsize = elf_u16(offset(p, 54))
+	let phnum = elf_u16(offset(p, 56))
+	let shentsize = elf_u16(offset(p, 58))
+	let shnum = elf_u16(offset(p, 60))
+	let shstrndx = elf_u16(offset(p, 62))
+	f.progs = vec_new(mem, cvt(isize, sizeof(ElfProg)))
+	let i: u64 = 0
+	while i < phnum:
+		let at = offset(p, cvt(isize, phoff + i * phentsize))
+		let pr = ElfProg{type_kind: elf_u32(at), flags: elf_u32(offset(at, 4)), offset: elf_u64(offset(at, 8)),
+			vaddr: elf_u64(offset(at, 16)), filesz: elf_u64(offset(at, 32))}
+		vec_push(&f.progs, &pr)
+		i = i + 1
+	f.sects = vec_new(mem, cvt(isize, sizeof(ElfSect)))
+	let sh_names: Vec[u64] = vec_new(mem, cvt(isize, sizeof(u64)))
+	let j: u64 = 0
+	while j < shnum:
+		let sat = offset(p, cvt(isize, shoff + j * shentsize))
+		let nm = elf_u32(sat)
+		let sc = ElfSect{name: str_empty(), kind: elf_u32(offset(sat, 4)), addr: elf_u64(offset(sat, 16)),
+			offset: elf_u64(offset(sat, 24)), size: elf_u64(offset(sat, 32))}
+		vec_push(&f.sects, &sc)
+		vec_push(&sh_names, &nm)
+		j = j + 1
+	# section names come from the section name string table
+	if shstrndx < shnum:
+		let strtab_off = (f.sects.data[cvt(isize, shstrndx)]).offset
+		let k: isize = 0
+		while k < f.sects.len:
+			let off = strtab_off + sh_names.data[k]
+			let np = offset(p, cvt(isize, off))
+			(f.sects.data[k]).name = str_dup(mem, from_cstr(np))
+			k = k + 1
+	*out = f
+	ret err_none()
+
+# elf_section finds a section by name: its index, or -1.
+pub F elf_section(f: *ElfFile, name: Str) -> isize:
+	let i: isize = 0
+	while i < f.sects.len:
+		if str_eq((f.sects.data[i]).name, name):
+			ret i
+		i = i + 1
+	ret -1
+
+# elf_read_bytes copies n bytes at offset from the file.
+pub F elf_read_bytes(mem: *Arena, f: *ElfFile, from: u64, n: u64) -> Str:
+	let out = arena_alloc(mem, n)
+	let k: u64 = 0
+	while k < n:
+		*offset(out, cvt(isize, k)) = *offset(f.bytes.data, cvt(isize, from + k))
+		k = k + 1
+	let made_n = []const char{len: n, data: ptrcast(*const char, out)}
+	ret made_n
+
+# ---------------------------------------------------------------- core files
+
+# CoreFile is a core dump: the registers of its first thread, its auxiliary vector and its memory.
+pub R CoreFile:
+	elf: *ElfFile
+	rip: u64
+	registers: [16]u64
+	xmm: [256]u8
+	auxv: Str
+
+# user_regs gives where each VM_REG is in user_regs_struct.
+pub F user_reg_index(reg: isize) -> isize:
+	let table = zero([16]isize)
+	table[0] = 10
+	table[1] = 11
+	table[2] = 12
+	table[3] = 5
+	table[4] = 19
+	table[5] = 4
+	table[6] = 13
+	table[7] = 14
+	table[8] = 9
+	table[9] = 8
+	table[10] = 7
+	table[11] = 6
+	table[12] = 3
+	table[13] = 2
+	table[14] = 1
+	table[15] = 0
+	ret table[cvt(usize, reg)]
+
+# open_core opens a core dump of the binary's x86-64 kind and reads its first thread's registers.
+pub F open_core(mem: *Arena, path: Str, out: **CoreFile) -> Err:
+	*out = null
+	let f: *ElfFile = null
+	let e = elf_open(mem, path, &f)
+	if err_is(e):
+		ret "BAD_CORE"
+	if f.kind != ET_CORE || f.machine != EM_X86_64:
+		ret "BAD_CORE"
+	let c = ptrcast(*CoreFile, arena_alloc(mem, sizeof(CoreFile)))
+	c.elf = f
+	let got_registers = false
+	let got_vectors = false
+	let pi: isize = 0
+	while pi < f.progs.len:
+		let prog = f.progs.data[pi]
+		pi = pi + 1
+		if prog.type_kind != PT_NOTE:
+			continue
+		let notes = elf_read_bytes(mem, f, prog.offset, prog.filesz)
+		let pos: usize = 0
+		while notes.len - pos >= 12:
+			let name_len = (elf_u32(offset(notes.data, cvt(isize, pos))) + 3) & 18446744073709551612
+			let size = elf_u32(offset(notes.data, cvt(isize, pos + 4)))
+			let kind = elf_u32(offset(notes.data, cvt(isize, pos + 8)))
+			let desc_at = pos + 12 + cvt(usize, name_len)
+			if desc_at + size > notes.len:
+				break
+			let desc = ptrcast(*u8, offset(notes.data, cvt(isize, desc_at)))
+			if kind == 1 && size >= 112 + 27 * 8 && !got_registers:
+				let r: isize = 0
+				while r < 16:
+					c.registers[cvt(usize, r)] = elf_u64(offset(desc, cvt(isize, 112 + 8 * user_reg_index(r))))
+					r = r + 1
+				c.rip = elf_u64(offset(desc, cvt(isize, 112 + 8 * 16)))
+				got_registers = true
+			elif kind == 2 && size >= 512 && !got_vectors:
+				let x: isize = 0
+				while x < 16:
+					let by: isize = 0
+					while by < 16:
+						c.xmm[cvt(usize, x * 16 + by)] = *offset(desc, cvt(isize, 160 + 16 * x + by))
+						by = by + 1
+					x = x + 1
+				got_vectors = true
+			elif kind == 6:
+				c.auxv = elf_read_bytes_at(mem, desc, size)
+			pos = cvt(usize, desc_at + ((size + 3) & 18446744073709551612))
+	if !got_registers:
+		ret "BAD_CORE"
+	*out = c
+	ret err_none()
+
+# elf_read_bytes_at copies n bytes at p.
+pub F elf_read_bytes_at(mem: *Arena, p: *u8, n: u64) -> Str:
+	let out = arena_alloc(mem, n)
+	let k: u64 = 0
+	while k < n:
+		*offset(out, cvt(isize, k)) = *offset(p, cvt(isize, k))
+		k = k + 1
+	let made_n = []const char{len: n, data: ptrcast(*const char, out)}
+	ret made_n
+
+# core_location reads size bytes of location l in the frame whose rbp is given (location in debug.go).
+pub F core_location(mem: *Arena, c: *CoreFile, l: Location, rbp: u64, size: isize, out: *Str) -> bool:
+	if l.memory:
+		let got = str_empty()
+		let ok = core_read(mem, c, rbp + cvt(u64, l.offset), size, &got)
+		*out = got
+		ret ok
+	if l.register >= 16:
+		let v = core_xmm_bytes(mem, c, l.register - 16, size)
+		*out = v
+		ret true
+	let b = zero([8]u8)
+	let reg = c.registers[cvt(usize, l.register)]
+	let k: usize = 0
+	while k < 8:
+		b[k] = cvt(u8, reg >> cvt(u64, 8 * cvt(isize, k)))
+		k = k + 1
+	let bytes_out = arena_alloc(mem, cvt(u64, size) + 1)
+	let m: isize = 0
+	while m < size:
+		*offset(bytes_out, m) = b[cvt(usize, m)]
+		m = m + 1
+	*out = []const char{len: cvt(usize, size), data: ptrcast(*const char, bytes_out)}
+	ret true
+
+pub F core_xmm_bytes(mem: *Arena, c: *CoreFile, x: isize, size: isize) -> Str:
+	let out = arena_alloc(mem, cvt(u64, size) + 1)
+	let k: isize = 0
+	while k < size:
+		*offset(out, k) = c.xmm[cvt(usize, x * 16 + k)]
+		k = k + 1
+	let made_s = []const char{len: cvt(usize, size), data: ptrcast(*const char, out)}
+	ret made_s
+
+# core_read8 reads the 8-byte value at address.
+pub F core_read8(mem: *Arena, c: *CoreFile, address: u64, out: *u64) -> bool:
+	let b = str_empty()
+	if !core_read(mem, c, address, 8, &b):
+		ret false
+	*out = elf_u64(b.data)
+	ret true
+
+# core_read reads size bytes at address from a loadable segment.
+pub F core_read(mem: *Arena, c: *CoreFile, address: u64, size: isize, out: *Str) -> bool:
+	let i: isize = 0
+	while i < c.elf.progs.len:
+		let prog = c.elf.progs.data[i]
+		i = i + 1
+		if prog.type_kind == PT_LOAD && prog.vaddr <= address && address + cvt(u64, size) <= prog.vaddr + prog.filesz:
+			*out = elf_read_bytes(mem, c.elf, prog.offset + (address - prog.vaddr), cvt(u64, size))
+			ret true
+	*out = str_empty()
+	ret false
+
+# ---------------------------------------------------------------- floats (strconv.FormatFloat 'g', -1)
+
+# exact_digits writes the exact decimal digits of a natural number, most significant first.
+pub F nat_decimal(mem: *Arena, a: *Nat) -> Str:
+	let digits = buf_new(mem)
+	let cur = nat_copy(mem, a)
+	if nat_is_zero(&cur):
+		buf_byte(&digits, 48)
+		ret buf_text(&digits)
+	let rev = buf_new(mem)
+	while !nat_is_zero(&cur):
+		let rem = nat_divmod_small(&cur, 10)
+		buf_byte(&rev, cvt(u8, 48 + rem))
+		nat_trim(&cur)
+	let k = rev.len - 1
+	while k >= 0:
+		buf_byte(&digits, *offset(rev.data, k))
+		k = k - 1
+	ret buf_text(&digits)
+
+# nat_divmod_small divides a in place by m and returns the remainder.
+pub F nat_divmod_small(a: *Nat, m: u64) -> u64:
+	let rem: u64 = 0
+	let i = a.limbs.len - 1
+	while i >= 0:
+		let cur = (rem << 32) | cvt(u64, a.limbs.data[i])
+		a.limbs.data[i] = cvt(u32, cur / m)
+		rem = cur % m
+		i = i - 1
+	nat_trim(a)
+	ret rem
+
+# exact_decimal gives the exact decimal digits D and the decimal exponent dp of the positive value
+# m * 2^e: the value is 0.D * 10^dp (D has no leading zero).
+pub R Decimal:
+	digits: Str
+	dp: isize
+
+pub F exact_decimal(mem: *Arena, m: u64, e: isize) -> Decimal:
+	let num = nat_from_u64(mem, m)
+	let dp_shift: isize = 0
+	if e >= 0:
+		num = nat_shl(mem, &num, e)
+	else:
+		# m * 2^e = m * 5^-e / 10^-e
+		let five = nat_pow5(mem, 0 - e)
+		num = nat_mul(mem, &num, &five)
+		dp_shift = 0 - e
+	let s = nat_decimal(mem, &num)
+	ret Decimal{digits: s, dp: slen(s) - dp_shift}
+
+# nat_pow5 is 5^k.
+pub F nat_pow5(mem: *Arena, k: isize) -> Nat:
+	let a = nat_from_u64(mem, 1)
+	let i: isize = 0
+	while i < k:
+		nat_mul_small(&a, 5)
+		i = i + 1
+	ret a
+
+# round_digits rounds the decimal to n significant digits (half to even), returning the digits and the
+# decimal point position of the result.
+pub F round_digits(mem: *Arena, d: Decimal, n: isize) -> Decimal:
+	if n >= slen(d.digits):
+		let padded = buf_new(mem)
+		buf_str(&padded, d.digits)
+		while padded.len < n:
+			buf_byte(&padded, 48)
+		ret Decimal{digits: buf_text(&padded), dp: d.dp}
+	let keep = buf_new(mem)
+	let i: isize = 0
+	while i < n:
+		buf_byte(&keep, *offset(d.digits.data, i))
+		i = i + 1
+	let next = d.digits[cvt(usize, n)]
+	let rest_nonzero = false
+	let k = n + 1
+	while k < slen(d.digits):
+		if *offset(d.digits.data, k) != 48:
+			rest_nonzero = true
+		k = k + 1
+	let last_odd = false
+	if n > 0:
+		last_odd = (*offset(keep.data, n - 1) - 48) % 2 == 1
+	let up = next > 53 || (next == 53 && (rest_nonzero || last_odd))
+	let dp = d.dp
+	if up:
+		let j = n - 1
+		let carry = true
+		while j >= 0 && carry:
+			let c = *offset(keep.data, j)
+			if c == 57:
+				*offset(keep.data, j) = 48
+			else:
+				*offset(keep.data, j) = cvt(u8, cvt(u64, c) + 1)
+				carry = false
+			j = j - 1
+		if carry:
+			# all nines: 1000... with one more leading digit
+			let fresh = buf_new(mem)
+			buf_byte(&fresh, 49)
+			let z: isize = 1
+			while z < n:
+				buf_byte(&fresh, 48)
+				z = z + 1
+			dp = dp + 1
+			ret Decimal{digits: buf_text(&fresh), dp: dp}
+	ret Decimal{digits: buf_text(&keep), dp: dp}
+
+# format_shortest_g formats a value of bits (a binary64 or binary32 pattern) as FormatFloat(v, 'g', -1, bits).
+pub F format_shortest_g(mem: *Arena, bits: u64, is32: bool) -> Str:
+	let sign = ""
+	let expbits: isize = 11
+	let fracbits: isize = 52
+	if is32:
+		expbits = 8
+		fracbits = 23
+	let negative = (bits >> cvt(u64, expbits + fracbits)) & 1 == 1
+	if negative:
+		sign = "-"
+	let expfield = (bits >> cvt(u64, fracbits)) & ((cvt(u64, 1) << cvt(u64, expbits)) - 1)
+	let frac = bits & ((cvt(u64, 1) << cvt(u64, fracbits)) - 1)
+	let maxexp = (cvt(u64, 1) << cvt(u64, expbits)) - 1
+	if expfield == maxexp:
+		if frac != 0:
+			ret "NaN"
+		if negative:
+			ret "-Inf"
+		ret "+Inf"
+	if expfield == 0 && frac == 0:
+		ret str_cat(mem, sign, "0")
+	let m = frac
+	let e: isize = 0
+	if expfield == 0:
+		if is32:
+			e = 1 - 127 - 23
+		else:
+			e = 1 - 1023 - 52
+	else:
+		m = frac | (cvt(u64, 1) << cvt(u64, fracbits))
+		if is32:
+			e = cvt(isize, expfield) - 127 - 23
+		else:
+			e = cvt(isize, expfield) - 1023 - 52
+	# shortest digits that round-trip
+	let target_bits = bits
+	let p: isize = 1
+	let best = Decimal{digits: "", dp: 0}
+	while p <= 17:
+		let full = exact_decimal(mem, m, e)
+		let r = round_digits(mem, full, p)
+		let text = str_cat3(mem, r.digits, "e", itoa(mem, r.dp - slen(r.digits)))
+		let back: u64 = 0
+		let ok = float_bits_for(mem, text, is32, &back)
+		if back == target_bits && !err_is(ok):
+			best = trim_trailing_zeros(r)
+			break
+		p = p + 1
+	if slen(best.digits) == 0:
+		best = trim_trailing_zeros(round_digits(mem, exact_decimal(mem, m, e), 17))
+	ret sign_format_g(mem, sign, best, is32)
+
+# float_bits_for parses decimal text (digits and exponent) into a binary pattern of the given size.
+pub F float_bits_for(mem: *Arena, text: Str, is32: bool, out: *u64) -> Err:
+	if is32:
+		ret vf_float32_bits(mem, text, out)
+	ret vf_float_bits(mem, text, out)
+
+# trim_trailing_zeros drops zeros at the end of the digits (the shortest form).
+pub F trim_trailing_zeros(d: Decimal) -> Decimal:
+	let n = slen(d.digits)
+	while n > 1 && *offset(d.digits.data, n - 1) == 48:
+		n = n - 1
+	ret Decimal{digits: str_sub(d.digits, 0, n), dp: d.dp}
+
+# sign_format_g writes the digits in %g form with the shortest precision (eprec 6).
+pub F sign_format_g(mem: *Arena, sign: Str, d: Decimal, is32: bool) -> Str:
+	let b = buf_new(mem)
+	buf_str(&b, sign)
+	let nd = slen(d.digits)
+	let exp = d.dp - 1
+	if exp < -4 || exp >= 6:
+		# %e: first digit, then the rest after a point, then the exponent
+		buf_byte(&b, *offset(d.digits.data, 0))
+		if nd > 1:
+			buf_byte(&b, 46)
+			buf_str(&b, str_from(d.digits, 1))
+		buf_byte(&b, 101)
+		if exp < 0:
+			buf_byte(&b, 45)
+		else:
+			buf_byte(&b, 43)
+		let ae = exp
+		if ae < 0:
+			ae = 0 - ae
+		if ae < 10:
+			buf_byte(&b, 48)
+		buf_int(&b, cvt(i64, ae))
+		ret buf_text(&b)
+	# %f
+	if d.dp > 0:
+		let k: isize = 0
+		while k < d.dp:
+			if k < nd:
+				buf_byte(&b, *offset(d.digits.data, k))
+			else:
+				buf_byte(&b, 48)
+			k = k + 1
+		if nd > d.dp:
+			buf_byte(&b, 46)
+			buf_str(&b, str_from(d.digits, d.dp))
+		ret buf_text(&b)
+	buf_str(&b, "0.")
+	let z: isize = 0
+	while z < 0 - d.dp:
+		buf_byte(&b, 48)
+		z = z + 1
+	buf_str(&b, d.digits)
+	ret buf_text(&b)
+
+# format_value_bits formats a bit pattern (binary64 or binary32) with FormatFloat 'g' -1.
+pub F format_float_text(mem: *Arena, bits: u64, is32: bool) -> Str:
+	ret format_shortest_g(mem, bits, is32)
+
+# ---------------------------------------------------------------- frames of a core (query_core.go)
+
+# StackFrame is one frame of a core: the instruction it is at, the rule there, its rbp and CFA.
+pub R StackFrame:
+	index: isize
+	function: *DebugFunction
+	rule: FrameRule
+	rbp: u64
+	cfa: u64
+
+# Stack is a core's frames, walked from the registers of its first thread; end tells why the walk stopped
+# (a JSON object of the reply: its keys are added to the reply).
+pub R Stack:
+	frames: Vec[StackFrame]
+	end: *JObj
+
+# core_walk walks the frames of the core (walk).
+pub F core_walk(mem: *Arena, d: *QueryDebug, c: *CoreFile, base: u64, limit: isize) -> Stack:
+	let out = Stack{frames: vec_new(mem, cvt(isize, sizeof(StackFrame))), end: null}
+	let pc = c.rip
+	let rbp = c.registers[cvt(usize, VM_REG_RBP)]
+	let regs_rsp = c.registers[cvt(usize, VM_REG_RSP)]
+	let regs_rbp = rbp
+	let regs_r11 = c.registers[cvt(usize, VM_REG_R11)]
+	# registers map: rsp, rbp, r11 (the Go map of frame rules' bases)
+	let has_rsp = true
+	let has_rbp = true
+	let has_r11 = true
+	let depth: isize = 0
+	while true:
+		let at = pc
+		if depth > 0:
+			at = at - 1
+		let index: isize = -1
+		if base <= at && at < base + cvt(u64, d.text.len):
+			index = info_instruction_at(d.info, cvt(isize, at - base))
+		let df: *DebugFunction = null
+		if index >= 0:
+			df = info_function_at(d.info, index)
+		if df == null:
+			out.end = jobj_new(mem)
+			jobj_set(out.end, "outside", jstr(str_cat(mem, "0x", utoa_hex(mem, pc))))
+			ret out
+		if out.frames.len == limit:
+			out.end = jobj_new(mem)
+			jobj_set(out.end, "truncated", jbool(true))
+			ret out
+		let rule = frame_rule_at(df, index)
+		let cfa: u64 = 0
+		let ok = false
+		if rule.base == VM_REG_RSP && has_rsp:
+			cfa = regs_rsp
+			ok = true
+		elif rule.base == VM_REG_RBP && has_rbp:
+			cfa = regs_rbp
+			ok = true
+		elif rule.base == VM_REG_R11 && has_r11:
+			cfa = regs_r11
+			ok = true
+		if ok && rule.indirect:
+			ok = core_read8(mem, c, cfa + cvt(u64, rule.deref), &cfa)
+		if !ok:
+			let sf0 = StackFrame{index: index, function: df, rule: rule, rbp: rbp, cfa: 0}
+			vec_push(&out.frames, &sf0)
+			out.end = jobj_new(mem)
+			jobj_set(out.end, "stopped", jstr(str_cat(mem, "the CFA ", frame_rule_string(mem, rule))))
+			ret out
+		cfa = cfa + cvt(u64, rule.offset)
+		let sf = StackFrame{index: index, function: df, rule: rule, rbp: rbp, cfa: cfa}
+		vec_push(&out.frames, &sf)
+		if rule.saved_rbp:
+			let nrbp: u64 = 0
+			if !core_read8(mem, c, cfa - 16, &nrbp):
+				out.end = jobj_new(mem)
+				jobj_set(out.end, "stopped", jstr(str_cat(mem, "the caller's rbp at 0x", utoa_hex(mem, cfa - 16))))
+				ret out
+			rbp = nrbp
+		let npc: u64 = 0
+		if !core_read8(mem, c, cfa - 8, &npc):
+			out.end = jobj_new(mem)
+			jobj_set(out.end, "stopped", jstr(str_cat(mem, "the return address at 0x", utoa_hex(mem, cfa - 8))))
+			ret out
+		pc = npc
+		regs_rsp = cfa
+		regs_rbp = rbp
+		has_r11 = false
+		depth = depth + 1
+	ret out
+
+# utoa_hex is fmt's %x of a u64 (lowercase, no prefix).
+pub F utoa_hex(mem: *Arena, v: u64) -> Str:
+	let b = buf_new(mem)
+	buf_hex(&b, v)
+	ret buf_text(&b)
+
+# frame_rule_at is df.Frames[index] (the zero rule when the map has none).
+pub F frame_rule_at(df: *DebugFunction, index: isize) -> FrameRule:
+	let p = tab_get_of(&df.frames, &index)
+	if p == null:
+		ret FrameRule{base: 0, indirect: false, deref: 0, offset: 0, saved_rbp: false}
+	ret *ptrcast(*FrameRule, p)
+
+# core_stack opens the core of a request and walks its frames (coreStack).
+pub F core_stack(s: *Query, r: *JObj, limit: isize, out_d: **QueryDebug, out_c: **CoreFile, out_base: *u64, out_st: *Stack) -> Err:
+	*out_d = null
+	*out_c = null
+	*out_base = 0
+	if slen(req_str(s.arena, r, "binary")) == 0 || slen(req_str(s.arena, r, "core")) == 0:
+		ret qfail(s.arena, "BAD_REQUEST", "give binary and core")
+	let d: *QueryDebug = null
+	let e = debug_info(s, r, &d)
+	if err_is(e):
+		ret e
+	let base: u64 = 0
+	let e2 = binary_base(s.arena, d, r, &base)
+	if err_is(e2):
+		ret e2
+	let c: *CoreFile = null
+	let e3 = open_core(s.arena, req_str(s.arena, r, "core"), &c)
+	if err_is(e3):
+		ret e3
+	*out_d = d
+	*out_c = c
+	*out_base = base
+	*out_st = core_walk(s.arena, d, c, base, limit)
+	ret err_none()
+
+# frame_entry describes a frame for a reply: its instruction and the nodes it was made from (frameEntry).
+pub F frame_entry(s: *Query, d: *QueryDebug, base: u64, f: StackFrame) -> *JObj:
+	let ins = d.info.program.machine.data[f.index]
+	ret frame_entry_of(s, d, base, f, &ins.origins)
+
+# frame_entry_of is frame_entry with the origins the frame reports: the instruction's, or those of the call an
+# inline expansion stands in (SPEC-attribute-inline).
+pub F frame_entry_of(s: *Query, d: *QueryDebug, base: u64, f: StackFrame, origin_list: *Vec[Origin]) -> *JObj:
+	let line = d.info.lines.data[f.index]
+	let out = jobj_new(s.arena)
+	jobj_set(out, "address", jstr(str_cat(s.arena, "0x", utoa_hex(s.arena, base + cvt(u64, line.offset)))))
+	jobj_set(out, "text_offset", jint(cvt(i64, line.offset)))
+	jobj_set(out, "instruction", jstr(info_spelling(s.arena, d.info, f.index)))
+	jobj_set(out, "function", jstr(f.function.function.name))
+	let first = d.info.lines.data[first_instruction(d, f.function)]
+	jobj_set(out, "function_offset", jint(cvt(i64, line.offset - first.offset)))
+	let origins = jarr_new(s.arena)
+	let k: isize = 0
+	while k < origin_list.len:
+		let o = origin_list.data[k]
+		k = k + 1
+		let ov = query_origin(s, o)
+		vec_push(&origins.items, &ov)
+	jobj_set(out, "origins", jarr_val(origins))
+	ret out
+
+# inline_frames gives the frames of one machine frame, innermost first: an inline expansion the instruction
+# is in is a frame of its own, marked with its function's name; the machine frame comes last. They share the
+# instruction, the address and the CFA (debug_server.md §5). The origins of a frame outside an expansion are
+# the call the expansion stands for (role code), in the context of the function holding the call.
+pub F inline_frames(s: *Query, d: *QueryDebug, base: u64, f: StackFrame, out: *JArr, machine_origins: *Vec[Origin]):
+	let ins = d.info.program.machine.data[f.index]
+	let level: Vec[Origin] = vec_new(s.arena, cvt(isize, sizeof(Origin)))
+	let k: isize = 0
+	while k < ins.origins.len:
+		vec_push(&level, &ins.origins.data[k])
+		k = k + 1
+	let ctx: isize = 0
+	if ins.origins.len > 0:
+		ctx = (ins.origins.data[0]).context
+	while ctx != 0:
+		let sfn = d.info.program.inline_expansions.data[ctx - 1]
+		let entry = frame_entry_of(s, d, base, f, &level)
+		jobj_set(entry, "inlined", jstr(sfn.name))
+		if f.cfa != 0:
+			jobj_set(entry, "cfa", jstr(str_cat(s.arena, "0x", utoa_hex(s.arena, f.cfa))))
+		let locals = frame_locals_of(s, sfn, &level, f.rule, f.rbp)
+		if locals != null:
+			jobj_set(entry, "locals", jarr_val(locals))
+		let ev = jobj_val_of(entry)
+		vec_push(&out.items, &ev)
+		let call_origin = Origin{node: sfn.inline_call, function: sfn.inline_parent, role: ORIGIN_CODE, context: sfn.inline_parent.inline_id}
+		level = vec_new(s.arena, cvt(isize, sizeof(Origin)))
+		vec_push(&level, &call_origin)
+		ctx = sfn.inline_parent.inline_id
+	*machine_origins = level
+
+# backtrace lists the frames of a core file of the binary (backtrace).
+pub F query_backtrace(s: *Query, r: *JObj, out: **JObj) -> Err:
+	let d: *QueryDebug = null
+	let c: *CoreFile = null
+	let base: u64 = 0
+	let st = zero(Stack)
+	let e = core_stack(s, r, cvt(isize, req_number(r, "limit", 64)), &d, &c, &base, &st)
+	if err_is(e):
+		*out = null
+		ret e
+	let frames = jarr_new(s.arena)
+	let i: isize = 0
+	while i < st.frames.len:
+		let f = st.frames.data[i]
+		i = i + 1
+		let machine_origins: Vec[Origin] = vec_new(s.arena, cvt(isize, sizeof(Origin)))
+		inline_frames(s, d, base, f, frames, &machine_origins)
+		let entry = frame_entry_of(s, d, base, f, &machine_origins)
+		if f.cfa != 0:
+			jobj_set(entry, "cfa", jstr(str_cat(s.arena, "0x", utoa_hex(s.arena, f.cfa))))
+		let locals = frame_locals_of(s, f.function.function, &machine_origins, f.rule, f.rbp)
+		if locals != null:
+			jobj_set(entry, "locals", jarr_val(locals))
+		let ev = jobj_val_of(entry)
+		vec_push(&frames.items, &ev)
+	let reply = jobj_new(s.arena)
+	jobj_set(reply, "frames", jarr_val(frames))
+	if st.end != null:
+		let k: isize = 0
+		while k < st.end.keys.len:
+			jobj_set(reply, st.end.keys.data[k], st.end.vals.data[k])
+			k = k + 1
+	*out = reply
+	ret err_none()
+
+pub F jobj_val_of(o: *JObj) -> JVal:
+	ret JVal::OBJ(o)
+
+# format_value reads the bytes of a result by its type: a scalar's value, or the address of the object
+# holding an aggregate, a storage or a view's target (formatValue). The keys are added to entry.
+pub F format_value(mem: *Arena, entry: *JObj, qualified: *Type, raw: Str):
+	let ty = unqualified(qualified)
+	let bits: u64 = 0
+	let k = slen(raw) - 1
+	while k >= 0:
+		bits = (bits << 8) | cvt(u64, raw[cvt(usize, k)])
+		k = k - 1
+	if vaggregate(ty) || ty.kind == TYPE_STORAGE || ty.kind == TYPE_VIEW || ty.size > 8:
+		jobj_set(entry, "address", jstr(str_cat(mem, "0x", utoa_hex(mem, bits))))
+		ret
+	jobj_set(entry, "bits", jstr(str_cat(mem, "0x", utoa_hex(mem, bits))))
+	if ty.kind == TYPE_BOOL:
+		if bits & 255 != 0:
+			jobj_set(entry, "value", jstr("true"))
+		else:
+			jobj_set(entry, "value", jstr("false"))
+		ret
+	if ty.kind >= TYPE_I8 && ty.kind <= TYPE_U64 && ty.kind % 2 == 0:
+		let shift = cvt(u64, 64 - 8 * slen(raw))
+		let sv = cvt(i64, bits << shift) >> cvt(u64, shift)
+		jobj_set(entry, "value", jstr(itoa(mem, sv)))
+		ret
+	if ty.kind >= TYPE_I8 && ty.kind <= TYPE_U64:
+		jobj_set(entry, "value", jstr(utoa(mem, bits)))
+		ret
+	if ty.kind == TYPE_F64:
+		jobj_set(entry, "value", jstr(format_float_text(mem, bits, false)))
+		ret
+	if ty.kind == TYPE_F32:
+		jobj_set(entry, "value", jstr(format_float_text(mem, bits & 4294967295, true)))
+		ret
+	jobj_set(entry, "value", jstr(str_cat(mem, "0x", utoa_hex(mem, bits))))
+	ret
+
+# statement_of is the statement of a block that holds node (statementOf); NIL when there is none.
+pub F statement_of(s: *Query, node: NodeRef) -> NodeRef:
+	let cur = node
+	while !is_nil_node(cur):
+		let lk = Link{parent: NodeRef::NIL, field: 0, index: 0}
+		if !parent_link(s, cur, &lk):
+			ret NodeRef::NIL
+		match lk.parent:
+			case NodeRef::BLOCK(b):
+				ret cur
+			else:
+				# Nothing to do.
+		cur = lk.parent
+	ret NodeRef::NIL
+
+# values reads the results of the expressions evaluated so far in a frame of a core file (values).
+pub F query_values(s: *Query, r: *JObj, out: **JObj) -> Err:
+	let which = req_number(r, "frame", 0)
+	let d: *QueryDebug = null
+	let c: *CoreFile = null
+	let base: u64 = 0
+	let st = zero(Stack)
+	let e = core_stack(s, r, which + 1, &d, &c, &base, &st)
+	if err_is(e):
+		*out = null
+		ret e
+	if which >= st.frames.len || (st.frames.data[which]).cfa == 0:
+		*out = null
+		ret qfail(s.arena, "NO_FRAME", str_cat3(s.arena, "the core has ", itoa(s.arena, st.frames.len), " frames of the program"))
+	let f = st.frames.data[which]
+	let at = d.info.program.machine.data[f.index]
+	let in_body = rule_eq_body(f.rule) || (f.function.frameless && frame_rule_eq(f.rule, entry_frame()))
+	if !in_body || (at.origins.len > 0 && (at.origins.data[0]).role == ORIGIN_PROLOGUE):
+		*out = null
+		ret qfail(s.arena, "NO_VALUES", "the frame is in its prologue")
+	let scope = NodeRef::NIL
+	if req_has(r, "subject"):
+		let sc = NodeRef::NIL
+		let es = query_subject(s, r, &sc)
+		if err_is(es):
+			*out = null
+			ret es
+		scope = sc
+	elif at.origins.len > 0 && (at.origins.data[0]).node != null:
+		let owner = query_owner_of(s, (at.origins.data[0]).node.token)
+		let stmt = statement_of(s, owner)
+		if is_nil_node(stmt):
+			scope = owner
+		else:
+			scope = stmt
+	if is_nil_node(scope):
+		*out = null
+		ret qfail(s.arena, "NO_VALUES", "the frame's instruction belongs to no statement; give a subject")
+	let flow = new_value_flow(s.arena, f.function, &d.info.program.machine)
+	let held = value_flow_before(s.arena, flow, f.index)
+	# the order of the nodes of the function (map of node to its index)
+	let list: Vec[ValueFound] = vec_new(s.arena, cvt(isize, sizeof(ValueFound)))
+	let ei: isize = 0
+	while ei < held.entries.len:
+		let entry = held.entries.data[ei]
+		ei = ei + 1
+		if which > 0 && !entry.loc.memory:
+			continue
+		let ni: isize = 0
+		while ni < entry.nodes.len:
+			let n = entry.nodes.data[ni]
+			ni = ni + 1
+			let owner2 = query_owner_of(s, n.token)
+			if !is_nil_node(owner2) && query_inside(s, owner2, scope):
+				let ord = node_order(f.function.function, n)
+				let fnd = ValueFound{node: n, order: ord, location: entry.loc}
+				vec_push(&list, &fnd)
+	sort_found(&list)
+	let values_arr = jarr_new(s.arena)
+	let seen = node_vec_new(s.arena)
+	let vi: isize = 0
+	while vi < list.len:
+		let v = list.data[vi]
+		vi = vi + 1
+		if node_set_has(&seen, v.node):
+			continue
+		node_set_add(&seen, v.node)
+		let og = Origin{node: v.node, function: null, role: 0, context: 0}
+		let entry_obj = origin_object_no_role(s, og)
+		jobj_set(entry_obj, "type", jstr(trim_nul_text(vd_type_name(s.arena, v.node.type_ref))))
+		jobj_set(entry_obj, "location", jstr(location_string(s.arena, v.location)))
+		let raw = str_empty()
+		if core_location(s.arena, c, v.location, f.rbp, value_size(v.node), &raw):
+			format_value(s.arena, entry_obj, v.node.type_ref, raw)
+		else:
+			jobj_set(entry_obj, "unreadable", jbool(true))
+		let evo = jobj_val_of(entry_obj)
+		vec_push(&values_arr.items, &evo)
+	let out_obj = frame_entry(s, d, base, f)
+	jobj_set(out_obj, "frame", jint(cvt(i64, which)))
+	jobj_set(out_obj, "scope", jstr(query_where(s.arena, scope)))
+	jobj_set(out_obj, "values", jarr_val(values_arr))
+	*out = out_obj
+	ret err_none()
+
+# ValueFound is one result a frame holds: its node, the node's order in the function and the location.
+pub R ValueFound:
+	node: *Node
+	order: isize
+	location: Location
+
+# node_order is the index of a checked node in its function's list (order map; 0 when absent).
+pub F node_order(f: *VFunction, n: *Node) -> isize:
+	let i: isize = 0
+	while i < f.checked_nodes.len:
+		if f.checked_nodes.data[i] == n:
+			ret i
+		i = i + 1
+	ret 0
+
+# sort_found orders the results in source order; a node once, from a register before a slot (the comparator
+# of query_core.go). An insertion sort: the order is total, so any sort gives the same result.
+pub F sort_found(list: *Vec[ValueFound]):
+	let a: isize = 1
+	while a < list.len:
+		let cur = list.data[a]
+		let j = a
+		while j > 0 && found_less(cur, list.data[j - 1]):
+			list.data[j] = list.data[j - 1]
+			j = j - 1
+		list.data[j] = cur
+		a = a + 1
+	ret
+
+pub F found_less(x: ValueFound, y: ValueFound) -> bool:
+	if x.node.token.offset != y.node.token.offset:
+		ret x.node.token.offset < y.node.token.offset
+	if x.order != y.order:
+		ret x.order < y.order
+	if x.location.memory != y.location.memory:
+		ret !x.location.memory
+	ret x.location.register < y.location.register || x.location.offset > y.location.offset
+
+pub F rule_eq_body(rule: FrameRule) -> bool:
+	ret is_body_frame(rule)
+
+# trim_nul_text trims the trailing NUL bytes of a type name (strings.TrimRight "\x00").
+pub F trim_nul_text(s: Str) -> Str:
+	ret str_trim_right(s, "\x00")
+
+# origin_object_no_role is origin(o) without its role key (delete(entry, "role")).
+pub F origin_object_no_role(s: *Query, o: Origin) -> *JObj:
+	let obj = jobj_new(s.arena)
+	if o.node == null:
+		ret obj
+	let node = query_owner_of(s, o.node.token)
+	if !is_nil_node(node):
+		jobj_set(obj, "at", jstr(query_where(s.arena, node)))
+		jobj_set(obj, "kind", jstr(kind_name(node)))
+		jobj_set(obj, "text", jstr(clip(s.arena, node_code(s.arena, node), 100)))
+	ret obj

@@ -1,0 +1,37 @@
+# Spec: SPEC-attribute-inline
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: inline, attribute, call, evaluation-order, result
+# Focus: An inline call gives the call's result: arguments once, left to right, copied to the parameters; ret leaves the expansion from inside a loop.
+# Pair: ng-0.scarp
+unit spec_example
+
+V trace: i64
+
+F note(k: i64) -> i64:
+	trace = trace * 10 + k
+	ret k
+
+F first_above(limit: i64, step: i64) -> i64 attr(inline):
+	let v: i64 = 0
+	while true:
+		v = v + step
+		if v > limit:
+			ret v
+	ret 0
+
+F bump(p: i64) -> i64 attr(inline):
+	p = p + 1
+	ret p
+
+F main() -> i32 export "main":
+	let a = inline first_above(note(1), note(2))
+	if trace != 12 || a != 2:
+		ret 1
+	if inline first_above(10, 4) != first_above(10, 4):
+		ret 2
+	let x: i64 = 5
+	if inline bump(x) != 6 || x != 5:
+		ret 3
+	ret 0

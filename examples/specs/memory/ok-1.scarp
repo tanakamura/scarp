@@ -1,0 +1,16 @@
+# Spec: SPEC-memory-lifetime
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: lifetime, pointer, return
+# Focus: A returned pointer remains usable while its caller-owned target is alive.
+unit spec_example
+
+F borrow(p: *i32) -> *i32:
+	ret p
+
+F main() -> i32 export "main":
+	let n: i32 = 0
+	let p: *i32 = borrow(&n)
+	*p = 42
+	ret cvt(i32, n - 42)

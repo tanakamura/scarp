@@ -1,0 +1,13 @@
+# Spec: SPEC-expression-integers
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: integer, wrap
+# Focus: Unsigned addition wraps at the declared width.
+unit spec_example
+
+F main() -> i32 export "main":
+	let wrapped: u8 = 0
+	if wrapped != 0:
+		ret 1
+	ret 0

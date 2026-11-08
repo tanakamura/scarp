@@ -1,0 +1,886 @@
+unit
+
+# Port of bootstrap/go/frontend/asm.go: assembly text (-S) and the instruction layout shared with the
+# encoder. GNU assembler Intel-syntax printing for structured machine instructions.
+
+pub F asm_text(out: *Buf, s: Str):
+	buf_str(out, s)
+	ret
+
+pub F asm_number(out: *Buf, n: u64):
+	buf_uint(out, n)
+	ret
+
+# asm_reg is the register name for an operand width.
+pub F asm_reg(r: isize, w: isize) -> Str:
+	let names = zero([64]Str)
+	names[0] = "al"
+	names[1] = "ax"
+	names[2] = "eax"
+	names[3] = "rax"
+	names[4] = "cl"
+	names[5] = "cx"
+	names[6] = "ecx"
+	names[7] = "rcx"
+	names[8] = "dl"
+	names[9] = "dx"
+	names[10] = "edx"
+	names[11] = "rdx"
+	names[12] = "bl"
+	names[13] = "bx"
+	names[14] = "ebx"
+	names[15] = "rbx"
+	names[16] = "spl"
+	names[17] = "sp"
+	names[18] = "esp"
+	names[19] = "rsp"
+	names[20] = "bpl"
+	names[21] = "bp"
+	names[22] = "ebp"
+	names[23] = "rbp"
+	names[24] = "sil"
+	names[25] = "si"
+	names[26] = "esi"
+	names[27] = "rsi"
+	names[28] = "dil"
+	names[29] = "di"
+	names[30] = "edi"
+	names[31] = "rdi"
+	names[32] = "r8b"
+	names[33] = "r8w"
+	names[34] = "r8d"
+	names[35] = "r8"
+	names[36] = "r9b"
+	names[37] = "r9w"
+	names[38] = "r9d"
+	names[39] = "r9"
+	names[40] = "r10b"
+	names[41] = "r10w"
+	names[42] = "r10d"
+	names[43] = "r10"
+	names[44] = "r11b"
+	names[45] = "r11w"
+	names[46] = "r11d"
+	names[47] = "r11"
+	names[48] = "r12b"
+	names[49] = "r12w"
+	names[50] = "r12d"
+	names[51] = "r12"
+	names[52] = "r13b"
+	names[53] = "r13w"
+	names[54] = "r13d"
+	names[55] = "r13"
+	names[56] = "r14b"
+	names[57] = "r14w"
+	names[58] = "r14d"
+	names[59] = "r14"
+	names[60] = "r15b"
+	names[61] = "r15w"
+	names[62] = "r15d"
+	names[63] = "r15"
+	let column: isize = 3
+	if w == 1:
+		column = 0
+	elif w == 2:
+		column = 1
+	elif w == 4:
+		column = 2
+	ret names[cvt(usize, r * 4 + column)]
+
+# asm_opcode gives the mnemonic of an MIR opcode ("ud2" if unknown).
+pub F asm_opcode(op: isize) -> Str:
+	let names = zero([128]Str)
+	names[cvt(usize, VM_JLE)] = "jle"
+	names[cvt(usize, VM_JG)] = "jg"
+	names[cvt(usize, VM_FNSTCW)] = "fnstcw"
+	names[cvt(usize, VM_FLDCW)] = "fldcw"
+	names[cvt(usize, VM_FNCLEX)] = "fnclex"
+	names[cvt(usize, VM_FLD)] = "fld"
+	names[cvt(usize, VM_FSTP)] = "fstp"
+	names[cvt(usize, VM_FILD)] = "fild"
+	names[cvt(usize, VM_FADD)] = "fadd"
+	names[cvt(usize, VM_FRNDINT)] = "frndint"
+	names[cvt(usize, VM_FUCOMIP)] = "fucomip"
+	names[cvt(usize, VM_FISTP)] = "fistp"
+	names[cvt(usize, VM_FNSTSW)] = "fnstsw"
+	names[cvt(usize, VM_FSUB)] = "fsub"
+	names[cvt(usize, VM_JGE)] = "jge"
+	names[cvt(usize, VM_JL)] = "jl"
+	names[cvt(usize, VM_POP)] = "pop"
+	names[cvt(usize, VM_ADD)] = "add"
+	names[cvt(usize, VM_ADDSD)] = "addsd"
+	names[cvt(usize, VM_ADDSS)] = "addss"
+	names[cvt(usize, VM_ALIGN)] = "align"
+	names[cvt(usize, VM_AND)] = "and"
+	names[cvt(usize, VM_CALL)] = "call"
+	names[cvt(usize, VM_CMP)] = "cmp"
+	names[cvt(usize, VM_CQO)] = "cqo"
+	names[cvt(usize, VM_DIV)] = "div"
+	names[cvt(usize, VM_DIVSD)] = "divsd"
+	names[cvt(usize, VM_DIVSS)] = "divss"
+	names[cvt(usize, VM_FUNCTION_TYPE)] = "function type"
+	names[cvt(usize, VM_FUNCTION_NAME)] = "function name"
+	names[cvt(usize, VM_GLOBAL)] = "global"
+	names[cvt(usize, VM_IDIV)] = "idiv"
+	names[cvt(usize, VM_IMUL)] = "imul"
+	names[cvt(usize, VM_JA)] = "ja"
+	names[cvt(usize, VM_JAE)] = "jae"
+	names[cvt(usize, VM_JB)] = "jb"
+	names[cvt(usize, VM_JBE)] = "jbe"
+	names[cvt(usize, VM_JE)] = "je"
+	names[cvt(usize, VM_JMP)] = "jmp"
+	names[cvt(usize, VM_JNE)] = "jne"
+	names[cvt(usize, VM_JNZ)] = "jnz"
+	names[cvt(usize, VM_JP)] = "jp"
+	names[cvt(usize, VM_JZ)] = "jz"
+	names[cvt(usize, VM_LABEL)] = "label"
+	names[cvt(usize, VM_LEA)] = "lea"
+	names[cvt(usize, VM_MOV)] = "mov"
+	names[cvt(usize, VM_MOVD)] = "movd"
+	names[cvt(usize, VM_MOVQ)] = "movq"
+	names[cvt(usize, VM_MOVSX)] = "movsx"
+	names[cvt(usize, VM_MOVSXD)] = "movsxd"
+	names[cvt(usize, VM_MOVZX)] = "movzx"
+	names[cvt(usize, VM_MULSD)] = "mulsd"
+	names[cvt(usize, VM_MULSS)] = "mulss"
+	names[cvt(usize, VM_NEG)] = "neg"
+	names[cvt(usize, VM_NOT)] = "not"
+	names[cvt(usize, VM_OR)] = "or"
+	names[cvt(usize, VM_PUSH)] = "push"
+	names[cvt(usize, VM_QUAD)] = "quad"
+	names[cvt(usize, VM_REP_MOVSB)] = "rep movsb"
+	names[cvt(usize, VM_REP_STOSB)] = "rep stosb"
+	names[cvt(usize, VM_RET)] = "ret"
+	names[cvt(usize, VM_RODATA)] = "rodata"
+	names[cvt(usize, VM_SAR)] = "sar"
+	names[cvt(usize, VM_SETA)] = "seta"
+	names[cvt(usize, VM_SETAE)] = "setae"
+	names[cvt(usize, VM_SETB)] = "setb"
+	names[cvt(usize, VM_SETBE)] = "setbe"
+	names[cvt(usize, VM_SETE)] = "sete"
+	names[cvt(usize, VM_SETG)] = "setg"
+	names[cvt(usize, VM_SETGE)] = "setge"
+	names[cvt(usize, VM_SETL)] = "setl"
+	names[cvt(usize, VM_SETLE)] = "setle"
+	names[cvt(usize, VM_SETNE)] = "setne"
+	names[cvt(usize, VM_SETNP)] = "setnp"
+	names[cvt(usize, VM_SETP)] = "setp"
+	names[cvt(usize, VM_SHL)] = "shl"
+	names[cvt(usize, VM_SHR)] = "shr"
+	names[cvt(usize, VM_SUB)] = "sub"
+	names[cvt(usize, VM_SUBSD)] = "subsd"
+	names[cvt(usize, VM_SUBSS)] = "subss"
+	names[cvt(usize, VM_SYNTAX)] = "syntax"
+	names[cvt(usize, VM_TEST)] = "test"
+	names[cvt(usize, VM_TEXT)] = "text"
+	names[cvt(usize, VM_UCOMISD)] = "ucomisd"
+	names[cvt(usize, VM_UCOMISS)] = "ucomiss"
+	names[cvt(usize, VM_UD2)] = "ud2"
+	names[cvt(usize, VM_XOR)] = "xor"
+	names[cvt(usize, VM_MFENCE)] = "mfence"
+	names[cvt(usize, VM_CVTSI2SD)] = "cvtsi2sd"
+	names[cvt(usize, VM_CVTSI2SS)] = "cvtsi2ss"
+	names[cvt(usize, VM_CVTSD2SI)] = "cvtsd2si"
+	names[cvt(usize, VM_CVTTSD2SI)] = "cvttsd2si"
+	names[cvt(usize, VM_CVTSS2SI)] = "cvtss2si"
+	names[cvt(usize, VM_CVTTSS2SI)] = "cvttss2si"
+	names[cvt(usize, VM_CVTSD2SS)] = "cvtsd2ss"
+	names[cvt(usize, VM_CVTSS2SD)] = "cvtss2sd"
+	names[cvt(usize, VM_XORPS)] = "xorps"
+	names[cvt(usize, VM_MOVAPS)] = "movaps"
+	names[cvt(usize, VM_MULW)] = "mul"
+	names[cvt(usize, VM_IMULW)] = "imul"
+	if op < 0 || op >= 128:
+		ret "ud2"
+	let mn = names[cvt(usize, op)]
+	if slen(mn) == 0:
+		ret "ud2"
+	ret mn
+
+
+# asm_operand writes one operand in Intel syntax.
+pub F asm_operand(out: *Buf, o: *Operand):
+	if o.kind == VM_OPERAND_REG:
+		asm_text(out, asm_reg(o.reg, o.width))
+	elif o.kind == VM_OPERAND_XMM:
+		asm_text(out, "xmm")
+		asm_number(out, cvt(u64, o.reg))
+	elif o.kind == VM_OPERAND_X87:
+		asm_text(out, "st")
+		if o.reg != 0:
+			asm_text(out, "(")
+			asm_number(out, cvt(u64, o.reg))
+			asm_text(out, ")")
+	elif o.kind == VM_OPERAND_IMMEDIATE:
+		asm_number(out, o.first)
+	elif o.kind == VM_OPERAND_MEMORY:
+		asm_size(out, o.width)
+		asm_text(out, "[")
+		asm_text(out, asm_reg(o.reg, 8))
+		if o.index != 0:
+			asm_text(out, "+")
+			asm_text(out, asm_reg(o.index - 1, 8))
+			asm_text(out, "*")
+			asm_number(out, cvt(u64, o.scale))
+		if o.displacement < 0:
+			asm_text(out, "-")
+			asm_number(out, cvt(u64, 0 - o.displacement))
+		elif o.displacement > 0:
+			asm_text(out, "+")
+			asm_number(out, cvt(u64, o.displacement))
+		asm_text(out, "]")
+	elif o.kind == VM_OPERAND_SYMBOL:
+		asm_text(out, o.name)
+	elif o.kind == VM_OPERAND_LABEL:
+		if o.family == VM_LABEL_TRAP:
+			asm_text(out, ".Lscarp_trap_")
+		elif o.family == VM_LABEL_LOCAL:
+			asm_text(out, ".Lscarp_label_")
+		elif o.family == VM_LABEL_STRING:
+			asm_text(out, ".Lscarp_string_")
+		elif o.family == VM_LABEL_CONST:
+			asm_text(out, ".Lscarp_const_")
+		elif o.family == VM_LABEL_SUBSLICE_ZERO:
+			asm_text(out, ".Lscarp_subslice_zero_")
+		elif o.family == VM_LABEL_SUBSLICE_DONE:
+			asm_text(out, ".Lscarp_subslice_done_")
+		else:
+			asm_text(out, ".Lscarp_user_")
+		asm_number(out, o.first)
+		if o.family == VM_LABEL_USER || o.second != 0:
+			# A label of a fragment: its number in its function, then the function (vascope_labels).
+			asm_text(out, "_")
+			asm_number(out, cvt(u64, o.second))
+	elif o.kind == VM_OPERAND_RIP:
+		asm_size(out, o.width)
+		asm_text(out, "[rip+")
+		asm_operand(out, o.reference)
+		asm_text(out, "]")
+	else:
+		fatal("unreachable operand kind")
+	ret
+
+# asm_size spells the size of a memory operand of width bytes, nothing when the width is not given.
+pub F asm_size(out: *Buf, width: isize):
+	if width == 1:
+		asm_text(out, "BYTE PTR ")
+	elif width == 2:
+		asm_text(out, "WORD PTR ")
+	elif width == 4:
+		asm_text(out, "DWORD PTR ")
+	elif width == 8:
+		asm_text(out, "QWORD PTR ")
+	ret
+
+# asm_directive writes a directive line: its prefix followed by the operands.
+pub F asm_directive(out: *Buf, prefix: Str, i: Instruction):
+	asm_text(out, prefix)
+	if i.left != null:
+		asm_operand(out, i.left)
+	if i.right != null:
+		asm_text(out, ", ")
+		asm_operand(out, i.right)
+	asm_text(out, "\n")
+	ret
+
+# TextLine is one MIR line placed in .text: the offset it starts at, the encoding of an instruction,
+# and the NOP bytes that pad the offset up to the .p2align that follows it.
+pub R TextLine:
+	offset: isize
+	encoded: *Encoder
+	padding: Buf
+	relocs: Vec[Relocation]
+
+# DataItem is a V the program defines (SPEC-symbol-data): in .data when it has a literal, else in .bss. name is
+# its export, or else its local label; offset is its place in its section, and bits the value of its literal.
+pub R DataItem:
+	name: Str
+	exported: bool
+	bss: bool
+	offset: isize
+	size: isize
+	alignment: isize
+	bits: u64
+
+# TextLabel is a label of a fragment that another fragment or a symbol of the object names: a function's label or
+# a symbol, at its offset from the fragment's start.
+pub R TextLabel:
+	name: Str
+	at: isize
+
+# TextSymbol is a directive of a fragment that makes a symbol of the object: kind is VM_GLOBAL, VM_FUNCTION_TYPE,
+# VM_FUNCTION_NAME (a is the label, b the source name) or VM_LABEL (a label that does not start with .L).
+pub R TextSymbol:
+	kind: isize
+	a: Str
+	b: Str
+
+# TextData is a string of .rodata that a fragment's code aims at: its label, its bytes and its alignment; at is
+# its offset in .rodata once placed (layout_rodata).
+pub R TextData:
+	name: Str
+	bytes: Str
+	align: isize
+	at: isize
+
+# Image is the placed program: the bytes and labels of .text, .rodata, .data and .bss, and the alignment of each.
+# relocs are the fields of .text aimed at no label of .text (at: the field's offset in .text), symbols the
+# fragments' symbol directives in order. lines is the text view: lines[i] places machine[i], its bytes those of
+# text; only -S and the debug view make it (VProgram.no_text_view).
+pub R Image:
+	text: Buf
+	labels: Table
+	relocs: Vec[Relocation]
+	symbols: Vec[TextSymbol]
+	text_align: isize
+	lines: Vec[TextLine]
+	rodata: Buf
+	rodata_labels: Table
+	rodata_align: isize
+	items: Vec[DataItem]
+	data: Buf
+	data_labels: Table
+	data_align: isize
+	bss_size: isize
+	bss_labels: Table
+	bss_align: isize
+
+# fragment_local_label reports a label only its own fragment aims at: a block's, a trap's or a subslice's.
+pub F fragment_local_label(key: Str) -> bool:
+	ret str_has_prefix(key, ".Lscarp_label_") || str_has_prefix(key, ".Lscarp_trap_") || str_has_prefix(key, ".Lscarp_subslice_")
+
+# place_program lays out the program of the fragments (fragments[i] for functions[i]): each fragment's bytes
+# go to a start aligned to 16, its labels to the program's table, and the fields its code aims at other fragments
+# are filled there; the .rodata data and the V the program defines (externals) are laid out after. With the text
+# view, the lines of the instructions that vamerge_program copied are placed too (place_lines).
+pub F place_program(p: *VProgram, fragments: *CodeFragment) -> *Image:
+	let img = ptrcast(*Image, arena_alloc(p.lasting, sizeof(Image)))
+	img.text_align = 1
+	let starts: Vec[isize] = vec_make_zero(p.lasting, cvt(isize, sizeof(isize)), p.functions.len)
+	let size: isize = 0
+	let count: isize = 0
+	let fi: isize = 0
+	while fi < p.functions.len:
+		let f = offset(fragments, fi)
+		fi = fi + 1
+		size = size + f.code.len + 15
+		count = count + f.labels.len
+	img.text = buf_new(p.lasting)
+	buf_reserve(&img.text, size)
+	img.labels = table_new(p.lasting, 1, 16, 8)
+	table_reserve(&img.labels, count)
+	img.relocs = vec_new(p.lasting, cvt(isize, sizeof(Relocation)))
+	img.symbols = vec_new(p.lasting, cvt(isize, sizeof(TextSymbol)))
+	fi = 0
+	while fi < p.functions.len:
+		let function = p.functions.data[fi]
+		let f = offset(fragments, fi)
+		fi = fi + 1
+		if slen(function.extern_symbol) != 0:
+			continue
+		# A fragment starts with its function's alignment to 16, after NOP bytes.
+		let pad = (16 - img.text.len % 16) % 16
+		nop_bytes(pad, &img.text)
+		let base = img.text.len
+		starts.data[fi - 1] = base
+		img.text_align = 16
+		buf_bytes_of(&img.text, f.code.data, f.code.len)
+		let l: isize = 0
+		while l < f.labels.len:
+			let label = f.labels.data[l]
+			l = l + 1
+			let at = label.at + base
+			table_put_str(&img.labels, label.name, ptrcast(*u8, &at))
+		let s: isize = 0
+		while s < f.symbols.len:
+			vec_push(&img.symbols, &f.symbols.data[s])
+			s = s + 1
+	layout_rodata(p, fragments, img)
+	# The fields aimed at a label of another fragment are filled; the others go to the object's relocations, a
+	# string's with its place in .rodata.
+	fi = 0
+	while fi < p.functions.len:
+		let f = offset(fragments, fi)
+		let base = starts.data[fi]
+		fi = fi + 1
+		let r: isize = 0
+		while r < f.relocs.len:
+			let reloc = f.relocs.data[r]
+			r = r + 1
+			reloc.at = reloc.at + base
+			if reloc.string != 0:
+				reloc.rodata = (f.strings.data[reloc.string - 1]).at + 1
+				vec_push(&img.relocs, &reloc)
+				continue
+			let target: isize = -1
+			if reloc.callee != 0:
+				target = fragment_label(offset(fragments, reloc.callee - 1), reloc.target)
+				if target >= 0:
+					target = target + starts.data[reloc.callee - 1]
+			else:
+				let found = table_get_str(&img.labels, reloc.target)
+				if found != null:
+					target = *ptrcast(*isize, found)
+			if target < 0:
+				vec_push(&img.relocs, &reloc)
+				continue
+			let value = cvt(u32, cvt(i32, target - (reloc.at + reloc.distance)))
+			let b: isize = 0
+			while b < 4:
+				*offset(img.text.data, reloc.at + b) = cvt(u8, value >> cvt(u64, 8 * b))
+				b = b + 1
+	layout_data(p.lasting, &p.external_data, img)
+	if !p.no_text_view:
+		place_lines(p, fragments, &starts, img)
+	ret img
+
+# fragment_label is the offset of the label name in the fragment f (-1 when f does not define it).
+pub F fragment_label(f: *CodeFragment, name: Str) -> isize:
+	let l: isize = 0
+	while l < f.labels.len:
+		let label = &f.labels.data[l]
+		l = l + 1
+		if str_eq(label.name, name):
+			ret label.at
+	ret -1
+
+# place_lines makes the text view of the placed program: lines[i] for the instruction machine[i] that
+# vamerge_program copied, at its offset in .text, its bytes those of .text (filled for the other fragments), its
+# relocations the fields still open. The padding before a fragment is its first line's. The lines of the SYNTAX
+# and TEXT directives before the fragments, and of the constants after, stay empty.
+pub F place_lines(p: *VProgram, fragments: *CodeFragment, starts: *Vec[isize], img: *Image):
+	img.lines = vec_make_zero(p.lasting, cvt(isize, sizeof(TextLine)), p.machine.len)
+	let index: isize = 2
+	let end: isize = 0
+	let fi: isize = 0
+	while fi < p.functions.len:
+		let function = p.functions.data[fi]
+		let f = offset(fragments, fi)
+		let base = starts.data[fi]
+		fi = fi + 1
+		if slen(function.extern_symbol) != 0:
+			continue
+		let k: isize = 0
+		while k < f.lines.len:
+			let line = f.lines.data[k]
+			if k == 0:
+				line.padding = buf_new(p.lasting)
+				nop_bytes(base - end, &line.padding)
+			elif line.encoded != null:
+				line.offset = line.offset + base
+				line.encoded.code = Buf{data: offset(img.text.data, line.offset), len: line.encoded.code.len, cap: line.encoded.code.len, arena: p.lasting}
+				let open: Vec[Relocation] = vec_new(p.lasting, cvt(isize, sizeof(Relocation)))
+				let r: isize = 0
+				while r < line.relocs.len:
+					let reloc = line.relocs.data[r]
+					r = r + 1
+					if table_get_str(&img.labels, reloc.target) == null:
+						vec_push(&open, &reloc)
+				line.relocs = open
+			img.lines.data[index + k] = line
+			k = k + 1
+		index = index + f.lines.len
+		end = base + f.code.len
+	ret
+
+# layout_data places the V the program defines (SPEC-symbol-data), in declaration order: the ones with a literal
+# in .data, the others (zero) in .bss; each starts at its alignment.
+pub F layout_data(mem: *Arena, externals: *Vec[*VExternalData], img: *Image):
+	img.data = buf_new(mem)
+	img.data_align = 1
+	img.data_labels = table_new(mem, 1, 16, 8)
+	img.bss_size = 0
+	img.bss_align = 1
+	img.bss_labels = table_new(mem, 1, 16, 8)
+	img.items = vec_new(mem, cvt(isize, sizeof(DataItem)))
+	let i: isize = 0
+	while i < externals.len:
+		let ext = externals.data[i]
+		i = i + 1
+		if !ext.defined:
+			continue
+		let alignment = inline imax(ext.typ.alignment, 1)
+		let item = DataItem{name: ext.symbol, exported: ext.exported, bss: ext.initializer == null, offset: 0,
+			size: ext.typ.size, alignment: alignment, bits: ext.bits}
+		if item.bss:
+			img.bss_size = inline alignTo(img.bss_size, alignment)
+			item.offset = img.bss_size
+			img.bss_size = img.bss_size + item.size
+			img.bss_align = inline imax(img.bss_align, alignment)
+			table_put_str(&img.bss_labels, item.name, ptrcast(*u8, &item.offset))
+		else:
+			zeros_append(&img.data, (alignment - img.data.len % alignment) % alignment)
+			item.offset = img.data.len
+			img.data_align = inline imax(img.data_align, alignment)
+			table_put_str(&img.data_labels, item.name, ptrcast(*u8, &item.offset))
+			let k: isize = 0
+			while k < item.size:
+				buf_byte(&img.data, cvt(u8, item.bits >> cvt(u64, 8 * k)))
+				k = k + 1
+		vec_push(&img.items, &item)
+	ret
+
+# image_has_items tells whether the image has a V of .bss (bss true) or of .data (bss false).
+pub F image_has_items(img: *Image, bss: bool) -> bool:
+	let i: isize = 0
+	while i < img.items.len:
+		if (img.items.data[i]).bss == bss:
+			ret true
+		i = i + 1
+	ret false
+
+# layout_rodata places .rodata: the program's typed constants (each a .quad aligned to 8), with their labels, then
+# the strings of the fragments in order, which vm_print writes after them, each at its place (TextData.at).
+pub F layout_rodata(p: *VProgram, fragments: *CodeFragment, img: *Image):
+	let mem = p.lasting
+	let out = buf_new(mem)
+	let labels = table_new(mem, 1, 16, 8)
+	let align: isize = 1
+	let ci: isize = 0
+	while ci < p.constants.len:
+		let constant = p.constants.data[ci]
+		ci = ci + 1
+		if constant.untyped:
+			continue
+		zeros_append(&out, (8 - out.len % 8) % 8)
+		align = inline imax(align, 8)
+		let key = operand_text(mem, vm_label(mem, VM_LABEL_CONST, cvt(u64, ci - 1), 0))
+		let at = out.len
+		table_put_str(&labels, key, ptrcast(*u8, &at))
+		let k: u64 = 0
+		while k < 8:
+			buf_byte(&out, cvt(u8, constant.bits >> cvt(u64, k * 8)))
+			k = k + 1
+	let fi: isize = 0
+	while fi < p.functions.len:
+		let f = offset(fragments, fi)
+		fi = fi + 1
+		let d: isize = 0
+		while d < f.strings.len:
+			let data = f.strings.data[d]
+			d = d + 1
+			if data.align > 1:
+				zeros_append(&out, (data.align - out.len % data.align) % data.align)
+				align = inline imax(align, data.align)
+			# Only its fragment aims at a string, and its fields carry its place (fragment_targets): no label.
+			(f.strings.data[d - 1]).at = out.len
+			buf_str(&out, data.bytes)
+	img.rodata = out
+	img.rodata_labels = labels
+	img.rodata_align = align
+	ret
+
+# zeros_append appends n zero bytes.
+pub F zeros_append(out: *Buf, n: isize):
+	let i: isize = 0
+	while i < n:
+		buf_byte(out, 0)
+		i = i + 1
+	ret
+
+# nop_forms holds one NOP instruction of each length from 1 to 9 bytes.
+pub F nop_form(n: isize) -> Str:
+	if n == 1:
+		ret "\x90"
+	if n == 2:
+		ret "\x66\x90"
+	if n == 3:
+		ret "\x0f\x1f\x00"
+	if n == 4:
+		ret "\x0f\x1f\x40\x00"
+	if n == 5:
+		ret "\x0f\x1f\x44\x00\x00"
+	if n == 6:
+		ret "\x66\x0f\x1f\x44\x00\x00"
+	if n == 7:
+		ret "\x0f\x1f\x80\x00\x00\x00\x00"
+	if n == 8:
+		ret "\x0f\x1f\x84\x00\x00\x00\x00\x00"
+	if n == 9:
+		ret "\x66\x0f\x1f\x84\x00\x00\x00\x00\x00"
+	ret ""
+
+# nop_bytes returns n bytes of NOP instructions, as the longest forms first.
+pub F nop_bytes(n: isize, out: *Buf):
+	let left = n
+	while left > 0:
+		let size = left
+		if size > 9:
+			size = 9
+		let form = nop_form(size)
+		buf_str(out, form)
+		left = left - size
+	ret
+
+# layout_fragment places the lines of the fragment f (lines[i] for machine[i]) from offset 0, as if its start
+# were aligned to 16, the alignment of a function's start: instruction lengths do not depend on distances
+# (branches and RIP-relative fields are always 4 bytes), so one walk fixes every offset. The fields aimed at the
+# fragment's own labels are filled, the others stay in the lines' relocs. The lines are in mem; what place_program
+# joins goes to f in keep (fragment_text).
+pub F layout_fragment(mem: *Arena, keep: *Arena, f: *CodeFragment, defined: *Table):
+	let machine = &f.machine
+	# The lines are the fragment's, on the heap: they go after place_program.
+	let lines = &f.lines
+	*lines = heap_vec_new(cvt(isize, sizeof(TextLine)))
+	vec_reserve(lines, machine.len)
+	lines.len = machine.len
+	let labels = heap_table_new(1, 16, 8)
+	let offset: isize = 0
+	let index: isize = 0
+	while index < machine.len:
+		let ins = &machine.data[index]
+		let op = ins.opcode
+		if op == VM_SYNTAX || op == VM_GLOBAL || op == VM_FUNCTION_TYPE || op == VM_FUNCTION_NAME || op == VM_QUAD:
+		elif op == VM_TEXT || op == VM_RODATA:
+			fatal("section directive in a fragment")
+		elif op == VM_LABEL:
+			let key = operand_text(mem, ins.left)
+			table_put_str(&labels, key, ptrcast(*u8, &offset))
+		elif op == VM_ALIGN:
+			let n = cvt(isize, cvt(u64, 1) << ins.left.first)
+			if n > 16:
+				fatal("alignment above 16 in a fragment")
+			let pad = (n - offset % n) % n
+			let line_pad = TextLine{offset: 0, encoded: null, padding: buf_new(mem), relocs: zero(Vec[Relocation])}
+			nop_bytes(pad, &line_pad.padding)
+			lines.data[index] = line_pad
+			offset = offset + pad
+		else:
+			let encoded = encode_instruction(mem, ins, defined)
+			let line = TextLine{offset: offset, encoded: encoded, padding: buf_new(mem), relocs: zero(Vec[Relocation])}
+			lines.data[index] = line
+			offset = offset + encoded.code.len
+		index = index + 1
+	let k: isize = 0
+	while k < lines.len:
+		let lk = &lines.data[k]
+		if lk.encoded != null:
+			lk.relocs = encoder_resolve(mem, lk.encoded, lk.offset, &labels)
+		k = k + 1
+	fragment_text(keep, f, &labels, offset)
+	fragment_targets(f, defined)
+	table_free(&labels)
+	ret
+
+# fragment_targets marks the open fields of the fragment f that place_program fills or places without a lookup by
+# name: those aimed at a function's label or export (defined, vdefined_symbols) and those aimed at a string of f.
+pub F fragment_targets(f: *CodeFragment, defined: *Table):
+	let r: isize = 0
+	while r < f.relocs.len:
+		let reloc = &f.relocs.data[r]
+		r = r + 1
+		let found = table_get_str(defined, reloc.target)
+		if found != null:
+			reloc.callee = *ptrcast(*isize, found)
+			continue
+		let d: isize = 0
+		while d < f.strings.len:
+			if str_eq((f.strings.data[d]).name, reloc.target):
+				reloc.string = d + 1
+				break
+			d = d + 1
+	ret
+
+# fragment_text gives the laid-out fragment f what place_program joins, in mem, its names and strings copied
+# there: its bytes (size of them), the fields still open (at: from the fragment's start), the labels another
+# fragment or a symbol names, its symbol directives and its strings.
+pub F fragment_text(mem: *Arena, f: *CodeFragment, labels: *Table, size: isize):
+	f.code = buf_new(mem)
+	buf_reserve(&f.code, size)
+	f.relocs = vec_new(mem, cvt(isize, sizeof(Relocation)))
+	f.labels = vec_new(mem, cvt(isize, sizeof(TextLabel)))
+	f.symbols = vec_new(mem, cvt(isize, sizeof(TextSymbol)))
+	f.strings = vec_new(mem, cvt(isize, sizeof(TextData)))
+	let k: isize = 0
+	while k < f.lines.len:
+		let line = &f.lines.data[k]
+		k = k + 1
+		buf_bytes_of(&f.code, line.padding.data, line.padding.len)
+		if line.encoded == null:
+			continue
+		let r: isize = 0
+		while r < line.relocs.len:
+			let reloc = line.relocs.data[r]
+			r = r + 1
+			reloc.at = line.offset + reloc.at
+			reloc.target = str_dup(mem, reloc.target)
+			vec_push(&f.relocs, &reloc)
+		buf_bytes_of(&f.code, line.encoded.code.data, line.encoded.code.len)
+	let l: isize = 0
+	while l < labels.count:
+		let key = *ptrcast(*Str, offset(labels.keys, l * labels.keysize))
+		let at = *ptrcast(*isize, offset(labels.vals, l * labels.valsize))
+		l = l + 1
+		# A label of the function's own blocks, traps or subslices is resolved here: only a function's label
+		# or a symbol is aimed at from another fragment.
+		if !fragment_local_label(key):
+			let label = TextLabel{name: str_dup(mem, key), at: at}
+			vec_push(&f.labels, &label)
+	let i: isize = 0
+	while i < f.machine.len:
+		let ins = &f.machine.data[i]
+		i = i + 1
+		let op = ins.opcode
+		if op == VM_GLOBAL || op == VM_FUNCTION_TYPE || (op == VM_LABEL && ins.left.kind == VM_OPERAND_SYMBOL && !str_has_prefix(ins.left.name, ".L")):
+			let symbol = TextSymbol{kind: op, a: str_dup(mem, ins.left.name), b: str_empty()}
+			vec_push(&f.symbols, &symbol)
+		elif op == VM_FUNCTION_NAME:
+			let named = TextSymbol{kind: op, a: str_dup(mem, ins.left.name), b: str_dup(mem, ins.right.name)}
+			vec_push(&f.symbols, &named)
+	let d: isize = 0
+	while d < f.rodata.len:
+		let data = f.rodata.data[d]
+		d = d + 1
+		let text = TextData{name: operand_text(mem, data.label), bytes: str_dup(mem, data.bytes), align: data.align, at: 0}
+		vec_push(&f.strings, &text)
+	ret
+
+# asm_instruction writes one instruction line: the machine encoding, then the Intel spelling as a comment.
+pub F asm_instruction(mem: *Arena, out: *Buf, ins: Instruction, line: TextLine):
+	let spelling = buf_new(mem)
+	asm_text(&spelling, asm_opcode(ins.opcode))
+	if ins.left != null:
+		asm_text(&spelling, " ")
+		asm_operand(&spelling, ins.left)
+	if ins.right != null:
+		asm_text(&spelling, ", ")
+		asm_operand(&spelling, ins.right)
+	asm_text(out, str_cat3(mem, "  ", encoder_render(mem, line.encoded, &line.relocs), " # "))
+	buf_bytes_of(out, spelling.data, spelling.len)
+	asm_text(out, "\n")
+	ret
+
+# vm_print writes the MIR as GNU assembler text. The compiler lays out .text itself: the bytes of each
+# instruction, the distances to labels of .text, and the padding before .p2align.
+pub F vm_print(p: *VProgram):
+	let out = &p.assembly
+	let img = p.image
+	let lines = img.lines
+	let index: isize = 0
+	while index < p.machine.len:
+		let ins = p.machine.data[index]
+		let line = lines.data[index]
+		index = index + 1
+		let op = ins.opcode
+		if op == VM_SYNTAX:
+			asm_text(out, ".intel_syntax noprefix\n")
+		elif op == VM_TEXT:
+			asm_text(out, ".text\n")
+		elif op == VM_RODATA:
+			asm_text(out, ".section .rodata\n")
+		elif op == VM_LABEL:
+			asm_operand(out, ins.left)
+			asm_text(out, ":\n")
+		elif op == VM_FUNCTION_NAME:
+			asm_text(out, str_cat3(p.lasting, ".set \"", ins.right.name, "\", "))
+			asm_operand(out, ins.left)
+			asm_text(out, str_cat3(p.lasting, "\n.type \"", ins.right.name, "\",@function\n"))
+		elif op == VM_FUNCTION_TYPE:
+			asm_text(out, ".type ")
+			asm_operand(out, ins.left)
+			asm_text(out, ",@function\n")
+		elif op == VM_ALIGN:
+			if line.padding.len > 0:
+				asm_text(out, str_cat3(p.lasting, "  ", byte_statement_buf(p.lasting, &line.padding), " # padding\n"))
+			asm_directive(out, ".p2align ", ins)
+		elif op == VM_GLOBAL:
+			asm_directive(out, ".globl ", ins)
+		elif op == VM_QUAD:
+			asm_directive(out, "  .quad ", ins)
+		else:
+			asm_instruction(p.lasting, out, ins, line)
+	let d: isize = 0
+	while d < p.rodata.len:
+		let data = p.rodata.data[d]
+		d = d + 1
+		if data.align > 1:
+			asm_text(out, ".p2align ")
+			let log: isize = 0
+			while (cvt(isize, 1) << cvt(u64, log)) < data.align:
+				log = log + 1
+			asm_number(out, cvt(u64, log))
+			asm_text(out, "\n")
+		asm_operand(out, data.label)
+		asm_text(out, ":\n")
+		if slen(data.bytes) > 0:
+			asm_text(out, "  .byte ")
+			let k: isize = 0
+			while k < slen(data.bytes):
+				if k > 0:
+					asm_text(out, ",")
+				asm_number(out, cvt(u64, data.bytes[cvt(usize, k)]))
+				k = k + 1
+			asm_text(out, "\n")
+	vm_print_data(out, &img.items)
+	asm_text(out, ".section .note.GNU-stack,\"\",@progbits\n")
+	ret
+
+# vm_print_data writes the V the program defines: the .data ones, then the .bss ones (each section only when it has
+# one), in declaration order (assembly-format: プログラムが定義する V).
+pub F vm_print_data(out: *Buf, items: *Vec[DataItem]):
+	let any = false
+	let i: isize = 0
+	while i < items.len:
+		let item = items.data[i]
+		i = i + 1
+		if item.bss:
+			continue
+		if !any:
+			asm_text(out, ".data\n")
+			any = true
+		data_item_text(out, item)
+	any = false
+	i = 0
+	while i < items.len:
+		let item2 = items.data[i]
+		i = i + 1
+		if !item2.bss:
+			continue
+		if !any:
+			asm_text(out, ".bss\n")
+			any = true
+		data_item_text(out, item2)
+	ret
+
+# data_item_text writes one V: its alignment, its symbol directives when exported, its label, then its bytes
+# (.data) or its size (.bss).
+pub F data_item_text(out: *Buf, item: DataItem):
+	if item.alignment >= 2:
+		asm_text(out, ".p2align ")
+		asm_number(out, cvt(u64, log2_of(item.alignment)))
+		asm_text(out, "\n")
+	if item.exported:
+		asm_text(out, ".globl ")
+		asm_text(out, item.name)
+		asm_text(out, "\n.type ")
+		asm_text(out, item.name)
+		asm_text(out, ",@object\n.size ")
+		asm_text(out, item.name)
+		asm_text(out, ", ")
+		asm_number(out, cvt(u64, item.size))
+		asm_text(out, "\n")
+	asm_text(out, item.name)
+	asm_text(out, ":\n")
+	if item.bss:
+		asm_text(out, "  .zero ")
+		asm_number(out, cvt(u64, item.size))
+		asm_text(out, "\n")
+		ret
+	asm_text(out, "  .byte ")
+	let k: isize = 0
+	while k < item.size:
+		if k > 0:
+			asm_text(out, ",")
+		asm_number(out, (item.bits >> cvt(u64, 8 * k)) & 255)
+		k = k + 1
+	asm_text(out, "\n")
+	ret
+
+# log2_of is the exponent of a power of two.
+pub F log2_of(n: isize) -> isize:
+	let k: isize = 0
+	let p: isize = 1
+	while p < n:
+		p = p * 2
+		k = k + 1
+	ret k

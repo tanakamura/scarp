@@ -1,0 +1,16 @@
+# Spec: SPEC-expression-evaluation
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: evaluation-order, observation, storage
+# Focus: Observe the left arithmetic operand before the right operand changes storage.
+unit spec_example
+
+F mutate(p: *i32) -> i32:
+	*p = 99
+	ret 2
+
+F main() -> i32 export "main":
+	let n: i32 = 1
+	let result: i32 = cvt(i32, n + mutate(&n))
+	ret cvt(i32, result - 3)

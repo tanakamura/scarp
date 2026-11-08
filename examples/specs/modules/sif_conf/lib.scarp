@@ -1,0 +1,9 @@
+# Spec: SPEC-static-if
+# Kind: fixture-entry
+# Syntax: accept
+# Tags: module, fixture
+# Focus: Supporting declarations; load only through the numbered entry that needs them.
+unit sif_conf
+
+pub C WIDTH = 4
+C SECRET = 1

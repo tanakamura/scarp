@@ -1,0 +1,18 @@
+# Spec: SPEC-module-use
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: module, use, alias, duplicate
+# Focus: A use alias cannot collide with an existing declaration in the same namespace.
+# Pair: ok-4.scarp
+unit spec_example
+
+mod child
+
+F answer() -> i32:
+	ret 42
+
+use self::child::public_value as answer
+
+F main() -> i32 export "main":
+	ret 0

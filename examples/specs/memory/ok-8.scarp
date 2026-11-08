@@ -1,0 +1,25 @@
+# Spec: SPEC-memory-pointers
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: pointer, cvt, usize, address
+# Focus: cvt(usize, p) is the address p holds: fields and offset differ by their bytes, and null is 0.
+# Pair: ng-1.scarp
+unit spec_example
+
+R Pair:
+	a: u64
+	b: u32
+
+F main() -> i32 export "main":
+	let p = zero(Pair)
+	let at = cvt(usize, &p)
+	if cvt(usize, &p.b) - at != 8 || at % alignof(Pair) != 0:
+		ret 1
+	let text: *const u8 = "ab".data
+	if cvt(usize, offset(text, 1)) - cvt(usize, text) != 1:
+		ret 2
+	let none: *u8 = null
+	if cvt(usize, none) != 0:
+		ret 3
+	ret 0

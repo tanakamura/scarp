@@ -1,0 +1,15 @@
+# Source fragment of scene; deliberately has no M declaration.
+# plane_intersect — plane.normal は正規化済み。*Ray と *Hit は交換できない。
+unit
+
+F plane_intersect(plane: *Plane, ray: *Ray, hit: *Hit) attr(inline):
+	let normal: ^super::math::Vec3 = $@plane.normal
+	let direction: ^super::math::Vec3 = $@ray.direction
+	let denominator: f64 = inline super::math::dot(direction, normal)
+	if denominator * denominator < 0.000000000001:
+		ret
+	let distance: f64 = inline super::math::dot($inline super::math::vec_sub($@plane.point, $@ray.origin), normal) / denominator
+	if distance <= 0.0 || distance >= hit.distance:
+		ret
+	*hit = Hit{distance: distance, point: inline super::math::vec_add($@ray.origin, $inline super::math::vec_scale(direction, distance)), normal: ^normal, found: true}
+	ret

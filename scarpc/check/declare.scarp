@@ -1,0 +1,517 @@
+unit
+
+# Port of bootstrap/go/frontend/declare.go: declarations of a module (module.scarp reads the
+# files). F/C/V share the expression namespace; T/R share the type namespace with the primitives.
+# The Go defer that clears context.TypeScope runs when the whole declaration ends; here vdeclare
+# clears it after its body.
+
+# Flag and pair values stored in Tables (valsize 1 and 16).
+pub R Pair:
+	a: isize
+	b: isize
+
+pub F flag_get_str(t: *Table, key: Str) -> bool:
+	let p = table_get_str(t, key)
+	if p == null:
+		ret false
+	ret *ptrcast(*bool, p)
+
+pub F flag_set_str(t: *Table, key: Str, value: bool):
+	let v = value
+	table_put_str(t, key, ptrcast(*u8, &v))
+	ret
+
+pub F flag_get_of[K](t: *Table, key: *K) -> bool:
+	let p = tab_get_of(t, key)
+	if p == null:
+		ret false
+	ret *ptrcast(*bool, p)
+
+pub F flag_set_of[K](t: *Table, key: *K, value: bool):
+	let v = value
+	tab_put_of(t, key, ptrcast(*u8, &v))
+	ret
+
+# vsource_tree reads one source to its AST.
+pub F vsource_tree(context: *VProgram, source: *VSource, out: **CompilationUnit) -> Err:
+	ret vparse(context, source, out)
+
+# vattribute_flags checks the attributes of a declaration: the flag bits and the align value.
+pub F vattribute_flags(context: *VProgram, attrs: *Vec[*AstAttr], record: bool, flags_out: *isize, align_out: *isize) -> Err:
+	let flags: isize = 0
+	let alignment: isize = 0
+	let i: isize = 0
+	while i < attrs.len:
+		let a = attrs.data[i]
+		i = i + 1
+		if a.kind == ATTR_ALIGN:
+			if !record:
+				*flags_out = 0
+				*align_out = 0
+				ret vf_fail(context, a.token, 201, "align is only valid on R definitions [SPEC-attribute-validation]")
+			if alignment != 0:
+				*flags_out = 0
+				*align_out = 0
+				ret vf_fail(context, a.token, 201, "duplicate align attribute [SPEC-attribute-validation]")
+			alignment = a.bytes
+		else:
+			if record && a.kind == ATTR_INLINE:
+				*flags_out = 0
+				*align_out = 0
+				ret vf_fail(context, a.token, 201, "inline is valid only on an F with a body [SPEC-attribute-inline]")
+			if record:
+				*flags_out = 0
+				*align_out = 0
+				ret vf_fail(context, a.token, 201, "noreturn and returns_twice are not valid on R [SPEC-attribute-validation]")
+			if flags & a.kind != TYPE_VOID:
+				*flags_out = 0
+				*align_out = 0
+				ret vf_fail(context, a.token, 201, "duplicate attribute [SPEC-attribute-validation]")
+			flags = flags | a.kind
+	if flags == 3:
+		*flags_out = 0
+		*align_out = 0
+		ret vf_fail(context, (attrs.data[0]).token, 201, "noreturn conflicts with returns_twice [SPEC-attribute-validation]")
+	if flags & 6 == 6:
+		*flags_out = 0
+		*align_out = 0
+		ret vf_fail(context, (attrs.data[0]).token, 201, "inline conflicts with returns_twice [SPEC-attribute-inline]")
+	*flags_out = flags
+	*align_out = alignment
+	ret err_none()
+
+# vtype_wrap builds a unresolved type of the given kind whose target is the type of target.
+pub F vtype_wrap(context: *VProgram, owner: *VModule, kind: isize, token: *Token, target: AstType, out: **Type) -> Err:
+	let inner: *Type = null
+	let e = vtype_of(context, owner, target, &inner)
+	if err_is(e):
+		*out = null
+		ret e
+	let ty = vtype_new(context.lasting, kind, "", owner, token)
+	ty.target = inner
+	ty.private = context.types_private
+	*out = ty
+	ret err_none()
+
+# vtype_of builds an unresolved Type from type syntax written in owner.
+pub F vtype_of(context: *VProgram, owner: *VModule, t: AstType, out: **Type) -> Err:
+	match t:
+		case AstType::NIL:
+			fatal("unknown type syntax")
+		case AstType::PRIM(x):
+			*out = vprim(context, x.kind)
+			ret err_none()
+		case AstType::NAMED(x):
+			let i: isize = 0
+			while i < context.type_scope.len:
+				let param = context.type_scope.data[i]
+				i = i + 1
+				if str_eq(param.name, x.token.data):
+					vrefer(context, x.token, param.token)
+					*out = param
+					ret err_none()
+			let ty = vtype_new(context.lasting, TYPE_NAMED, x.token.data, owner, x.token)
+			ty.private = context.types_private
+			let k: isize = 0
+			while k < x.args.len:
+				let arg: *Type = null
+				let e = vtype_of(context, owner, x.args.data[k], &arg)
+				if err_is(e):
+					*out = null
+					ret e
+				vec_push(&ty.type_args, &arg)
+				k = k + 1
+			*out = ty
+			ret err_none()
+		case AstType::PTR(x):
+			ret vtype_wrap(context, owner, 11, x.token, x.target, out)
+		case AstType::VIEW(x):
+			ret vtype_wrap(context, owner, 22, x.token, x.target, out)
+		case AstType::STORAGE(x):
+			ret vtype_wrap(context, owner, TYPE_STORAGE, x.token, x.target, out)
+		case AstType::CONST_OF(x):
+			ret vtype_wrap(context, owner, TYPE_CONST, x.token, x.target, out)
+		case AstType::SLICE(x):
+			ret vtype_wrap(context, owner, TYPE_SLICE, x.token, x.elem, out)
+		case AstType::ARRAY(x):
+			let ty: *Type = null
+			let e = vtype_wrap(context, owner, TYPE_ARRAY, x.token, x.elem, &ty)
+			if err_is(e):
+				*out = null
+				ret e
+			ty.array_count = x.count
+			*out = ty
+			ret err_none()
+		case AstType::TUPLE(x):
+			let tuple = vtuple_new(context.lasting, owner, x.token)
+			tuple.private = context.types_private
+			let j: isize = 0
+			while j < x.elems.len:
+				let element: *Type = null
+				let e4 = vtype_of(context, owner, x.elems.data[j], &element)
+				if err_is(e4):
+					*out = null
+					ret e4
+				vtuple_add(context.lasting, tuple, element, type_token(x.elems.data[j]))
+				j = j + 1
+			*out = tuple
+			ret err_none()
+		case AstType::FN(x):
+			let flags: isize = 0
+			let align_unused: isize = 0
+			let fn_inline = attr_find(&x.attrs, ATTR_INLINE)
+			if fn_inline != null:
+				*out = null
+				ret vf_fail(context, fn_inline.token, 201, "inline is not part of a fn type; it is valid only on an F with a body [SPEC-attribute-inline]")
+			let e = vattribute_flags(context, &x.attrs, false, &flags, &align_unused)
+			if err_is(e):
+				*out = null
+				ret e
+			let ty = vtype_new(context.lasting, TYPE_FUNCTION, "", owner, x.token)
+			ty.private = context.types_private
+			ty.attributes = flags
+			if x.variadic:
+				ty.attributes = flags | FN_VARIADIC
+			let i: isize = 0
+			while i < x.params.len:
+				let parameter: *Type = null
+				let e2 = vtype_of(context, owner, x.params.data[i], &parameter)
+				if err_is(e2):
+					*out = null
+					ret e2
+				vec_push(&ty.parameters, &parameter)
+				i = i + 1
+			let result: *Type = null
+			let e3 = vtype_of(context, owner, x.ret, &result)
+			if err_is(e3):
+				*out = null
+				ret e3
+			ty.result = result
+			*out = ty
+			ret err_none()
+	fatal("unknown type syntax")
+	ret err_none()
+
+# vtype_params makes the type parameters of a declaration: opaque records without a layout.
+pub F vtype_params(context: *VProgram, owner: *VModule, names: *Vec[*Token], out: *Vec[*Type]) -> Err:
+	let params: Vec[*Type] = vec_new(context.lasting, cvt(isize, sizeof(*Type)))
+	let i: isize = 0
+	while i < names.len:
+		let name = names.data[i]
+		i = i + 1
+		let j: isize = 0
+		while j < params.len:
+			if str_eq((params.data[j]).name, name.data):
+				*out = params
+				ret vf_fail(context, name, 207, "duplicate type parameter [SPEC-types-generics]")
+			j = j + 1
+		let param = vtype_new(context.lasting, TYPE_FORWARD_RECORD, name.data, owner, name)
+		param.is_param = true
+		param.visible = 1
+		vec_push(&params, &param)
+	*out = params
+	ret err_none()
+
+pub F vunique_expression_name(context: *VProgram, owner: *VModule, name: *Token) -> Err:
+	if vexpression_declared(owner, name.data):
+		ret vf_fail(context, name, 207, "duplicate declaration; F, C and V share one namespace [SPEC-symbol-namespaces]")
+	ret err_none()
+
+# vdeclare declares one F, R, T, C or V of owner.
+pub F vdeclare(context: *VProgram, owner: *VModule, decl: AstDecl) -> Err:
+	let e = vdeclare_body(context, owner, decl)
+	context.type_scope = zero(Vec[*Type])
+	ret e
+
+pub F vdeclare_body(context: *VProgram, owner: *VModule, decl: AstDecl) -> Err:
+	let visible: isize = 0
+	if decl_pub(decl):
+		visible = 1
+	match decl:
+		case AstDecl::TOP_COMMENT(x):
+			ret err_none()
+		case AstDecl::RECORD(x):
+			ret vdeclare_type(context, owner, decl, visible)
+		case AstDecl::ENUM(x):
+			ret vdeclare_type(context, owner, decl, visible)
+		case AstDecl::OPAQUE(x):
+			ret vdeclare_type(context, owner, decl, visible)
+		case AstDecl::ALIAS(x):
+			ret vdeclare_type(context, owner, decl, visible)
+		case AstDecl::CONST(x):
+			let e1 = vunique_expression_name(context, owner, x.name)
+			if err_is(e1):
+				ret e1
+			let ty: *Type = null
+			let untyped = ast_type_is_nil(x.type_ref)
+			if !untyped:
+				let e2 = vtype_of(context, owner, x.type_ref, &ty)
+				if err_is(e2):
+					ret e2
+			let constant = vconstant_new(context.lasting, x.name.data, owner, ty, x.value.token, x.token)
+			constant.visible = visible
+			constant.untyped = untyped
+			constant.scope = static_top(owner)
+			vec_push(&owner.constant_values, &constant)
+			vec_push(&context.constants, &constant)
+			ret err_none()
+		case AstDecl::EXTERN_DATA(x):
+			let e3 = vunique_expression_name(context, owner, x.name)
+			if err_is(e3):
+				ret e3
+			let ty2: *Type = null
+			let e4 = vtype_of(context, owner, x.type_ref, &ty2)
+			if err_is(e4):
+				ret e4
+			if x.defined:
+				ret vdeclare_data(context, owner, x, ty2, visible)
+			let external = vexternal_data_new(context.lasting, x.name.data, owner, ty2, x.token, x.symbol.data)
+			external.visible = visible
+			let e5 = vcname(context, x.symbol.data, x.symbol)
+			if err_is(e5):
+				ret e5
+			vec_push(&owner.external_data, &external)
+			vec_push(&context.external_data, &external)
+			ret err_none()
+		case AstDecl::FUNC(x):
+			ret vdeclare_function(context, owner, x.name, &x.params, x.ret, &x.attrs, &x.type_params, x, null, visible)
+		case AstDecl::EXTERN_FUNC(x):
+			ret vdeclare_function(context, owner, x.name, &x.params, x.ret, &x.attrs, null, null, x, visible)
+		else:
+			ret err_none()
+	fatal("unknown declaration")
+	ret err_none()
+
+# vdeclare_function declares an F (fdecl set) or an extern F (edecl set).
+pub F vdeclare_function(context: *VProgram, owner: *VModule, name: *Token, params: *Vec[*AstParam], ret_type: AstType,
+	attrs: *Vec[*AstAttr], type_params: *Vec[*Token], fdecl: *Func, edecl: *ExternFunc, visible: isize) -> Err:
+	let e = vunique_expression_name(context, owner, name)
+	if err_is(e):
+		ret e
+	let flags: isize = 0
+	let align_unused: isize = 0
+	let e2 = vattribute_flags(context, attrs, false, &flags, &align_unused)
+	if err_is(e2):
+		ret e2
+	let extern_inline = attr_find(attrs, ATTR_INLINE)
+	if edecl != null && extern_inline != null:
+		ret vf_fail(context, extern_inline.token, 201, "inline is valid only on an F with a body, not on extern [SPEC-attribute-inline]")
+	let function = vfunction_new(context.lasting, name.data, owner, name, context.functions.len)
+	# inline belongs to the definition, not to the fn type (SPEC-attribute-function-types): only noreturn and
+	# returns_twice reach the type; ... does too (SPEC-call-variadic).
+	function.attributes = flags & 3
+	if edecl != null && edecl.variadic:
+		function.attributes = function.attributes | FN_VARIADIC
+	function.inlinable = flags & ATTR_INLINE != 0
+	function.visible = visible
+	if type_params != null:
+		let tps: Vec[*Type] = vec_new(context.lasting, cvt(isize, sizeof(*Type)))
+		let e3 = vtype_params(context, owner, type_params, &tps)
+		if err_is(e3):
+			ret e3
+		function.type_params = tps
+	else:
+		function.type_params = vec_new(context.lasting, cvt(isize, sizeof(*Type)))
+	context.type_scope = function.type_params
+	let i: isize = 0
+	while i < params.len:
+		let p = params.data[i]
+		i = i + 1
+		if vparameter_find(&function.parameters, p.name.data) != null:
+			ret vf_fail(context, p.name, 505, "duplicate parameter name [SPEC-values-bindings]")
+		# A function's parameter and result types are its own: their signature resolves them without the type
+		# lock (vresolve_functions).
+		let ty: *Type = null
+		context.types_private = true
+		let e4 = vtype_of(context, owner, p.type_ref, &ty)
+		context.types_private = false
+		if err_is(e4):
+			ret e4
+		let prm = vparameter_new(context.lasting, p.name.data, ty, p.name)
+		vec_push(&function.parameters, &prm)
+	if function.parameters.len > 255:
+		ret vf_fail(context, name, 208, "more than 255 parameters [SPEC-source-functions]")
+	context.types_private = true
+	let e5 = vtype_of(context, owner, ret_type, &function.result_ref)
+	context.types_private = false
+	if err_is(e5):
+		ret e5
+	if fdecl != null:
+		if fdecl.export != null:
+			function.export_symbol = fdecl.export.data
+		function.body = fdecl.body
+		function.decl = fdecl
+	else:
+		function.extern_symbol = edecl.symbol.data
+	vec_push(&owner.functions, &function)
+	vec_push(&context.functions, &function)
+	ret err_none()
+
+# vdeclare_data declares a V the program defines (SPEC-symbol-data): its symbol is its export, or else a local
+# label .Lscarp_data_N, N counting the defined V in declaration order.
+pub F vdeclare_data(context: *VProgram, owner: *VModule, x: *ExternData, ty: *Type, visible: isize) -> Err:
+	let symbol = str_cat(context.lasting, ".Lscarp_data_", itoa(context.lasting, cvt(i64, context.defined_data)))
+	let exported = false
+	if x.symbol != null:
+		let e = vcname(context, x.symbol.data, x.symbol)
+		if err_is(e):
+			ret e
+		symbol = x.symbol.data
+		exported = true
+	context.defined_data = context.defined_data + 1
+	let external = vexternal_data_new(context.lasting, x.name.data, owner, ty, x.token, symbol)
+	external.visible = visible
+	external.defined = true
+	external.exported = exported
+	external.initializer = x.initializer
+	vec_push(&owner.external_data, &external)
+	vec_push(&context.external_data, &external)
+	ret err_none()
+
+# vdeclare_type declares an R, E, T (alias) or opaque R of owner.
+pub F vdeclare_type(context: *VProgram, owner: *VModule, decl: AstDecl, visible: isize) -> Err:
+	let name: *Token = null
+	let kind = TYPE_RECORD
+	let alignment: isize = 0
+	let type_params: *Vec[*Token] = null
+	let fields: *Vec[*AstParam] = null
+	let variants: *Vec[*Variant] = null
+	let alias_target = AstType::NIL
+	let is_enum = false
+	let is_alias = false
+	let is_record = false
+	let record_attrs: *Vec[*AstAttr] = null
+	let decl_token: *Token = null
+	let union_decl = false
+	match decl:
+		case AstDecl::RECORD(x):
+			name = x.name
+			type_params = &x.type_params
+			fields = &x.fields
+			record_attrs = &x.attrs
+			decl_token = x.token
+			union_decl = x.union
+			is_record = true
+		case AstDecl::ENUM(x):
+			name = x.name
+			type_params = &x.type_params
+			variants = &x.variants
+			decl_token = x.token
+			is_enum = true
+		case AstDecl::OPAQUE(x):
+			name = x.name
+			kind = TYPE_FORWARD_RECORD
+			decl_token = x.token
+		case AstDecl::ALIAS(x):
+			name = x.name
+			kind = 17
+			alias_target = x.target
+			decl_token = x.token
+			is_alias = true
+		else:
+			ret err_none()
+	if is_record:
+		let flags_unused: isize = 0
+		let e0 = vattribute_flags(context, record_attrs, true, &flags_unused, &alignment)
+		if err_is(e0):
+			ret e0
+	if vmodule_type(owner, name.data) != null:
+		ret vf_fail(context, name, 207, "duplicate type name [SPEC-symbol-namespaces]")
+	if vprimitive_kind(name.data) != 256:
+		ret vf_fail(context, name, 206, "cannot redefine primitive type [SPEC-types-kinds]")
+	let ty = vtype_new(context.lasting, kind, name.data, owner, decl_token)
+	ty.attributes = alignment
+	ty.union = union_decl
+	ty.visible = visible
+	if is_record:
+		let tps: Vec[*Type] = vec_new(context.lasting, cvt(isize, sizeof(*Type)))
+		let e1 = vtype_params(context, owner, type_params, &tps)
+		if err_is(e1):
+			ret e1
+		ty.type_params = tps
+		context.type_scope = tps
+		let i: isize = 0
+		while i < fields.len:
+			let f = fields.data[i]
+			i = i + 1
+			if vfield_find(&ty.record_fields, f.name.data) != null:
+				ret vf_fail(context, f.name, 503, "duplicate field [SPEC-types-records]")
+			let field_type: *Type = null
+			let e2 = vtype_of(context, owner, f.type_ref, &field_type)
+			if err_is(e2):
+				ret e2
+			let fld = vfield_new(context.lasting, f.name.data, field_type, f.name)
+			vec_push(&ty.record_fields, &fld)
+
+	elif is_enum:
+		let tps2: Vec[*Type] = vec_new(context.lasting, cvt(isize, sizeof(*Type)))
+		let e3 = vtype_params(context, owner, type_params, &tps2)
+		if err_is(e3):
+			ret e3
+		ty.type_params = tps2
+		ty.enum_type = true
+		context.type_scope = tps2
+		let tag: isize = 0
+		while tag < variants.len:
+			let v = variants.data[tag]
+			if vfield_find(&ty.variants, v.name.data) != null:
+				ret vf_fail(context, v.name, 205, "duplicate variant [SPEC-types-enums]")
+			let payload: *Type = null
+			if v.has_payload:
+				let e4 = vtype_of(context, owner, v.payload, &payload)
+				if err_is(e4):
+					ret e4
+			let variant = vfield_new(context.lasting, v.name.data, payload, v.name)
+			variant.tag = tag
+			vec_push(&ty.variants, &variant)
+			tag = tag + 1
+	elif is_alias:
+		let target: *Type = null
+		let e5 = vtype_of(context, owner, alias_target, &target)
+		if err_is(e5):
+			ret e5
+		ty.target = target
+	vec_push(&owner.types, &ty)
+	vec_push(&context.types, &ty)
+	ret err_none()
+
+pub F decl_pub(decl: AstDecl) -> bool:
+	match decl:
+		case AstDecl::FUNC(x):
+			ret x.pub_flag
+		case AstDecl::EXTERN_FUNC(x):
+			ret x.pub_flag
+		case AstDecl::RECORD(x):
+			ret x.pub_flag
+		case AstDecl::ENUM(x):
+			ret x.pub_flag
+		case AstDecl::OPAQUE(x):
+			ret x.pub_flag
+		case AstDecl::ALIAS(x):
+			ret x.pub_flag
+		case AstDecl::CONST(x):
+			ret x.pub_flag
+		case AstDecl::EXTERN_DATA(x):
+			ret x.pub_flag
+		else:
+			ret false
+	ret false
+
+# vbroken marks the name of a declaration that was dropped for a syntax error: its error is
+# already reported, so its uses fail without another diagnostic.
+pub F vbroken(context: *VProgram, name: Str):
+	if slen(name) == 0:
+		ret
+	flag_set_str(&context.broken, name, true)
+	ret
+
+# vcname validates a C symbol name.
+pub F vcname(context: *VProgram, name: Str, token: *Token) -> Err:
+	if slen(name) == 0:
+		ret vf_fail(context, token, 206, "empty C symbol name [SPEC-source-functions]")
+	let i: isize = 0
+	while i < slen(name):
+		if !(alpha(vb(name, i)) || (i > 0 && host_digit(vb(name, i)))):
+			ret vf_fail(context, token, 206, "invalid C symbol name [SPEC-source-functions]")
+		i = i + 1
+	ret err_none()

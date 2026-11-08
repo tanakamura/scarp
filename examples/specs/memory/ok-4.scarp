@@ -1,0 +1,42 @@
+# Spec: SPEC-memory-sharing
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: memory, thread, fence, ordering
+# Focus: The writer stores the data, wmb, then the flag; the reader waits for the flag with rmb in the loop, then rmb, and reads all the data.
+unit spec_example
+
+F pthread_create(thread: *u64, attr: *void, start: *fn(*void) -> *void, arg: *void) -> i32 extern "pthread_create"
+F pthread_join(thread: u64, result: **void) -> i32 extern "pthread_join"
+V data: [4096]i64
+V ready: i32
+V done: i64
+
+F producer(arg: *void) -> *void:
+	let i: u64 = 0
+	while i < 4096:
+		data[i] = cvt(i64, i) + 1
+		i = i + 1
+	wmb
+	ready = 1
+	while done == 0:
+		rmb
+	ret null
+
+F main() -> i32 export "main":
+	let thread: u64 = 0
+	if pthread_create(&thread, null, &producer, null) != 0:
+		ret 1
+	while ready == 0:
+		rmb
+	rmb
+	let sum: i64 = 0
+	let i: u64 = 0
+	while i < 4096:
+		sum = sum + data[i]
+		i = i + 1
+	mb
+	done = 1
+	if pthread_join(thread, null) != 0 || sum != 4096 * 4097 / 2:
+		ret 2
+	ret 0

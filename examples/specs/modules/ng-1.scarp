@@ -1,0 +1,13 @@
+# Spec: SPEC-module-visibility
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: module, private, visibility
+# Focus: A sibling cannot call another module's private declaration.
+unit spec_example
+
+mod child
+mod sibling
+
+F main() -> i32 export "main":
+	ret sibling::read_private()

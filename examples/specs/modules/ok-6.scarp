@@ -1,0 +1,18 @@
+# Spec: SPEC-module-paths
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: module, path, self, root, super
+# Focus: self, root and a one-level super anchor resolve explicit module locations.
+# Pair: ng-6.scarp
+unit spec_example
+
+mod paths
+
+F secret() -> i32:
+	ret 42
+
+F main() -> i32 export "main":
+	if self::secret() != root::paths::read_parent():
+		ret 1
+	ret 0

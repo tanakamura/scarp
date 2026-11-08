@@ -1,0 +1,13 @@
+# Spec: SPEC-aggregate-aref
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: array, aref, storage, value
+# Focus: get on an array base selects a value whose elements cannot be set.
+# Pair: ok-0.scarp
+unit spec_example
+
+F main() -> i32 export "main":
+	let values: [1]i32 = zero([1]i32)
+	(@values)[0] = 42
+	ret 0

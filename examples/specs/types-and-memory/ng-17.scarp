@@ -1,0 +1,12 @@
+# Spec: SPEC-types-enums
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: enum, variant
+# Focus: Duplicate variants are invalid.
+# Pair: ok-4.scarp
+unit spec_example
+
+E Color:
+	RED
+	RED

@@ -1,0 +1,20 @@
+# Spec: SPEC-static-if
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: static_if, conditional, use, order
+# Focus: A condition cannot reach a C through a use read in another static_if branch, though the branch is chosen.
+# Pair: ok-11.scarp
+unit spec_example
+
+mod sif_conf
+
+static_if true:
+	use sif_conf::WIDTH as W
+
+static_if W == 4:
+	F width() -> i32:
+		ret 4
+
+F main() -> i32 export "main":
+	ret 0

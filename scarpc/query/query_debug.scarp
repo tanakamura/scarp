@@ -1,0 +1,570 @@
+unit
+
+# Port of bootstrap/go/frontend/query_debug.go: debug requests of scarpc debug (docs/iter2/debug_server.md).
+# The request generates the program again with its debug view (debug.go) and answers from it. A query
+# error is an opError in Go: here an Err text "\x02CODE\x01message" (qfail), which Run reports as code and
+# message; any other Err text is reported as an ERROR.
+
+# QueryDebug is one generated program with its debug view: its text bytes and the bytes that relocations fill.
+pub R QueryDebug:
+	info: *DebugInfo
+	text: Buf
+	mask: Buf
+
+# qfail makes an opError error.
+pub F qfail(mem: *Arena, code: Str, message: Str) -> Err:
+	ret str_cat3(mem, "\x02", code, str_cat(mem, "\x01", message))
+
+# req_str is str(r[key]) of a request ("" when absent).
+pub F req_str(mem: *Arena, r: *JObj, key: Str) -> Str:
+	let v = jobj_get(r, key)
+	match v:
+		case JVal::STR(x):
+			ret x
+		case JVal::INT(x):
+			ret itoa(mem, x)
+		case JVal::BOOL(x):
+			if x:
+				ret "true"
+			ret "false"
+		else:
+			ret ""
+	ret ""
+
+# req_number is number(r[key], fallback): an integer value, or the fallback.
+pub F req_number(r: *JObj, key: Str, fallback: isize) -> isize:
+	let v = jobj_get(r, key)
+	match v:
+		case JVal::INT(x):
+			ret cvt(isize, x)
+		case JVal::STR(x):
+			let n: i64 = 0
+			if atoi_text(x, &n):
+				ret cvt(isize, n)
+		else:
+			ret fallback
+	ret fallback
+
+# atoi_text parses a decimal integer (strconv.Atoi); false when it is not one.
+pub F atoi_text(s: Str, out: *i64) -> bool:
+	let i: usize = 0
+	let negative = false
+	if s.len > 0 && s[0] == 45:
+		negative = true
+		i = 1
+	if i >= s.len:
+		ret false
+	let v: i64 = 0
+	while i < s.len:
+		if s[i] < 48 || s[i] > 57:
+			ret false
+		v = v * 10 + cvt(i64, s[i] - 48)
+		i = i + 1
+	if negative:
+		v = 0 - v
+	*out = v
+	ret true
+
+# req_has reports whether a request holds a value for key (r[key] != nil).
+pub F req_has(r: *JObj, key: Str) -> bool:
+	match jobj_get(r, key):
+		case JVal::NUL:
+			ret false
+		else:
+			ret true
+	ret false
+
+# debug_info generates the program with its debug view (debugInfo): the first rootp that has the binary.
+pub F debug_info(s: *Query, r: *JObj, out: **QueryDebug) -> Err:
+	*out = null
+	let last = str_empty()
+	let i: isize = 0
+	while i < s.roots.len:
+		let rootp = s.roots.data[i]
+		i = i + 1
+		let d: *QueryDebug = null
+		let e = debug_for(s, rootp, &d)
+		if err_is(e):
+			*out = null
+			ret e
+		if s.roots.len > 1 && slen(req_str(s.arena, r, "binary")) != 0:
+			let base: u64 = 0
+			let eb = text_base(s.arena, d, req_str(s.arena, r, "binary"), &base)
+			if err_is(eb):
+				last = eb
+				continue
+		s.current = d
+		*out = d
+		ret err_none()
+	ret last
+
+# debug_for generates the program of one rootp with its debug view, once.
+pub F debug_for(s: *Query, rootp: Str, out: **QueryDebug) -> Err:
+	let cached = table_get_str(&s.debug, rootp)
+	if cached != null:
+		*out = *ptrcast(**QueryDebug, cached)
+		ret err_none()
+	let a = analyzed(s)
+	if a.diagnostics != 0:
+		*out = null
+		ret qfail(s.arena, "CHECK_FAILED", str_cat(s.arena, itoa(s.arena, a.diagnostics), " diagnostics; debug queries need a program that checks"))
+	let program = *ptrcast(**VProgram, table_get_str(&a.programs, rootp))
+	let info: *DebugInfo = null
+	let obj = buf_new(s.arena)
+	let e = codegen_debug(program, &info, &obj)
+	s.last = null
+	if err_is(e):
+		*out = null
+		ret e
+	let d = ptrcast(*QueryDebug, arena_alloc(s.arena, sizeof(QueryDebug)))
+	d.info = info
+	d.text = program.image.text
+	d.mask = buf_new(s.arena)
+	let k: isize = 0
+	while k < d.text.len:
+		let zero_mask: u8 = 0
+		buf_byte(&d.mask, zero_mask)
+		k = k + 1
+	let li: isize = 0
+	while li < info.lines.len:
+		let line = info.lines.data[li]
+		li = li + 1
+		let ri: isize = 0
+		while ri < line.relocs.len:
+			let r = line.relocs.data[ri]
+			ri = ri + 1
+			let q: isize = 0
+			while q < 4:
+				*offset(d.mask.data, line.offset + r.at + q) = 1
+				q = q + 1
+	let stored = d
+	table_put_str(&s.debug, rootp, ptrcast(*u8, &stored))
+	*out = d
+	ret err_none()
+
+# text_base finds where the program's .text lies in a binary: at 0 of .text in an object, and wherever
+# its bytes are found, relocation fields aside, in a linked executable.
+pub F text_base(mem: *Arena, d: *QueryDebug, path: Str, out: *u64) -> Err:
+	let f: *ElfFile = null
+	let e = elf_open(mem, path, &f)
+	if err_is(e):
+		*out = 0
+		ret qfail(mem, "BAD_BINARY", str_cat(mem, path, ": cannot open"))
+	let text_idx = elf_section(f, ".text")
+	if text_idx < 0:
+		*out = 0
+		ret qfail(mem, "BAD_BINARY", str_cat(mem, path, " has no .text"))
+	let sect = f.sects.data[text_idx]
+	let data = elf_read_bytes(mem, f, sect.offset, sect.size)
+	let at: usize = 0
+	while cvt(isize, at) + cvt(isize, d.text.len) <= cvt(isize, data.len):
+		if matches_at(d, data, at):
+			*out = sect.addr + cvt(u64, at)
+			ret err_none()
+		at = at + 1
+	*out = 0
+	ret qfail(mem, "BINARY_MISMATCH", str_cat(mem, path, " was not built from these files as they are now; build it again"))
+
+# matches reports whether the text of d appears at data[at:] (relocation fields aside).
+pub F matches_at(d: *QueryDebug, data: Str, at: usize) -> bool:
+	let k: isize = 0
+	while k < d.text.len:
+		if *offset(d.mask.data, k) == 0:
+			if *offset(data.data, cvt(isize, at) + k) != *offset(d.text.data, k):
+				ret false
+		k = k + 1
+	ret true
+
+# binary_base is the address of the program's .text in the binary of request r as the running process
+# sees it: its link address moved by the load bias from "core" or "pid", if given.
+pub F binary_base(mem: *Arena, d: *QueryDebug, r: *JObj, out: *u64) -> Err:
+	let base: u64 = 0
+	let e = text_base(mem, d, req_str(mem, r, "binary"), &base)
+	if err_is(e):
+		*out = 0
+		ret e
+	let bias: u64 = 0
+	let eb = load_bias(mem, r, &bias)
+	*out = base + bias
+	ret eb
+
+# load_bias is how far a process loaded the binary from its link address: the entry point of its
+# auxiliary vector less the binary's.
+pub F load_bias(mem: *Arena, r: *JObj, out: *u64) -> Err:
+	*out = 0
+	let auxv = str_empty()
+	if slen(req_str(mem, r, "core")) != 0:
+		let c: *CoreFile = null
+		let e = open_core(mem, req_str(mem, r, "core"), &c)
+		if err_is(e):
+			ret e
+		auxv = c.auxv
+	elif req_has(r, "pid"):
+		let pid = req_number(r, "pid", 0)
+		let exe_path = str_cat3(mem, "/proc/", itoa(mem, pid), "/exe")
+		let aux_path = str_cat3(mem, "/proc/", itoa(mem, pid), "/auxv")
+		let same = false
+		let e2 = same_file_check(mem, exe_path, req_str(mem, r, "binary"), &same)
+		if err_is(e2) || !same:
+			ret qfail(mem, "BINARY_MISMATCH", str_cat3(mem, "process ", itoa(mem, pid), str_cat(mem, " does not run ", req_str(mem, r, "binary"))))
+		let got = str_empty()
+		let e3 = read_file(mem, aux_path, &got)
+		if err_is(e3):
+			ret qfail(mem, "BAD_PROCESS", str_cat3(mem, "process ", itoa(mem, pid), ": cannot read auxv"))
+		auxv = got
+	else:
+		ret err_none()
+	let f: *ElfFile = null
+	let e4 = elf_open(mem, req_str(mem, r, "binary"), &f)
+	if err_is(e4):
+		ret qfail(mem, "BAD_BINARY", str_cat(mem, req_str(mem, r, "binary"), ": cannot open"))
+	let at: usize = 0
+	while at + 16 <= auxv.len:
+		if elf_u64(offset(auxv.data, cvt(isize, at))) == 9:
+			*out = elf_u64(offset(auxv.data, cvt(isize, at + 8))) - f.entry
+			ret err_none()
+		at = at + 16
+	ret qfail(mem, "BAD_CORE", "no entry point in the process's auxiliary vector")
+
+# same_file_check reports whether two paths name the same file (os.SameFile: the same device and inode).
+pub F same_file_check(mem: *Arena, a: Str, b: Str, out: *bool) -> Err:
+	let sa = zero([18]u64)
+	let sb = zero([18]u64)
+	if stat_path(cstr(mem, a), &sa[0]) != 0 || stat_path(cstr(mem, b), &sb[0]) != 0:
+		*out = false
+		ret "stat"
+	*out = sa[0] == sb[0] && sa[1] == sb[1]
+	ret err_none()
+
+# text_offset resolves the code position of a request: "binary" and "address", "function" and "offset",
+# or "text_offset" of the program's .text.
+pub F text_offset(s: *Query, d: *QueryDebug, r: *JObj, out_offset: *isize, out_base: *u64) -> Err:
+	*out_base = 0
+	if slen(req_str(s.arena, r, "function")) != 0:
+		let i: isize = 0
+		while i < d.info.functions.len:
+			let df = d.info.functions.data[i]
+			i = i + 1
+			if str_eq(df.function.name, req_str(s.arena, r, "function")):
+				let start = (d.info.lines.data[first_instruction(d, df)]).offset
+				*out_offset = start + req_number(r, "offset", 0)
+				ret err_none()
+		*out_offset = 0
+		ret qfail(s.arena, "UNKNOWN_SYMBOL", str_cat(s.arena, "no function ", str_cat(s.arena, req_str(s.arena, r, "function"), " with code")))
+	if req_has(r, "text_offset"):
+		*out_offset = req_number(r, "text_offset", -1)
+		ret err_none()
+	if slen(req_str(s.arena, r, "binary")) == 0 || !req_has(r, "address"):
+		*out_offset = 0
+		ret qfail(s.arena, "BAD_REQUEST", "give binary and address, function and offset, or text_offset")
+	let addr_text = str_trim_prefix(req_str(s.arena, r, "address"), "0x")
+	let address: u64 = 0
+	if !parse_hex_u64(addr_text, &address):
+		*out_offset = 0
+		ret qfail(s.arena, "BAD_REQUEST", str_cat3(s.arena, "address ", req_str(s.arena, r, "address"), " is not hexadecimal"))
+	let base: u64 = 0
+	let e = binary_base(s.arena, d, r, &base)
+	if err_is(e):
+		*out_offset = 0
+		ret e
+	*out_base = base
+	if address < base || address >= base + cvt(u64, d.text.len):
+		*out_offset = 0
+		ret qfail(s.arena, "NO_CODE", str_cat3(s.arena, "address ", utoa(s.arena, address), " is outside the program's code"))
+	*out_offset = cvt(isize, address - base)
+	ret err_none()
+
+# parse_hex_u64 parses hexadecimal digits (strconv.ParseUint base 16).
+pub F parse_hex_u64(s: Str, out: *u64) -> bool:
+	if s.len == 0:
+		ret false
+	let v: u64 = 0
+	let i: usize = 0
+	while i < s.len:
+		let h = hex(cvt(isize, s[i]))
+		if h < 0 || h > 15:
+			ret false
+		v = v * 16 + cvt(u64, h)
+		i = i + 1
+	*out = v
+	ret true
+
+# first_instruction is the first instruction of a function that has code.
+pub F first_instruction(d: *QueryDebug, df: *DebugFunction) -> isize:
+	let index = df.first
+	while index < df.end:
+		if (d.info.lines.data[index]).encoded != null:
+			ret index
+		index = index + 1
+	ret df.first
+
+# query_origin describes one origin of an instruction for a reply (origin).
+pub F query_origin(s: *Query, o: Origin) -> JVal:
+	let out = jobj_new(s.arena)
+	jobj_set(out, "role", jstr(origin_role_name(o.role)))
+	if o.context != 0:
+		jobj_set(out, "context", jint(cvt(i64, o.context)))
+	if o.node == null:
+		ret jobj_val(out)
+	let node = node_from_ptr_token(s, o)
+	if !is_nil_node(node):
+		jobj_set(out, "at", jstr(query_where(s.arena, node)))
+		jobj_set(out, "kind", jstr(kind_name(node)))
+		jobj_set(out, "text", jstr(clip(s.arena, node_code(s.arena, node), 100)))
+	ret jobj_val(out)
+
+# node_from_ptr_token finds the node of an origin through the token of its node (ownerOf).
+pub F node_from_ptr_token(s: *Query, o: Origin) -> NodeRef:
+	ret query_owner_of(s, o.node.token)
+
+# clip shortens text to width bytes with an ellipsis (clip).
+pub F clip(mem: *Arena, text: Str, width: isize) -> Str:
+	if width > 0 && slen(text) > width:
+		ret str_cat(mem, str_sub(text, 0, width), "\xe2\x80\xa6")
+	ret text
+
+# frame_locals lists the locals of df at instruction index once its body frame is set up, with their
+# addresses when rbp is known (not 0). null when the frame has no list (a Go nil).
+pub F frame_locals(s: *Query, df: *DebugFunction, index: isize, rule: FrameRule, rbp: u64) -> *JArr:
+	let ins = s.current.info.program.machine.data[index]
+	ret frame_locals_of(s, df.function, &ins.origins, rule, rbp)
+
+# frame_locals_of lists the locals of function fn in a frame whose instruction has the origins origins: the
+# locals its own body declares (an inline expansion's locals are in its own frame).
+pub F frame_locals_of(s: *Query, owner: *VFunction, origins: *Vec[Origin], rule: FrameRule, rbp: u64) -> *JArr:
+	if !is_body_frame(rule):
+		ret null
+	if origins.len > 0 && (origins.data[0]).role == ORIGIN_PROLOGUE:
+		ret null
+	let at = NodeRef::NIL
+	if origins.len > 0 && (origins.data[0]).node != null:
+		at = query_owner_of(s, (origins.data[0]).node.token)
+	let locals = jarr_new(s.arena)
+	let i: isize = 0
+	while i < owner.locals.len:
+		let local = owner.locals.data[i]
+		i = i + 1
+		if slen(local.name) == 0:
+			continue
+		let decl = query_owner_of(s, local.token)
+		let entry = jobj_new(s.arena)
+		jobj_set(entry, "name", jstr(local.name))
+		jobj_set(entry, "type", jstr(trim_nul_text(vd_type_name(s.arena, local.typ))))
+		jobj_set(entry, "size", jint(cvt(i64, unqualified(local.typ).size)))
+		if local.slot == 0:
+			# The optimized code keeps no slot for a local it never reads or writes.
+			jobj_set(entry, "optimized_out", jbool(true))
+		else:
+			jobj_set(entry, "location", jstr(str_cat3(s.arena, "[rbp-", itoa(s.arena, local.slot), "]")))
+			if rbp != 0:
+				jobj_set(entry, "address", jstr(str_cat(s.arena, "0x", utoa_hex(s.arena, rbp - cvt(u64, local.slot)))))
+		if !is_nil_node(decl):
+			jobj_set(entry, "at", jstr(query_where(s.arena, decl)))
+		jobj_set(entry, "in_scope", jbool(in_scope(s, decl, at)))
+		let lv = jobj_val_of(entry)
+		vec_push(&locals.items, &lv)
+	ret locals
+
+# in_scope reports whether the local declared by decl is visible at node at: parameters always, a let or
+# storage once a later statement of its block, or something inside one, runs (inScope).
+pub F in_scope(s: *Query, decl: NodeRef, at: NodeRef) -> bool:
+	match decl:
+		case NodeRef::PARAM(x):
+			ret true
+		else:
+			# Nothing to do.
+	let dl = Link{parent: NodeRef::NIL, field: 0, index: 0}
+	if !parent_link(s, decl, &dl) || is_nil_node(at):
+		ret false
+	let cur = at
+	while !is_nil_node(cur):
+		let p = Link{parent: NodeRef::NIL, field: 0, index: 0}
+		if !parent_link(s, cur, &p):
+			ret false
+		if node_ptr(p.parent) == node_ptr(dl.parent) && p.field == dl.field:
+			ret p.index > dl.index
+		cur = p.parent
+	ret false
+
+# locate answers which nodes the instruction at a code position was made from, and the frame there (locate).
+pub F query_locate(s: *Query, r: *JObj, out: **JObj) -> Err:
+	let d: *QueryDebug = null
+	let e = debug_info(s, r, &d)
+	if err_is(e):
+		*out = null
+		ret e
+	let offset: isize = 0
+	let base: u64 = 0
+	let e2 = text_offset(s, d, r, &offset, &base)
+	if err_is(e2):
+		*out = null
+		ret e2
+	let index = info_instruction_at(d.info, offset)
+	if index < 0:
+		*out = null
+		ret qfail(s.arena, "NO_CODE", str_cat(s.arena, "no instruction at .text offset ", itoa(s.arena, offset)))
+	let ins = d.info.program.machine.data[index]
+	let line = d.info.lines.data[index]
+	let o = jobj_new(s.arena)
+	jobj_set(o, "text_offset", jint(cvt(i64, line.offset)))
+	jobj_set(o, "instruction", jstr(info_spelling(s.arena, d.info, index)))
+	if base != 0:
+		jobj_set(o, "address", jstr(str_cat(s.arena, "0x", utoa_hex(s.arena, base + cvt(u64, line.offset)))))
+	let origins = jarr_new(s.arena)
+	let k: isize = 0
+	while k < ins.origins.len:
+		let og = ins.origins.data[k]
+		k = k + 1
+		let ov = query_origin(s, og)
+		vec_push(&origins.items, &ov)
+	jobj_set(o, "origins", jarr_val(origins))
+	let df = info_function_at(d.info, index)
+	if df == null:
+		*out = o
+		ret err_none()
+	let start = (d.info.lines.data[first_instruction(d, df)]).offset
+	jobj_set(o, "function", jstr(df.function.name))
+	jobj_set(o, "function_offset", jint(cvt(i64, line.offset - start)))
+	let rule = frame_rule_at(df, index)
+	let frame = jobj_new(s.arena)
+	jobj_set(frame, "cfa", jstr(frame_rule_string(s.arena, rule)))
+	jobj_set(frame, "return_address", jstr("[CFA-8]"))
+	jobj_set(frame, "caller_rsp", jstr("CFA"))
+	if rule.saved_rbp:
+		jobj_set(frame, "caller_rbp", jstr("[CFA-16]"))
+	else:
+		jobj_set(frame, "caller_rbp", jstr("rbp"))
+	let locals = frame_locals(s, df, index, rule, 0)
+	if locals != null:
+		jobj_set(frame, "locals", jarr_val(locals))
+	jobj_set(o, "frame", jobj_val(frame))
+	*out = o
+	ret err_none()
+
+# instructions lists the instructions made from a node and the nodes inside it, or the fates of those
+# nodes when there are none (instructions).
+pub F query_instructions(s: *Query, r: *JObj, out: **JObj) -> Err:
+	let target = NodeRef::NIL
+	let e = query_subject(s, r, &target)
+	if err_is(e):
+		*out = null
+		ret e
+	let d: *QueryDebug = null
+	let e2 = debug_info(s, r, &d)
+	if err_is(e2):
+		*out = null
+		ret e2
+	let base: u64 = 0
+	if slen(req_str(s.arena, r, "binary")) != 0:
+		let e3 = binary_base(s.arena, d, r, &base)
+		if err_is(e3):
+			*out = null
+			ret e3
+	let function_name = str_empty()
+	let is_func = false
+	match target:
+		case NodeRef::DECL(dd):
+			match dd:
+				case AstDecl::FUNC(x):
+					is_func = true
+					function_name = x.name.data
+				else:
+					# Nothing to do.
+		else:
+			# Nothing to do.
+	let limit = req_number(r, "limit", 200)
+	let list = jarr_new(s.arena)
+	let total: isize = 0
+	let index: isize = 0
+	while index < d.info.program.machine.len:
+		let ins = d.info.program.machine.data[index]
+		let line = d.info.lines.data[index]
+		if line.encoded == null:
+			index = index + 1
+			continue
+		let k: isize = 0
+		while k < ins.origins.len:
+			let o = ins.origins.data[k]
+			k = k + 1
+			let own_frame = o.node == null && o.function != null && is_func && str_eq(o.function.name, function_name)
+			let inside_ok = false
+			if o.node != null:
+				inside_ok = query_inside(s, query_owner_of(s, o.node.token), target)
+			if !own_frame && (o.node == null || !inside_ok):
+				continue
+			total = total + 1
+			if list.items.len < limit:
+				let entry = jobj_new(s.arena)
+				jobj_set(entry, "text_offset", jint(cvt(i64, line.offset)))
+				jobj_set(entry, "instruction", jstr(info_spelling(s.arena, d.info, index)))
+				let oo = origin_object_with_context(s, o)
+				let ok2: isize = 0
+				while ok2 < oo.keys.len:
+					let key = oo.keys.data[ok2]
+					if !str_eq(key, "text"):
+						jobj_set(entry, key, oo.vals.data[ok2])
+					ok2 = ok2 + 1
+				let df = info_function_at(d.info, index)
+				if df != null:
+					jobj_set(entry, "function", jstr(df.function.name))
+					let fst = (d.info.lines.data[first_instruction(d, df)]).offset
+					jobj_set(entry, "function_offset", jint(cvt(i64, line.offset - fst)))
+				if base != 0:
+					jobj_set(entry, "address", jstr(str_cat(s.arena, "0x", utoa_hex(s.arena, base + cvt(u64, line.offset)))))
+				let lv = jobj_val_of(entry)
+				vec_push(&list.items, &lv)
+			break
+		index = index + 1
+	let reply = jobj_new(s.arena)
+	jobj_set(reply, "at", jstr(query_where(s.arena, target)))
+	jobj_set(reply, "instructions", jarr_val(list))
+	if total > list.items.len:
+		jobj_set(reply, "total", jint(cvt(i64, total)))
+	if total == 0:
+		let reasons: Vec[Str] = vec_new(s.arena, cvt(isize, sizeof(Str)))
+		let fi: isize = 0
+		while fi < d.info.fates.count:
+			let fnode = *ptrcast(**Node, tab_key_at(&d.info.fates, fi))
+			let fate = *ptrcast(*Str, tab_val_at(&d.info.fates, fi))
+			fi = fi + 1
+			if query_inside(s, query_owner_of(s, fnode.token), target):
+				if !str_list_has(&reasons, fate):
+					vec_push(&reasons, &fate)
+		sort_strings(&reasons)
+		let fates_arr = jarr_new(s.arena)
+		let ri: isize = 0
+		while ri < reasons.len:
+			let fv = jstr(reasons.data[ri])
+			vec_push(&fates_arr.items, &fv)
+			ri = ri + 1
+		jobj_set(reply, "fates", jarr_val(fates_arr))
+	*out = reply
+	ret err_none()
+
+# sort_strings sorts strings in byte order (sort.Strings).
+pub F sort_strings(list: *Vec[Str]):
+	let a: isize = 1
+	while a < list.len:
+		let cur = list.data[a]
+		let j = a
+		while j > 0 && str_cmp(list.data[j - 1], cur) > 0:
+			list.data[j] = list.data[j - 1]
+			j = j - 1
+		list.data[j] = cur
+		a = a + 1
+	ret
+
+# origin_object_with_context is origin(o) with the context key when it is not 0 (origin).
+pub F origin_object_with_context(s: *Query, o: Origin) -> *JObj:
+	let out = jobj_new(s.arena)
+	jobj_set(out, "role", jstr(origin_role_name(o.role)))
+	if o.context != 0:
+		jobj_set(out, "context", jint(cvt(i64, o.context)))
+	if o.node == null:
+		ret out
+	let node = query_owner_of(s, o.node.token)
+	if !is_nil_node(node):
+		jobj_set(out, "at", jstr(query_where(s.arena, node)))
+		jobj_set(out, "kind", jstr(kind_name(node)))
+		jobj_set(out, "text", jstr(clip(s.arena, node_code(s.arena, node), 100)))
+	ret out

@@ -1,0 +1,14 @@
+# Spec: SPEC-flow-defer
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: defer, while, break
+# Focus: break in a defer body cannot leave a while outside the body.
+# Pair: ok-1.scarp
+unit spec_example
+
+F main() -> i32 export "main":
+	while true:
+		defer:
+			break
+	ret 0

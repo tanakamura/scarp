@@ -1,0 +1,644 @@
+unit
+
+# The compile cache, stage A (docs/implementation_note/scarpc_v1_fastcompile_design.md, "compile cache").
+# A Body records every value it reads as (key, fingerprint): its own function, the type declarations, the
+# body of each callee it expands inline, and the outcome of each name it looks up (vhere). Plan compares a
+# saved record with the fingerprints of the program now; a function whose record still holds is green, and
+# its saved fragment replaces its Body. Parse, Structure, Resolve and the fingerprints are computed each time; a
+# source whose text was read whole without an error before (a mark under parsed/) is read lazily: its functions'
+# bodies are parsed only when a Body or an inline expansion needs them (vfunction_body).
+#
+#   <cache dir>/objects/ab/abcd...   a fragment (cache_encode), named by the hash of its bytes
+#   <cache dir>/graphs/0123...       a program's records: the hash of the compiler, the target and the entry
+#   <cache dir>/parsed/0123...       a mark: a source text, by its hash, that parsed without an error
+#
+# The graph is text: "function KEY BLOB N BYTES" and N lines "KEY<tab>FP" of BYTES bytes in all. A missing or damaged file only makes
+# functions red. Files are written to a temporary name and renamed, so a reader never sees half of one.
+
+F mkdir_c(path: *const u8, mode: u32) -> i32 extern "mkdir"
+# The text the fingerprints are made of.
+
+# fp_type writes a type: kinds, names with their modules, and the types it is made of; a record or an
+# enum by its identity only (its content is in cache_types_fp).
+pub F fp_type(mem: *Arena, b: *Buf, ty: *Type):
+	if ty == null:
+		buf_str(b, "?")
+		ret
+	buf_str(b, "(")
+	buf_str(b, itoa(mem, ty.kind))
+	buf_str(b, " ")
+	buf_str(b, ty.name)
+	if ty.owner != null:
+		buf_str(b, "@")
+		buf_str(b, vmodule_path(mem, ty.owner))
+	buf_str(b, " a")
+	buf_str(b, itoa(mem, ty.attributes))
+	if ty.array_count != null:
+		buf_str(b, " n")
+		buf_str(b, ty.array_count.data)
+	if ty.kind != TYPE_RECORD:
+		if ty.target != null && ty.target != ty:
+			buf_str(b, " ")
+			fp_type(mem, b, ty.target)
+		let i: isize = 0
+		while i < ty.parameters.len:
+			buf_str(b, " p")
+			fp_type(mem, b, ty.parameters.data[i])
+			i = i + 1
+		if ty.result != null:
+			buf_str(b, " r")
+			fp_type(mem, b, ty.result)
+	buf_str(b, ")")
+	ret
+
+# cache_types_fp is the fingerprint of every declared type: what it is made of and its layout.
+# The compiler's own bytes go in too: every record depends on the types, so a compiler that makes other code (or
+# writes its records otherwise) reuses none of another's.
+pub F cache_types_fp(p: *VProgram) -> Fp:
+	let b = buf_new(p.lasting)
+	let image = str_empty()
+	let scratch = arena_new(MEM_TASK)
+	if err_is(read_file(scratch, "/proc/self/exe", &image)):
+		fatal("cache: the compiler cannot read its own executable (/proc/self/exe)")
+	buf_str(&b, fp_hex(p.lasting, fp_of(image)))
+	arena_free(scratch)
+	let i: isize = 0
+	while i < p.types.len:
+		let ty = p.types.data[i]
+		i = i + 1
+		fp_type(p.lasting, &b, ty)
+		buf_str(&b, " v")
+		buf_str(&b, itoa(p.lasting, ty.visible))
+		buf_str(&b, " s")
+		buf_str(&b, itoa(p.lasting, ty.size))
+		buf_str(&b, " al")
+		buf_str(&b, itoa(p.lasting, ty.alignment))
+		buf_str(&b, " tp")
+		buf_str(&b, itoa(p.lasting, ty.type_params.len))
+		if ty.enum_type:
+			buf_str(&b, " enum")
+		if ty.union:
+			buf_str(&b, " union")
+		if ty.canonical != null && ty.canonical != ty:
+			buf_str(&b, " =")
+			fp_type(p.lasting, &b, ty.canonical)
+		let f: isize = 0
+		while f < ty.record_fields.len:
+			let field = ty.record_fields.data[f]
+			f = f + 1
+			buf_str(&b, " f")
+			buf_str(&b, field.name)
+			fp_type(p.lasting, &b, field.type_ref)
+		let v: isize = 0
+		while v < ty.variants.len:
+			let variant = ty.variants.data[v]
+			v = v + 1
+			buf_str(&b, " c")
+			buf_str(&b, variant.name)
+			fp_type(p.lasting, &b, variant.type_ref)
+		buf_str(&b, "\n")
+	ret fp_of(buf_text(&b))
+
+pub F function_text(mem: *Arena, f: *VFunction) -> Str:
+	let b = buf_new(mem)
+	buf_str(&b, "F ")
+	buf_str(&b, function_key(mem, f))
+	buf_str(&b, " ")
+	buf_str(&b, f.label)
+	buf_str(&b, " e")
+	buf_str(&b, f.export_symbol)
+	buf_str(&b, " x")
+	buf_str(&b, f.extern_symbol)
+	buf_str(&b, " v")
+	buf_str(&b, itoa(mem, f.visible))
+	buf_str(&b, " i")
+	buf_str(&b, itoa(mem, f.id))
+	buf_str(&b, " a")
+	buf_str(&b, itoa(mem, f.attributes))
+	buf_str(&b, " tp")
+	buf_str(&b, itoa(mem, f.type_params.len))
+	buf_str(&b, " ")
+	fp_type(mem, &b, f.signature)
+	ret buf_text(&b)
+
+# function_body_fp is the fingerprint of a function: its resolved signature (function_text) and the text of its F
+# up to the end of its body's last token, which a lazy source gives without parsing the body.
+pub F function_body_fp(mem: *Arena, f: *VFunction) -> Fp:
+	let b = buf_new(mem)
+	buf_str(&b, function_text(mem, f))
+	let d = f.decl
+	if d != null:
+		let last: isize = 0
+		body_extent(d.source.data, d.body_start, &last)
+		buf_str(&b, "\n")
+		buf_str(&b, str_sub(d.source.data, d.token.offset, last))
+	ret fp_of(buf_text(&b))
+
+pub F constant_text(p: *VProgram, c: *VConstant) -> Str:
+	let b = buf_new(p.lasting)
+	buf_str(&b, "C ")
+	buf_str(&b, vmodule_path(p.lasting, c.owner))
+	buf_str(&b, "::")
+	buf_str(&b, c.name)
+	buf_str(&b, " v")
+	buf_str(&b, itoa(p.lasting, c.visible))
+	if c.untyped:
+		buf_str(&b, " untyped")
+	# A C without a type keeps its value as its literal only.
+	if c.initializer != null:
+		buf_str(&b, " =")
+		buf_str(&b, c.initializer.data)
+	buf_str(&b, " b")
+	buf_hex(&b, c.bits)
+	buf_str(&b, " i")
+	buf_str(&b, itoa(p.lasting, vaconstant_index(p, c)))
+	buf_str(&b, " ")
+	fp_type(p.lasting, &b, c.typ)
+	ret buf_text(&b)
+
+pub F external_text(p: *VProgram, v: *VExternalData) -> Str:
+	let b = buf_new(p.lasting)
+	buf_str(&b, "V ")
+	buf_str(&b, vmodule_path(p.lasting, v.owner))
+	buf_str(&b, "::")
+	buf_str(&b, v.name)
+	buf_str(&b, " v")
+	buf_str(&b, itoa(p.lasting, v.visible))
+	buf_str(&b, " s")
+	buf_str(&b, v.symbol)
+	if v.defined:
+		buf_str(&b, " defined")
+	if v.exported:
+		buf_str(&b, " exported")
+	if v.initializer != null:
+		buf_str(&b, " =")
+		buf_str(&b, v.initializer.data)
+	buf_str(&b, " b")
+	buf_hex(&b, v.bits)
+	let i: isize = 0
+	while i < p.external_data.len:
+		if p.external_data.data[i] == v:
+			buf_str(&b, " i")
+			buf_str(&b, itoa(p.lasting, i))
+		i = i + 1
+	buf_str(&b, " ")
+	fp_type(p.lasting, &b, v.typ)
+	ret buf_text(&b)
+
+# lookup_fp is the fingerprint of the outcome of a lookup (vhere): private, absent, or what it found.
+pub F lookup_fp(p: *VProgram, e: Err, found: *VDeclaration) -> Fp:
+	if err_is(e):
+		ret fp_of("private")
+	if found == null:
+		ret fp_of("absent")
+	if found.function != null:
+		ret fp_of(function_text(p.lasting, found.function))
+	if found.type_ref != null:
+		let b = buf_new(p.lasting)
+		buf_str(&b, "T ")
+		fp_type(p.lasting, &b, found.type_ref)
+		ret fp_of(buf_text(&b))
+	if found.value != null:
+		if found.value.constant != null:
+			ret fp_of(constant_text(p, found.value.constant))
+		if found.value.external_data != null:
+			ret fp_of(external_text(p, found.value.external_data))
+	if found.module != null:
+		ret fp_of(str_cat3(p.lasting, "M ", vmodule_path(p.lasting, found.module), str_cat(p.lasting, " v", itoa(p.lasting, found.module.visible))))
+	ret fp_of("unknown")
+
+pub F lookup_key(mem: *Arena, from: *VModule, owner: *VModule, space: isize, name: Str) -> Str:
+	let b = buf_new(mem)
+	buf_str(&b, "lookup|")
+	buf_str(&b, vmodule_path(mem, from))
+	buf_str(&b, "|")
+	buf_str(&b, vmodule_path(mem, owner))
+	buf_str(&b, "|")
+	buf_str(&b, itoa(mem, space))
+	buf_str(&b, "|")
+	buf_str(&b, name)
+	ret buf_text(&b)
+
+# cache_note records that the Body checking in p read key with fingerprint fp; nothing when p records
+# nothing (no cache, or not in a Body).
+pub F cache_note(p: *VProgram, key: Str, fp: Fp):
+	if p.deps == null:
+		ret
+	let value = fp
+	table_put_str(p.deps, key, ptrcast(*u8, &value))
+	ret
+
+# cache_note_lookup records the outcome of a lookup (called by vhere).
+pub F cache_note_lookup(p: *VProgram, from: *VModule, owner: *VModule, space: isize, name: Str, e: Err, found: *VDeclaration):
+	if p.deps == null:
+		ret
+	# A name looked up again finds what it found before: the first outcome is the one recorded.
+	let key = lookup_key(p.lasting, from, owner, space, name)
+	if table_get_str(p.deps, key) != null:
+		ret
+	cache_note(p, key, lookup_fp(p, e, found))
+	ret
+
+# cache_note_body records the body of a callee that the Body expands inline.
+pub F cache_note_body(p: *VProgram, callee: *VFunction):
+	if p.deps == null:
+		ret
+	cache_note(p, str_cat(p.lasting, "body|", function_key(p.lasting, callee)), callee.body_fp)
+	ret
+
+# The current fingerprint of a key, for Plan's comparison.
+
+# CacheState is what Plan knows of the cache: the program's fingerprints and the saved records.
+pub R CacheState:
+	dir: Str
+	graph_path: Str
+	types_fp: Fp
+	functions: Table
+	modules: Table
+	records: Table
+
+# CacheRecord is the saved record of one function: its fragment and what its Body read.
+pub R CacheRecord:
+	key: Str
+	blob: Str
+	keys: Vec[Str]
+	fps: Vec[Fp]
+	text: Str
+	deps: Str
+	count: isize
+	parsed: bool
+
+# cache_current_fp is the fingerprint of key now; memo keeps those made, and lookups are done again in s, a
+# context of the program that records nothing.
+pub F cache_current_fp(c: *CacheState, key: Str, memo: *Table, s: *VProgram) -> Fp:
+	let known = table_get_str(memo, key)
+	if known != null:
+		ret *ptrcast(*Fp, known)
+	let fp = cache_fp_now(c, key, s)
+	table_put_str(memo, key, ptrcast(*u8, &fp))
+	ret fp
+
+pub F cache_fp_now(c: *CacheState, key: Str, s: *VProgram) -> Fp:
+	if str_eq(key, "types"):
+		ret c.types_fp
+	let parts = str_split(s.lasting, key, "|")
+	let kind = parts.data[0]
+	if (str_eq(kind, "self") || str_eq(kind, "body")) && parts.len == 2:
+		let f = table_get_str(&c.functions, parts.data[1])
+		if f == null:
+			ret fp_of("absent")
+		ret (*ptrcast(**VFunction, f)).body_fp
+	if str_eq(kind, "lookup") && parts.len == 5:
+		let from = table_get_str(&c.modules, parts.data[1])
+		let owner = table_get_str(&c.modules, parts.data[2])
+		if from == null || owner == null:
+			ret fp_of("nomodule")
+		let space: u64 = 0
+		parse_u64_text(parts.data[3], &space)
+		let found: *VDeclaration = null
+		let e = vhere_find(s, *ptrcast(**VModule, from), *ptrcast(**VModule, owner), parts.data[4], cvt(isize, space), null, &found)
+		ret lookup_fp(s, e, found)
+	ret fp_of("unknown key")
+
+pub F parse_u64_text(s: Str, out: *u64) -> bool:
+	let v: u64 = 0
+	let i: usize = 0
+	if s.len == 0:
+		ret false
+	while i < s.len:
+		let c = cvt(u64, s[i])
+		if c < 48 || c > 57:
+			ret false
+		v = v * 10 + c - 48
+		i = i + 1
+	*out = v
+	ret true
+
+# cache_green reports whether a record holds for the program now.
+pub F cache_green(c: *CacheState, r: *CacheRecord, memo: *Table, s: *VProgram) -> bool:
+	if !cache_record_parse(s.lasting, r):
+		ret false
+	let i: isize = 0
+	while i < r.keys.len:
+		if !fp_eq(cache_current_fp(c, r.keys.data[i], memo, s), r.fps.data[i]):
+			ret false
+		i = i + 1
+	ret true
+
+# Files.
+
+pub F cache_mkdir(mem: *Arena, path: Str):
+	mkdir_c(cstr(mem, path), 493)
+	ret
+
+pub F cache_blob_path(mem: *Arena, dir: Str, name: Str) -> Str:
+	ret path_join(mem, path_join(mem, path_join(mem, dir, "objects"), str_sub(name, 0, 2)), name)
+
+# cache_put_blob saves a fragment's bytes under the hash of the bytes and returns the name.
+pub F cache_put_blob(mem: *Arena, dir: Str, bytes: Str, tag: isize) -> Str:
+	let name = fp_hex(mem, fp_of(bytes))
+	cache_mkdir(mem, path_join(mem, path_join(mem, dir, "objects"), str_sub(name, 0, 2)))
+	write_file_atomic(mem, cache_blob_path(mem, dir, name), bytes, tag)
+	ret name
+
+# cache_get_blob reads a saved fragment; an empty result when it is missing or its bytes are not those
+# its name says.
+pub F cache_get_blob(mem: *Arena, dir: Str, name: Str) -> Str:
+	let bytes = str_empty()
+	if err_is(read_file(mem, cache_blob_path(mem, dir, name), &bytes)):
+		ret str_empty()
+	if !str_eq(fp_hex(mem, fp_of(bytes)), name):
+		ret str_empty()
+	ret bytes
+
+# cache_graph_path names the graph of the program whose entry is entry, for this compiler.
+pub F cache_graph_path(mem: *Arena, dir: Str, entry: Str) -> Str:
+	let exe = str_empty()
+	read_file(mem, "/proc/self/exe", &exe)
+	let canonical = entry
+	realpath(mem, entry, &canonical)
+	let b = buf_new(mem)
+	buf_str(&b, fp_hex(mem, fp_of(exe)))
+	buf_str(&b, " x86_64-linux-elf ")
+	buf_str(&b, canonical)
+	ret path_join(mem, path_join(mem, dir, "graphs"), fp_hex(mem, fp_of(buf_text(&b))))
+
+# cache_read_graph reads the saved records, keyed by function. A record's dependencies are parsed when its function
+# is compared (cache_record_parse, in its Body); its text is written again as it was when it still holds.
+pub F cache_read_graph(mem: *Arena, path: Str) -> Table:
+	let records = table_new(mem, 1, 16, 8)
+	let text = str_empty()
+	if err_is(read_file(mem, path, &text)):
+		ret records
+	let header = "scarpc-cache-graph 2\n"
+	if !str_has_prefix(text, header):
+		ret records
+	let n = slen(text)
+	let at = slen(header)
+	while at < n:
+		let start = at
+		let end = at
+		while end < n && text[cvt(usize, end)] != 10:
+			end = end + 1
+		at = end + 1
+		let head = str_split(mem, str_sub(text, start, end), " ")
+		if head.len != 5 || !str_eq(head.data[0], "function"):
+			break
+		let count: u64 = 0
+		let bytes: u64 = 0
+		if !parse_u64_text(head.data[3], &count) || !parse_u64_text(head.data[4], &bytes) || at + cvt(isize, bytes) > n:
+			break
+		let r = ptrcast(*CacheRecord, arena_alloc(mem, sizeof(CacheRecord)))
+		r.key = head.data[1]
+		r.blob = head.data[2]
+		r.count = cvt(isize, count)
+		r.deps = str_sub(text, at, at + cvt(isize, bytes))
+		at = at + cvt(isize, bytes)
+		r.text = str_sub(text, start, at)
+		table_put_str(&records, r.key, ptrcast(*u8, &r))
+	ret records
+
+# cache_record_parse reads the dependencies of a record: count lines "KEY<tab>FP"; false when they are not.
+pub F cache_record_parse(mem: *Arena, r: *CacheRecord) -> bool:
+	if r.parsed:
+		ret true
+	r.keys = vec_new(mem, cvt(isize, sizeof(Str)))
+	r.fps = vec_new(mem, cvt(isize, sizeof(Fp)))
+	vec_reserve(&r.keys, r.count)
+	vec_reserve(&r.fps, r.count)
+	let n = slen(r.deps)
+	let at: isize = 0
+	while at < n:
+		let end = at
+		let tab: isize = -1
+		while end < n && r.deps[cvt(usize, end)] != 10:
+			if r.deps[cvt(usize, end)] == 9:
+				tab = end
+			end = end + 1
+		if tab < 0:
+			ret false
+		let key = str_sub(r.deps, at, tab)
+		let fp = fp_parse(str_sub(r.deps, tab + 1, end))
+		vec_push(&r.keys, &key)
+		vec_push(&r.fps, &fp)
+		at = end + 1
+	if r.keys.len != r.count:
+		ret false
+	r.parsed = true
+	ret true
+
+# cache_record_text writes a record: "function KEY BLOB N BYTES", then N lines "KEY<tab>FP" of BYTES bytes.
+pub F cache_record_text(mem: *Arena, b: *Buf, key: Str, blob: Str, deps: *Table):
+	let lines = buf_new(mem)
+	let i: isize = 0
+	while i < deps.count:
+		buf_str(&lines, *ptrcast(*Str, offset(deps.keys, i * deps.keysize)))
+		buf_str(&lines, "\t")
+		let fp = *ptrcast(*Fp, offset(deps.vals, i * deps.valsize))
+		hex16(&lines, fp.a)
+		hex16(&lines, fp.b)
+		buf_str(&lines, "\n")
+		i = i + 1
+	buf_str(b, "function ")
+	buf_str(b, key)
+	buf_str(b, " ")
+	buf_str(b, blob)
+	buf_str(b, " ")
+	buf_str(b, itoa(mem, deps.count))
+	buf_str(b, " ")
+	buf_str(b, itoa(mem, lines.len))
+	buf_str(b, "\n")
+	buf_bytes_of(b, lines.data, lines.len)
+	ret
+
+# Fragments as bytes: the instructions (without their debug origins), the data, the laid-out lines with
+# their open fields, the labels and the size.
+
+# Integers are LEB128 (7 bits a byte, the high bit set on all but the last); a signed one is zigzag first,
+# so that small values of either sign take one byte.
+pub F put_u64(b: *Buf, value: u64):
+	buf_reserve(b, 10)
+	let v = value
+	while v >= 128:
+		*offset(b.data, b.len) = cvt(u8, (v & 127) | 128)
+		b.len = b.len + 1
+		v = v >> 7
+	*offset(b.data, b.len) = cvt(u8, v)
+	b.len = b.len + 1
+	ret
+
+pub F put_int(b: *Buf, v: isize):
+	let x = cvt(i64, v)
+	if x < 0:
+		put_u64(b, ((cvt(u64, 0 - (x + 1))) << 1) | 1)
+	else:
+		put_u64(b, cvt(u64, x) << 1)
+	ret
+
+pub F put_str(b: *Buf, s: Str):
+	put_u64(b, s.len)
+	buf_bytes_of(b, s.data, cvt(isize, s.len))
+	ret
+
+pub F put_operand(b: *Buf, o: *Operand):
+	if o == null:
+		buf_byte(b, 0)
+		ret
+	buf_byte(b, 1)
+	put_int(b, o.kind)
+	put_int(b, o.reg)
+	put_int(b, o.width)
+	put_int(b, cvt(isize, o.displacement))
+	put_str(b, o.name)
+	put_int(b, o.family)
+	put_u64(b, o.first)
+	put_int(b, o.second)
+	put_int(b, o.index)
+	put_int(b, o.scale)
+	put_operand(b, o.reference)
+	ret
+
+pub F cache_encode(mem: *Arena, f: *CodeFragment) -> Str:
+	let b = buf_new(mem)
+	put_str(&b, "scarpc-fragment 2")
+	put_str(&b, buf_text(&f.code))
+	put_int(&b, f.relocs.len)
+	let i: isize = 0
+	while i < f.relocs.len:
+		let reloc = &f.relocs.data[i]
+		i = i + 1
+		put_int(&b, reloc.at)
+		put_str(&b, reloc.target)
+		if reloc.plt:
+			buf_byte(&b, 1)
+		else:
+			buf_byte(&b, 0)
+		put_int(&b, reloc.distance)
+	put_int(&b, f.labels.len)
+	i = 0
+	while i < f.labels.len:
+		let label = &f.labels.data[i]
+		i = i + 1
+		put_str(&b, label.name)
+		put_int(&b, label.at)
+	put_int(&b, f.symbols.len)
+	i = 0
+	while i < f.symbols.len:
+		let symbol = &f.symbols.data[i]
+		i = i + 1
+		put_int(&b, symbol.kind)
+		put_str(&b, symbol.a)
+		put_str(&b, symbol.b)
+	put_int(&b, f.strings.len)
+	i = 0
+	while i < f.strings.len:
+		let data = &f.strings.data[i]
+		i = i + 1
+		put_str(&b, data.name)
+		put_str(&b, data.bytes)
+		put_int(&b, data.align)
+	ret buf_text(&b)
+
+# Reader reads cache_encode's bytes; ok turns false at the first short read.
+pub R Reader:
+	data: Str
+	at: usize
+	ok: bool
+
+pub F get_u64(r: *Reader) -> u64:
+	let v: u64 = 0
+	let shift: u64 = 0
+	while true:
+		if r.at >= r.data.len || shift > 63:
+			r.ok = false
+			ret 0
+		let c = cvt(u64, r.data[r.at])
+		r.at = r.at + 1
+		v = v | ((c & 127) << shift)
+		if c < 128:
+			break
+		shift = shift + 7
+	ret v
+
+pub F get_int(r: *Reader) -> isize:
+	let z = get_u64(r)
+	if z & 1 != 0:
+		ret cvt(isize, 0 - cvt(i64, z >> 1) - 1)
+	ret cvt(isize, cvt(i64, z >> 1))
+
+pub F get_byte(r: *Reader) -> u8:
+	if r.at >= r.data.len:
+		r.ok = false
+		ret 0
+	let v = r.data[r.at]
+	r.at = r.at + 1
+	ret v
+
+pub F get_str(r: *Reader) -> Str:
+	let n = get_u64(r)
+	if !r.ok || r.at + n > r.data.len:
+		r.ok = false
+		ret str_empty()
+	let s = subslice(r.data, r.at, r.at + n)
+	r.at = r.at + n
+	ret s
+
+pub F get_operand(mem: *Arena, r: *Reader) -> *Operand:
+	if get_byte(r) == 0:
+		ret null
+	let o = ptrcast(*Operand, arena_alloc(mem, sizeof(Operand)))
+	o.kind = get_int(r)
+	o.reg = get_int(r)
+	o.width = get_int(r)
+	o.displacement = cvt(i64, get_int(r))
+	o.name = get_str(r)
+	o.family = get_int(r)
+	o.first = get_u64(r)
+	o.second = get_int(r)
+	o.index = get_int(r)
+	o.scale = get_int(r)
+	o.reference = get_operand(mem, r)
+	ret o
+
+# cache_decode makes the fragment of cache_encode's bytes; false when they are not one. A saved fragment has no
+# text view: the cache serves only builds that write the object.
+pub F cache_decode(mem: *Arena, bytes: Str, out: *CodeFragment) -> bool:
+	let r = Reader{data: bytes, at: 0, ok: true}
+	if !str_eq(get_str(&r), "scarpc-fragment 2"):
+		ret false
+	let f = zero(CodeFragment)
+	f.code = buf_new(mem)
+	f.relocs = vec_new(mem, cvt(isize, sizeof(Relocation)))
+	f.labels = vec_new(mem, cvt(isize, sizeof(TextLabel)))
+	f.symbols = vec_new(mem, cvt(isize, sizeof(TextSymbol)))
+	f.strings = vec_new(mem, cvt(isize, sizeof(TextData)))
+	let code = get_str(&r)
+	buf_bytes_of(&f.code, code.data, cvt(isize, code.len))
+	let n = get_int(&r)
+	let i: isize = 0
+	while r.ok && i < n:
+		let reloc = Relocation{at: get_int(&r), target: get_str(&r), plt: get_byte(&r) == 1, distance: get_int(&r), callee: 0, string: 0, rodata: 0}
+		vec_push(&f.relocs, &reloc)
+		i = i + 1
+	n = get_int(&r)
+	i = 0
+	while r.ok && i < n:
+		let label = TextLabel{name: get_str(&r), at: get_int(&r)}
+		vec_push(&f.labels, &label)
+		i = i + 1
+	n = get_int(&r)
+	i = 0
+	while r.ok && i < n:
+		let symbol = TextSymbol{kind: get_int(&r), a: get_str(&r), b: get_str(&r)}
+		vec_push(&f.symbols, &symbol)
+		i = i + 1
+	n = get_int(&r)
+	i = 0
+	while r.ok && i < n:
+		let data = TextData{name: get_str(&r), bytes: get_str(&r), align: get_int(&r), at: 0}
+		vec_push(&f.strings, &data)
+		i = i + 1
+	if !r.ok || r.at != bytes.len:
+		ret false
+	*out = f
+	ret true

@@ -1,0 +1,11 @@
+# Spec: SPEC-memory-pointers
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: pointer, cvt, integer
+# Focus: No integer converts to a pointer.
+# Pair: ok-8.scarp
+unit spec_example
+
+F back(n: usize) -> *u8:
+	ret cvt(*u8, n)

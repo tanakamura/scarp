@@ -1,0 +1,31 @@
+# Spec: SPEC-call-variadic
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: call, extern, variadic, abi, literal, pointer
+# Focus: A call of an extern F with ... passes each further argument as C receives it: integers, f64 and pointers, past the registers and through a function pointer.
+# Pair: ng-2.scarp
+unit spec_example
+
+F snprintf(out: *char, size: usize, format: *const char, ...) -> i32 extern "snprintf"
+F strcmp(a: *const char, b: *const char) -> i32 extern "strcmp"
+V text: [64]char
+
+F main() -> i32 export "main":
+	let out = &text[0]
+	let small: i32 = -5
+	let half: f64 = 0.5
+	let n = snprintf(out, 64, "%d %u %ld %lu %g %s\0".data, small, cvt(u32, 7), -9, 12, half, "ok\0".data)
+	if n != 17 || strcmp(out, "-5 7 -9 12 0.5 ok\0".data) != 0:
+		ret 1
+	snprintf(out, 64, "%g %g %g %g %g %g %g %g %g %g\0".data, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, half)
+	if strcmp(out, "1 2 3 4 5 6 7 8 9 0.5\0".data) != 0:
+		ret 2
+	let f: *fn(*char, usize, *const char, ...) -> i32 = &snprintf
+	(*f)(out, 64, "%d %d %d %d %d %d %d\0".data, small, small, small, small, small, small, small)
+	if strcmp(out, "-5 -5 -5 -5 -5 -5 -5\0".data) != 0:
+		ret 3
+	(*f)(out, 64, "none\0".data)
+	if strcmp(out, "none\0".data) != 0:
+		ret 4
+	ret 0

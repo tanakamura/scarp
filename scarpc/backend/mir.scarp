@@ -1,0 +1,301 @@
+unit
+
+# Port of bootstrap/go/frontend/mir.go: machine instructions (MIR), operands and their emission.
+
+# Operand: a memory operand is [reg + (index - 1) * scale + displacement], with no index when index is 0.
+pub R Operand:
+	kind: isize
+	reg: isize
+	width: isize
+	displacement: i64
+	name: Str
+	family: isize
+	first: u64
+	second: isize
+	reference: *Operand
+	index: isize
+	scale: isize
+
+# Instruction is one MIR instruction; notes, made only for an instruction that has some, are its marks for the
+# debugger.
+pub R Instruction:
+	opcode: isize
+	left: *Operand
+	right: *Operand
+	origins: Vec[Origin]
+	frame: *FrameRule
+	notes: *Notes
+
+# Notes: the statements that begin with the instruction, and the nodes whose values are in registers after it
+# (result_regs[i] holds results[i]'s).
+pub R Notes:
+	begins: Vec[*Node]
+	results: Vec[*Node]
+	result_regs: Vec[isize]
+
+pub F instruction_notes(mem: *Arena, i: *Instruction) -> *Notes:
+	if i.notes == null:
+		i.notes = ptrcast(*Notes, arena_alloc(mem, sizeof(Notes)))
+		i.notes.begins = vec_new(mem, cvt(isize, sizeof(*Node)))
+		i.notes.results = vec_new(mem, cvt(isize, sizeof(*Node)))
+		i.notes.result_regs = vec_new(mem, cvt(isize, sizeof(isize)))
+	ret i.notes
+
+# Data is bytes of .rodata after a label, at a multiple of align.
+pub R Data:
+	label: *Operand
+	bytes: Str
+	align: isize
+
+pub C VM_OPERAND_REG: isize = 1
+pub C VM_OPERAND_XMM: isize = 2
+pub C VM_OPERAND_IMMEDIATE: isize = 3
+pub C VM_OPERAND_MEMORY: isize = 4
+pub C VM_OPERAND_SYMBOL: isize = 5
+pub C VM_OPERAND_LABEL: isize = 6
+pub C VM_OPERAND_RIP: isize = 7
+pub C VM_OPERAND_X87: isize = 8
+
+pub C VM_LABEL_TRAP: isize = 0
+pub C VM_LABEL_LOCAL: isize = 1
+pub C VM_LABEL_STRING: isize = 2
+pub C VM_LABEL_CONST: isize = 3
+pub C VM_LABEL_SUBSLICE_ZERO: isize = 4
+pub C VM_LABEL_SUBSLICE_DONE: isize = 5
+pub C VM_LABEL_USER: isize = 6
+
+pub C VM_REG_RAX: isize = 0
+pub C VM_REG_RCX: isize = 1
+pub C VM_REG_RDX: isize = 2
+pub C VM_REG_RBX: isize = 3
+pub C VM_REG_RSP: isize = 4
+pub C VM_REG_RBP: isize = 5
+pub C VM_REG_RSI: isize = 6
+pub C VM_REG_RDI: isize = 7
+pub C VM_REG_R8: isize = 8
+pub C VM_REG_R9: isize = 9
+pub C VM_REG_R10: isize = 10
+pub C VM_REG_R11: isize = 11
+pub C VM_REG_R12: isize = 12
+pub C VM_REG_R13: isize = 13
+pub C VM_REG_R14: isize = 14
+pub C VM_REG_R15: isize = 15
+
+# The opcodes, numbered as the Go iota list is (its unused slot 27 included).
+pub C VM_ADD: isize = 0
+pub C VM_ADDSD: isize = 1
+pub C VM_ADDSS: isize = 2
+pub C VM_ALIGN: isize = 3
+pub C VM_AND: isize = 4
+pub C VM_CALL: isize = 5
+pub C VM_CMP: isize = 6
+pub C VM_CQO: isize = 7
+pub C VM_DIV: isize = 8
+pub C VM_DIVSD: isize = 9
+pub C VM_DIVSS: isize = 10
+pub C VM_FUNCTION_TYPE: isize = 11
+pub C VM_GLOBAL: isize = 12
+pub C VM_IDIV: isize = 13
+pub C VM_IMUL: isize = 14
+pub C VM_JA: isize = 15
+pub C VM_JAE: isize = 16
+pub C VM_JB: isize = 17
+pub C VM_JBE: isize = 18
+pub C VM_JE: isize = 19
+pub C VM_JMP: isize = 20
+pub C VM_JNE: isize = 21
+pub C VM_JNZ: isize = 22
+pub C VM_JP: isize = 23
+pub C VM_JZ: isize = 24
+pub C VM_LABEL: isize = 25
+pub C VM_LEA: isize = 26
+pub C VM_MOV: isize = 28
+pub C VM_MOVD: isize = 29
+pub C VM_MOVQ: isize = 30
+pub C VM_MOVSX: isize = 31
+pub C VM_MOVSXD: isize = 32
+pub C VM_MOVZX: isize = 33
+pub C VM_MULSD: isize = 34
+pub C VM_MULSS: isize = 35
+pub C VM_NEG: isize = 36
+pub C VM_NOT: isize = 37
+pub C VM_OR: isize = 38
+pub C VM_PUSH: isize = 39
+pub C VM_QUAD: isize = 40
+pub C VM_REP_MOVSB: isize = 41
+pub C VM_REP_STOSB: isize = 42
+pub C VM_RET: isize = 43
+pub C VM_RODATA: isize = 44
+pub C VM_SAR: isize = 45
+pub C VM_SETA: isize = 46
+pub C VM_SETAE: isize = 47
+pub C VM_SETB: isize = 48
+pub C VM_SETBE: isize = 49
+pub C VM_SETE: isize = 50
+pub C VM_SETG: isize = 51
+pub C VM_SETGE: isize = 52
+pub C VM_SETL: isize = 53
+pub C VM_SETLE: isize = 54
+pub C VM_SETNE: isize = 55
+pub C VM_SETNP: isize = 56
+pub C VM_SETP: isize = 57
+pub C VM_SHL: isize = 58
+pub C VM_SHR: isize = 59
+pub C VM_SUB: isize = 60
+pub C VM_SUBSD: isize = 61
+pub C VM_SUBSS: isize = 62
+pub C VM_SYNTAX: isize = 63
+pub C VM_TEST: isize = 64
+pub C VM_TEXT: isize = 65
+pub C VM_UCOMISD: isize = 66
+pub C VM_UCOMISS: isize = 67
+pub C VM_UD2: isize = 68
+pub C VM_XOR: isize = 69
+pub C VM_POP: isize = 70
+pub C VM_FNSTCW: isize = 71
+pub C VM_FLDCW: isize = 72
+pub C VM_FNCLEX: isize = 73
+pub C VM_FLD: isize = 74
+pub C VM_FSTP: isize = 75
+pub C VM_FILD: isize = 76
+pub C VM_FADD: isize = 77
+pub C VM_FRNDINT: isize = 78
+pub C VM_FUCOMIP: isize = 79
+pub C VM_FISTP: isize = 80
+pub C VM_FNSTSW: isize = 81
+pub C VM_FSUB: isize = 82
+pub C VM_JGE: isize = 83
+pub C VM_JL: isize = 84
+pub C VM_JLE: isize = 85
+pub C VM_JG: isize = 86
+pub C VM_FUNCTION_NAME: isize = 87
+# VM_MFENCE is mb: a full fence of memory between threads (SPEC-memory-sharing); x86-64 has mfence for it.
+pub C VM_MFENCE: isize = 88
+# The SSE conversions: from a 64-bit integer (cvtsi2), to one (cvt by the current mode, cvtt toward zero), and
+# between the float widths.
+pub C VM_CVTSI2SD: isize = 89
+pub C VM_CVTSI2SS: isize = 90
+pub C VM_CVTSD2SI: isize = 91
+pub C VM_CVTTSD2SI: isize = 92
+pub C VM_CVTSS2SI: isize = 93
+pub C VM_CVTTSS2SI: isize = 94
+pub C VM_CVTSD2SS: isize = 95
+pub C VM_CVTSS2SD: isize = 96
+# VM_XORPS of a register with itself zeroes it: before a conversion to a float, which writes only the low part
+# of its register, so that it waits for no earlier value there.
+pub C VM_XORPS: isize = 97
+# VM_MOVAPS copies one xmm register to another: the register renaming makes such a copy, with no latency, which a movq
+# of two xmm registers is not.
+pub C VM_MOVAPS: isize = 98
+# VM_MULW and VM_IMULW multiply rax by their operand into rdx:rax, unsigned or signed (one-operand mul and imul).
+pub C VM_MULW: isize = 99
+pub C VM_IMULW: isize = 100
+
+# Register operands are never changed once made, so one operand serves every use of a register and
+# width (reg 0..15, width 0..8), in static storage; others are made each time.
+V reg_operands: [144]Operand
+
+# vm_reg_init makes every shared register operand, before any thread starts.
+pub F vm_reg_init():
+	let reg: isize = 0
+	while reg < 16:
+		let width: isize = 0
+		while width <= 8:
+			let o = &reg_operands[cvt(usize, reg * 9 + width)]
+			o.kind = VM_OPERAND_REG
+			o.reg = reg
+			o.width = width
+			width = width + 1
+		reg = reg + 1
+	ret
+
+pub F vm_reg(mem: *Arena, reg: isize, width: isize) -> *Operand:
+	let shared = reg >= 0 && reg < 16 && width >= 0 && width <= 8
+	let at: usize = 0
+	if shared:
+		at = cvt(usize, reg * 9 + width)
+		let made = &reg_operands[at]
+		if made.kind != VM_OPERAND_REG:
+			# Only before vm_reg_init, on one thread (a tool reading a program it did not build).
+			vm_reg_init()
+		ret made
+	let o = ptrcast(*Operand, arena_alloc(mem, sizeof(Operand)))
+	o.kind = VM_OPERAND_REG
+	o.reg = reg
+	o.width = width
+	ret o
+
+pub F vm_xmm(mem: *Arena, reg: isize) -> *Operand:
+	let o = ptrcast(*Operand, arena_alloc(mem, sizeof(Operand)))
+	o.kind = VM_OPERAND_XMM
+	o.reg = reg
+	ret o
+
+pub F vm_st(mem: *Arena, index: isize) -> *Operand:
+	let o = ptrcast(*Operand, arena_alloc(mem, sizeof(Operand)))
+	o.kind = VM_OPERAND_X87
+	o.reg = index
+	ret o
+
+pub F vm_imm(mem: *Arena, value: u64) -> *Operand:
+	let o = ptrcast(*Operand, arena_alloc(mem, sizeof(Operand)))
+	o.kind = VM_OPERAND_IMMEDIATE
+	o.first = value
+	ret o
+
+pub F vm_mem(mem: *Arena, base: isize, displacement: i64, width: isize) -> *Operand:
+	let o = ptrcast(*Operand, arena_alloc(mem, sizeof(Operand)))
+	o.kind = VM_OPERAND_MEMORY
+	o.reg = base
+	o.displacement = displacement
+	o.width = width
+	ret o
+
+# vm_frame is the RBP-relative slot address.
+pub F vm_frame(mem: *Arena, slot: isize, extra: isize, width: isize) -> *Operand:
+	ret vm_mem(mem, VM_REG_RBP, cvt(i64, extra) - cvt(i64, slot), width)
+
+pub F vm_symbol(mem: *Arena, name: Str) -> *Operand:
+	let o = ptrcast(*Operand, arena_alloc(mem, sizeof(Operand)))
+	o.kind = VM_OPERAND_SYMBOL
+	o.name = name
+	ret o
+
+pub F vm_label(mem: *Arena, family: isize, first: u64, second: u64) -> *Operand:
+	let o = ptrcast(*Operand, arena_alloc(mem, sizeof(Operand)))
+	o.kind = VM_OPERAND_LABEL
+	o.family = family
+	o.first = first
+	o.second = cvt(isize, second)
+	ret o
+
+pub F vm_rip(mem: *Arena, symbol: *Operand) -> *Operand:
+	let o = ptrcast(*Operand, arena_alloc(mem, sizeof(Operand)))
+	o.kind = VM_OPERAND_RIP
+	o.reference = symbol
+	ret o
+
+pub F vm_emit(context: *VProgram, opcode: isize, left: *Operand, right: *Operand):
+	let i = Instruction{opcode: opcode, left: left, right: right,
+		origins: vec_new(context.lasting, cvt(isize, sizeof(Origin))), frame: null, notes: null}
+	if context.origin != null:
+		let o = *context.origin
+		vec_push(&i.origins, &o)
+	vec_push(&context.machine, &i)
+	ret
+
+pub F vm_data(context: *VProgram, label: *Operand, text: Str):
+	let d = Data{label: label, bytes: text, align: 1}
+	vec_push(&context.rodata, &d)
+	ret
+
+# vm_quad_data adds the 8 bytes of bits after label, at a multiple of 8 (a float constant an instruction reads).
+pub F vm_quad_data(context: *VProgram, label: *Operand, bits: u64):
+	let b = zero([8]u8)
+	let k: isize = 0
+	while k < 8:
+		b[cvt(usize, k)] = cvt(u8, bits >> cvt(u64, k * 8))
+		k = k + 1
+	let d = Data{label: label, bytes: str_dup(context.lasting, []const char{len: 8, data: ptrcast(*const char, &b[0])}), align: 8}
+	vec_push(&context.rodata, &d)
+	ret

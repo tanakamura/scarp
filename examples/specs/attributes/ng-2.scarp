@@ -1,0 +1,12 @@
+# Spec: SPEC-attribute-inline
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: inline, attribute, extern
+# Focus: inline belongs to an F with a body; an extern function cannot have it.
+unit spec_example
+
+F spec_abs(v: i32) -> i32 attr(inline) extern "abs"
+
+F main() -> i32 export "main":
+	ret 0

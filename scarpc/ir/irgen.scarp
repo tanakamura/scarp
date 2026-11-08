@@ -1,0 +1,1252 @@
+unit
+
+# IR generation from checked nodes (docs/implementation_note/scarpc_v1_optimizer.md). Integer operations compute
+# in 64 bits and canonicalize to the operand's kind, operands are evaluated left to right, traps keep their order,
+# a copy reads the whole value before the copy is used. Locals and temporaries live in frame slots; an aggregate
+# value is the address of a temporary slot that holds it.
+
+# IrGen makes one function's IR. blocks are the blocks control is in, innermost last: a ret leaves those from
+# defer_floor up, a break or a continue those from loop_floor up. flags holds each defer statement's slot, whether
+# it ran in this entry of its block. inline is the inline expansion being made (its inline_id, 0 outside every
+# expansion) and expand_end the block after it.
+pub R IrGen:
+	program: *VProgram
+	function: *VFunction
+	f: *IrFunc
+	cur: *IrBlock
+	locals: Table
+	node: *Node
+	break_to: *IrBlock
+	continue_to: *IrBlock
+	sret: *IrSlot
+	blocks: Vec[*Node]
+	defer_floor: isize
+	loop_floor: isize
+	flags: Table
+	inline: isize
+	expand_end: *IrBlock
+	begins: Vec[*Node]
+
+# ig_fail stops at a checked node the backend has no code for: a compiler bug, not a program's error.
+pub F ig_fail(g: *IrGen) -> *IrValue:
+	let what = "a node"
+	if g.node != null:
+		what = str_cat3(g.program.lasting, "node kind ", itoa(g.program.lasting, g.node.kind), "")
+	fatal(str_cat3(g.program.lasting, "irgen: no code for ", what, ""))
+	ret null
+
+# ig_kind is the kind of a scalar type's register image, 0 for an aggregate and for what the backend does not
+# hold in a register yet.
+pub F ig_kind(qualified: *Type) -> isize:
+	let ty = unqualified(qualified)
+	let k = ty.kind
+	if k >= TYPE_BOOL && k <= TYPE_U64:
+		ret k
+	if k == TYPE_F64:
+		ret IK_F64
+	if k == TYPE_F32:
+		ret IK_F32
+	if k == TYPE_PTR || k == TYPE_VIEW || k == TYPE_FUNCTION:
+		ret IK_PTR
+	ret 0
+
+pub F ig_scalar(qualified: *Type) -> bool:
+	ret ig_kind(qualified) != 0
+
+pub F ig_aggregate(qualified: *Type) -> bool:
+	ret vaggregate(unqualified(qualified))
+
+# ig_value_type reports a data type the backend handles: a scalar of ig_kind, or an aggregate.
+pub F ig_value_type(qualified: *Type) -> bool:
+	ret ig_scalar(qualified) || ig_aggregate(qualified)
+
+pub F ig_size(qualified: *Type) -> isize:
+	let ty = unqualified(qualified)
+	if ty.kind == TYPE_STORAGE:
+		ty = unqualified(ty.target)
+	if ty.kind == TYPE_FUNCTION:
+		ret 8
+	ret ty.size
+
+pub F ig_align(qualified: *Type) -> isize:
+	let ty = unqualified(qualified)
+	if ty.kind == TYPE_STORAGE:
+		ty = unqualified(ty.target)
+	if ty.alignment < 1:
+		ret 1
+	ret ty.alignment
+
+# Emission.
+
+pub F ig_block(g: *IrGen):
+	if g.cur == null:
+		# Code after a jump: unreachable, kept in a block of its own.
+		g.cur = ir_block_new(g.f)
+	ret
+
+pub F ig_emit(g: *IrGen, op: isize, kind: isize) -> *IrValue:
+	ig_block(g)
+	let v = ir_value_new(g.f, op, kind)
+	v.block = g.cur
+	v.node = g.node
+	v.role = ORIGIN_CODE
+	v.ctx = g.inline
+	if g.begins.len > 0:
+		# The first value of the statements that begin here.
+		v.begins = g.begins
+		g.begins = vec_new(g.f.arena, cvt(isize, sizeof(*Node)))
+	vec_push(&g.cur.values, &v)
+	ret v
+
+pub F ig_op1(g: *IrGen, op: isize, kind: isize, a: *IrValue) -> *IrValue:
+	let v = ig_emit(g, op, kind)
+	vec_push(&v.args, &a)
+	ret v
+
+pub F ig_op2(g: *IrGen, op: isize, kind: isize, a: *IrValue, b: *IrValue) -> *IrValue:
+	let v = ig_emit(g, op, kind)
+	vec_push(&v.args, &a)
+	vec_push(&v.args, &b)
+	ret v
+
+# ig_canon is the register image of bits for kind: sign- or zero-extended from the kind's width.
+pub F ig_canon(kind: isize, bits: u64) -> u64:
+	if kind == IK_BOOL:
+		ret bits & 1
+	if kind == IK_I8:
+		ret cvt(u64, cvt(i64, cvt(i8, bits)))
+	if kind == IK_U8:
+		ret bits & 255
+	if kind == IK_I16:
+		ret cvt(u64, cvt(i64, cvt(i16, bits)))
+	if kind == IK_U16:
+		ret bits & 65535
+	if kind == IK_I32:
+		ret cvt(u64, cvt(i64, cvt(i32, bits)))
+	if kind == IK_U32:
+		ret bits & 4294967295
+	ret bits
+
+pub F ig_const(g: *IrGen, kind: isize, bits: u64) -> *IrValue:
+	let v = ig_emit(g, IR_CONST, kind)
+	v.aux = cvt(i64, ig_canon(kind, bits))
+	ret v
+
+pub F ig_slot_addr(g: *IrGen, s: *IrSlot) -> *IrValue:
+	let v = ig_emit(g, IR_SLOT_ADDR, IK_PTR)
+	v.slot = s
+	ret v
+
+pub F ig_sym_addr(g: *IrGen, sym: *Operand) -> *IrValue:
+	let v = ig_emit(g, IR_SYM_ADDR, IK_PTR)
+	v.sym = sym
+	ret v
+
+pub F ig_off(g: *IrGen, p: *IrValue, off: isize) -> *IrValue:
+	if off == 0:
+		ret p
+	let v = ig_op1(g, IR_OFF_PTR, IK_PTR, p)
+	v.aux = cvt(i64, off)
+	ret v
+
+# ig_load reads a kind's value at p + off, canonical.
+pub F ig_load(g: *IrGen, kind: isize, p: *IrValue, off: isize) -> *IrValue:
+	let v = ig_op1(g, IR_LOAD, kind, p)
+	v.aux = cvt(i64, off)
+	ret v
+
+# ig_store writes width bytes of val at p + off.
+pub F ig_store(g: *IrGen, p: *IrValue, off: isize, val: *IrValue, width: isize):
+	let v = ig_op2(g, IR_STORE, IK_VOID, p, val)
+	v.aux = cvt(i64, off)
+	v.aux2 = width
+	ret
+
+pub F ig_cmp(g: *IrGen, cc: isize, kind: isize, a: *IrValue, b: *IrValue) -> *IrValue:
+	let v = ig_op2(g, IR_CMP, IK_BOOL, a, b)
+	v.aux = cvt(i64, cc)
+	v.aux2 = kind
+	ret v
+
+# ig_trap_if traps, with the check's own trap, when c holds.
+pub F ig_trap_if(g: *IrGen, c: *IrValue):
+	let v = ig_op1(g, IR_TRAP_IF, IK_VOID, c)
+	v.role = ORIGIN_CHECK
+	ret
+
+pub F ig_jump(g: *IrGen, to: *IrBlock):
+	if g.cur == null:
+		ret
+	g.cur.kind = BK_PLAIN
+	g.cur.ctx = g.inline
+	ir_edge(g.cur, to)
+	g.cur = null
+	ret
+
+pub F ig_cond(g: *IrGen, c: *IrValue, t: *IrBlock, e: *IrBlock):
+	ig_block(g)
+	g.cur.kind = BK_IF
+	g.cur.ctx = g.inline
+	g.cur.control = c
+	ir_edge(g.cur, t)
+	ir_edge(g.cur, e)
+	g.cur = null
+	ret
+
+pub F ig_local_slot(g: *IrGen, local: *VLocal) -> *IrSlot:
+	let found = tab_get_of(&g.locals, &local)
+	if found != null:
+		ret *ptrcast(**IrSlot, found)
+	let s = ir_slot_new(g.f, ig_size(local.typ), ig_align(local.typ))
+	tab_put_of(&g.locals, &local, ptrcast(*u8, &s))
+	ret s
+
+pub F ig_temp(g: *IrGen, qualified: *Type) -> *IrValue:
+	ret ig_slot_addr(g, ir_slot_new(g.f, ig_size(qualified), ig_align(qualified)))
+
+# Aggregates.
+
+# ig_copy copies size bytes from src to dst: every piece is read before any is written, as a snapshot.
+pub F ig_copy(g: *IrGen, dst: *IrValue, src: *IrValue, size: isize):
+	if size > 64:
+		let m = ig_op2(g, IR_MEMCPY, IK_VOID, dst, src)
+		m.aux = cvt(i64, size)
+		ret
+	let pieces: Vec[*IrValue] = vec_new(g.f.arena, cvt(isize, sizeof(*IrValue)))
+	let at: isize = 0
+	while at < size:
+		let w = copy_width(size - at)
+		let piece = ig_load(g, ig_piece_kind(w), src, at)
+		vec_push(&pieces, &piece)
+		at = at + w
+	at = 0
+	let k: isize = 0
+	while at < size:
+		let w = copy_width(size - at)
+		ig_store(g, dst, at, pieces.data[k], w)
+		k = k + 1
+		at = at + w
+	ret
+
+pub F ig_piece_kind(w: isize) -> isize:
+	if w == 8:
+		ret IK_U64
+	if w == 4:
+		ret IK_U32
+	if w == 2:
+		ret IK_U16
+	ret IK_U8
+
+pub F ig_zero(g: *IrGen, dst: *IrValue, size: isize):
+	if size > 64:
+		let m = ig_op1(g, IR_MEMZERO, IK_VOID, dst)
+		m.aux = cvt(i64, size)
+		ret
+	let at: isize = 0
+	while at < size:
+		let w = copy_width(size - at)
+		ig_store(g, dst, at, ig_const(g, IK_U64, 0), w)
+		at = at + w
+	ret
+
+# ig_chunk_load is eightbyte index of the object of size bytes at p, reading only the bytes that exist
+# (vachunk_load): the low bytes first.
+pub F ig_chunk_load(g: *IrGen, p: *IrValue, size: isize, index: isize) -> *IrValue:
+	let n = vachunk_size(size, index)
+	let base = index * 8
+	if n == 8:
+		ret ig_load(g, IK_U64, p, base)
+	let value: *IrValue = null
+	let at: isize = 0
+	while at < n:
+		let w: isize = 1
+		if n - at >= 4 && at % 4 == 0:
+			w = 4
+		elif n - at >= 2 && at % 2 == 0:
+			w = 2
+		let piece = ig_load(g, ig_piece_kind(w), p, base + at)
+		if at > 0:
+			piece = ig_op2(g, IR_SHL, IK_U64, piece, ig_const(g, IK_U64, cvt(u64, at * 8)))
+		if value == null:
+			value = piece
+		else:
+			value = ig_op2(g, IR_OR, IK_U64, value, piece)
+		at = at + w
+	ret value
+
+# ig_chunk_store writes eightbyte index of value into the object of size bytes at p, only the bytes that exist.
+pub F ig_chunk_store(g: *IrGen, p: *IrValue, size: isize, index: isize, value: *IrValue):
+	let n = vachunk_size(size, index)
+	let base = index * 8
+	if n == 8:
+		ig_store(g, p, base, value, 8)
+		ret
+	let at: isize = 0
+	while at < n:
+		let w: isize = 1
+		if n - at >= 4 && at % 4 == 0:
+			w = 4
+		elif n - at >= 2 && at % 2 == 0:
+			w = 2
+		let piece = value
+		if at > 0:
+			piece = ig_op2(g, IR_SHR, IK_U64, value, ig_const(g, IK_U64, cvt(u64, at * 8)))
+		ig_store(g, p, base + at, piece, w)
+		at = at + w
+	ret
+
+# Values.
+
+# ig_load_scalar reads the data value of type ty at p; a storage type is the address itself.
+pub F ig_load_scalar(g: *IrGen, qualified: *Type, p: *IrValue) -> *IrValue:
+	let ty = unqualified(qualified)
+	if ty.kind == TYPE_STORAGE || ty.kind == TYPE_FUNCTION:
+		ret p
+	if !ig_scalar(ty):
+		ret ig_fail(g)
+	ret ig_load(g, ig_kind(ty), p, 0)
+
+# ig_store_value stores a value of type ty at p: a scalar, or the aggregate whose address val is.
+pub F ig_store_value(g: *IrGen, p: *IrValue, val: *IrValue, qualified: *Type):
+	let ty = unqualified(qualified)
+	if ig_aggregate(ty):
+		ig_copy(g, p, val, ty.size)
+		ret
+	if !ig_scalar(ty):
+		ig_fail(g)
+		ret
+	ig_store(g, p, 0, val, ig_size(ty))
+	ret
+
+# ig_observe is the value an operation sees (vaoperation_operand): through a view, the viewed value.
+pub F ig_observe(g: *IrGen, n: *Node) -> *IrValue:
+	if n.kind == NODE_AUTOVIEW:
+		let selected = as_unary(n).value
+		if unqualified(selected.type_ref).kind != TYPE_STORAGE:
+			ret ig_expr(g, selected)
+	let v = ig_expr(g, n)
+	let ty = unqualified(n.type_ref)
+	if ty.kind == TYPE_VIEW:
+		ret ig_load_scalar(g, ty.target, v)
+	ret v
+
+# ig_copy_observed is what a copy reads from source (va_copy_observed): a scalar, or the address of a fresh
+# copy of the aggregate.
+pub F ig_copy_observed(g: *IrGen, source: *Node, target: *Type) -> *IrValue:
+	if source.kind == NODE_AUTOVIEW:
+		let selected = as_unary(source).value
+		if unqualified(selected.type_ref).kind != TYPE_STORAGE:
+			# The selected value is already a fresh temporary when it is an aggregate.
+			ret ig_expr(g, selected)
+	let p = ig_expr(g, source)
+	if ig_aggregate(target):
+		let t = ig_temp(g, target)
+		ig_copy(g, t, p, ig_size(target))
+		ret t
+	ret ig_load_scalar(g, target, p)
+
+# ig_place is the address of a selected target (vaplace).
+pub F ig_place(g: *IrGen, n: *Node) -> *IrValue:
+	let saved = g.node
+	g.node = n
+	let v = ig_place_inner(g, n)
+	g.node = saved
+	ret v
+
+pub F ig_place_inner(g: *IrGen, n: *Node) -> *IrValue:
+	let kind = n.kind
+	if kind == NODE_LOCAL:
+		ret ig_slot_addr(g, ig_local_slot(g, as_local(n).local))
+	if kind == NODE_EXTERNAL:
+		ret ig_sym_addr(g, vm_symbol(g.program.lasting, as_external(n).external_data.symbol))
+	if kind == NODE_DEREF:
+		ret ig_observe(g, as_unary(n).value)
+	if kind == NODE_FIELD:
+		ret ig_off(g, ig_expr(g, as_field(n).base), as_field(n).field.offset)
+	if kind == NODE_AREF:
+		let container = unqualified(as_index(n).container_type)
+		let base = ig_expr(g, as_index(n).base)
+		let index = ig_observe(g, as_index(n).index)
+		if as_index(n).bounds == TYPE_ARRAY:
+			ig_trap_if(g, ig_cmp(g, CC_AE, IK_U64, index, ig_const(g, IK_U64, cvt(u64, container.field_count))))
+		let data = base
+		if as_index(n).bounds == TYPE_SLICE:
+			let length = ig_load(g, IK_U64, base, 0)
+			ig_trap_if(g, ig_cmp(g, CC_AE, IK_U64, index, length))
+			data = ig_load(g, IK_PTR, base, 8)
+		let scaled = ig_op2(g, IR_MUL, IK_U64, index, ig_const(g, IK_U64, cvt(u64, ig_size(n.type_ref))))
+		ret ig_op2(g, IR_ADD, IK_PTR, data, scaled)
+	ret ig_fail(g)
+
+pub F ig_expr(g: *IrGen, n: *Node) -> *IrValue:
+	let saved = g.node
+	g.node = n
+	let v = ig_expr_inner(g, n)
+	g.node = saved
+	# The value is n's result, for the debugger (Instruction.results), when it is a scalar value.
+	let ty = unqualified(n.type_ref)
+	if v != null && ig_kind(ty) != 0 && ty.kind != TYPE_VIEW && ty.kind != TYPE_FUNCTION:
+		if v.results.arena == null:
+			v.results = vec_new(g.f.arena, cvt(isize, sizeof(*Node)))
+		vec_push(&v.results, &n)
+	ret v
+
+pub F ig_expr_inner(g: *IrGen, n: *Node) -> *IrValue:
+	let kind = n.kind
+	let ty = unqualified(n.type_ref)
+	if kind == NODE_LITERAL:
+		let lk = ig_kind(ty)
+		if lk == 0:
+			lk = IK_U64
+		ret ig_const(g, lk, as_literal(n).bits)
+	if kind == NODE_LOCAL || kind == NODE_FIELD || kind == NODE_AREF || kind == NODE_DEREF:
+		let p = ig_place(g, n)
+		if ty.kind == TYPE_FUNCTION || ty.kind == TYPE_STORAGE:
+			ret p
+		if ig_aggregate(ty):
+			let t = ig_temp(g, ty)
+			ig_copy(g, t, p, ty.size)
+			ret t
+		ret ig_load_scalar(g, ty, p)
+	if kind == NODE_ADDRESS:
+		ret ig_place(g, as_unary(n).value)
+	if kind == NODE_CAST:
+		ret ig_observe(g, as_unary(n).value)
+	if kind == NODE_SUPPRESS_VIEW:
+		ret ig_expr(g, as_unary(n).value)
+	if kind == NODE_EXTERNAL:
+		ret ig_place(g, n)
+	if kind == NODE_FUNCTION_ADDRESS:
+		ret ig_sym_addr(g, vm_symbol(g.program.lasting, as_function(n).function.label))
+	if kind == NODE_OFFSET:
+		let base = ig_observe(g, as_index(n).base)
+		let index = ig_observe(g, as_index(n).index)
+		let pointer_type = ty
+		if pointer_type.kind == TYPE_VIEW:
+			pointer_type = unqualified(pointer_type.target)
+		let element = unqualified(pointer_type.target)
+		let scaled = ig_op2(g, IR_MUL, IK_U64, index, ig_const(g, IK_U64, cvt(u64, element.size)))
+		ret ig_op2(g, IR_ADD, IK_PTR, base, scaled)
+	if kind == NODE_BINARY:
+		ret ig_operation(g, n)
+	if kind == NODE_CONVERT:
+		let source = unqualified(va_value_source_type(as_unary(n).value.type_ref))
+		if !ig_scalar(ty):
+			ret ig_fail(g)
+		if vfloat_type(source.kind) || vfloat_type(ty.kind):
+			ret ig_convert(g, n, ig_kind(source), ig_kind(ty), ig_observe(g, as_unary(n).value))
+		ret ig_op1(g, IR_EXT, ig_kind(ty), ig_observe(g, as_unary(n).value))
+	if kind == NODE_CALL:
+		ret ig_call(g, n)
+	if kind == NODE_INLINE:
+		ret ig_inline(g, n)
+	if kind == NODE_STRING:
+		# The bytes are generated once per node: a defer body generated at several exits shares them.
+		let token = n.token
+		if as_string(n).generated == 0:
+			as_string(n).label = valabel(g.program)
+			vm_data(g.program, vm_label(g.program.lasting, VM_LABEL_STRING, cvt(u64, as_string(n).label), 0), token.data)
+		as_string(n).generated = as_string(n).generated + 1
+		let t = ig_temp(g, ty)
+		ig_store(g, t, 0, ig_const(g, IK_U64, cvt(u64, token.data.len)), 8)
+		ig_store(g, t, 8, ig_sym_addr(g, vm_label(g.program.lasting, VM_LABEL_STRING, cvt(u64, as_string(n).label), 0)), 8)
+		ret t
+	if kind == NODE_RECORD || kind == NODE_ZERO:
+		let t = ig_temp(g, ty)
+		if kind == NODE_ZERO || !vapacked_record(ty):
+			ig_zero(g, t, ty.size)
+		if kind == NODE_ZERO:
+			ret t
+		let i: isize = 0
+		while i < as_record(n).initializers.len:
+			let init = (as_record(n).initializers).data[i]
+			i = i + 1
+			ig_store_init(g, ig_off(g, t, init.field.offset), init.value)
+		ret t
+	if kind == NODE_ARRAY_LITERAL:
+		let element = unqualified(ty.target)
+		let stride = element.size
+		let t = ig_temp(g, ty)
+		let backing: *IrValue = null
+		if as_array(n).backing_bytes > 0:
+			backing = ig_slot_addr(g, ir_slot_new(g.f, as_array(n).backing_bytes, inline imax(16, element.alignment)))
+		ig_store(g, t, 0, ig_const(g, IK_U64, cvt(u64, as_array(n).count)), 8)
+		if as_array(n).count == 0:
+			ig_store(g, t, 8, ig_const(g, IK_U64, 0), 8)
+		else:
+			ig_store(g, t, 8, backing, 8)
+		let i: isize = 0
+		while i < as_array(n).values.len:
+			let init = (as_array(n).values).data[i]
+			let value = ig_copy_observed(g, init, element)
+			ig_store_value(g, ig_off(g, backing, i * stride), value, element)
+			i = i + 1
+		ret t
+	if kind == NODE_SUBSLICE:
+		let element = unqualified(ty.target)
+		let base_view = unqualified(as_subslice(n).base.type_ref)
+		let slice_type = unqualified(base_view.target)
+		let desc = ig_copy_observed(g, as_subslice(n).base, slice_type)
+		let first = ig_observe(g, as_subslice(n).first)
+		let last = ig_observe(g, as_subslice(n).last)
+		ig_trap_if(g, ig_cmp(g, CC_A, IK_U64, first, last))
+		let length = ig_load(g, IK_U64, desc, 0)
+		ig_trap_if(g, ig_cmp(g, CC_A, IK_U64, last, length))
+		let data = ig_load(g, IK_PTR, desc, 8)
+		let t = ig_temp(g, ty)
+		ig_store(g, t, 0, ig_op2(g, IR_SUB, IK_U64, last, first), 8)
+		let scaled = ig_op2(g, IR_MUL, IK_U64, first, ig_const(g, IK_U64, cvt(u64, element.size)))
+		ig_store(g, t, 8, ig_op2(g, IR_ADD, IK_PTR, data, scaled), 8)
+		ret t
+	if kind == NODE_AUTOVIEW:
+		let viewed = as_unary(n).value
+		if viewed.kind == NODE_LITERAL && as_literal(viewed).constant != null:
+			ret ig_sym_addr(g, vm_label(g.program.lasting, VM_LABEL_CONST, cvt(u64, vaconstant_index(g.program, as_literal(viewed).constant)), 0))
+		if viewed.kind == NODE_FUNCTION:
+			ret ig_sym_addr(g, vm_symbol(g.program.lasting, as_function(viewed).function.label))
+		let viewed_type = unqualified(viewed.type_ref)
+		if viewed_type.kind == TYPE_STORAGE:
+			ret ig_place(g, viewed)
+		if ig_aggregate(viewed_type):
+			# @ selects the stored value without a copy (SPEC-values-access): the view of a selected aggregate sees
+			# it where it is. Any other aggregate value is a fresh temporary already: the view sees that.
+			if viewed.kind == NODE_LOCAL || viewed.kind == NODE_FIELD || viewed.kind == NODE_AREF || viewed.kind == NODE_DEREF:
+				ret ig_place(g, viewed)
+			ret ig_expr(g, viewed)
+		if !ig_scalar(viewed_type):
+			ret ig_fail(g)
+		# A view of a value sees a snapshot of its own.
+		let value = ig_expr(g, viewed)
+		let p = ig_temp(g, viewed_type)
+		ig_store_value(g, p, value, viewed_type)
+		ret p
+	ret ig_fail(g)
+
+# ig_inline makes an inline expansion (vaexpr's NODE_INLINE): the arguments copied to the parameters in the
+# caller, then the body as the expansion, whose rets end it; the value is read from the result local
+# (SPEC-attribute-inline).
+pub F ig_inline(g: *IrGen, n: *Node) -> *IrValue:
+	let x = as_inline(n)
+	let saved_floor = g.defer_floor
+	let saved_end = g.expand_end
+	let saved_inline = g.inline
+	g.defer_floor = g.blocks.len
+	g.expand_end = ir_block_new(g.f)
+	let s: isize = 0
+	while s < x.count:
+		ig_stmt(g, x.statements.data[s])
+		s = s + 1
+	g.inline = x.function.inline_id
+	while s < x.statements.len:
+		ig_stmt(g, x.statements.data[s])
+		s = s + 1
+	g.inline = saved_inline
+	g.defer_floor = saved_floor
+	g.expand_end = saved_end
+	if x.value == null:
+		ret ig_const(g, IK_U64, 0)
+	# The value is the result local's (a storage local of the result type).
+	let ty = unqualified(n.type_ref)
+	let p = ig_place(g, x.value)
+	if ig_aggregate(ty):
+		let t = ig_temp(g, ty)
+		ig_copy(g, t, p, ty.size)
+		ret t
+	ret ig_load_scalar(g, ty, p)
+
+# ig_convert converts x, of kind from, to kind to when one of them is a float (SPEC-float-conversions). The SSE
+# instructions round by the current mode (or toward zero for cvtt), so they serve the conversions without a mode,
+# those toward zero to an integer, and those that are always exact; the others, and those to or from u64, take the
+# x87 sequence (IR_FCONV). Out of range traps after an SSE conversion to an integer: its result does not fit the
+# target, or it is 1 << 63 (what SSE gives for out of range and NaN) from a source other than -2^63.
+pub F ig_convert(g: *IrGen, n: *Node, from: isize, to: isize, x: *IrValue) -> *IrValue:
+	let mode = n.flags
+	let fw = ik_width(from)
+	if ik_float(from) && ik_float(to):
+		if from == to:
+			ret x
+		if to == IK_F64 || mode == 0:
+			ret ig_op1(g, IR_F2F, to, x)
+		ret ig_op1(g, IR_FCONV, to, x)
+	if ik_float(to):
+		let exact = (to == IK_F64 && fw <= 4) || (to == IK_F32 && fw <= 2)
+		if from != IK_U64 && from != IK_BOOL && (mode == 0 || exact):
+			ret ig_op1(g, IR_ITOF, to, x)
+		if from == IK_U64 && mode == 0:
+			ret ig_u64_to_float(g, to, x)
+		ret ig_op1(g, IR_FCONV, to, x)
+	if to == IK_U64 || to == IK_BOOL || to == IK_PTR || (mode != 0 && mode != 2):
+		ret ig_op1(g, IR_FCONV, to, x)
+	let r = ig_op1(g, IR_FTOI, IK_I64, x)
+	if mode == 2:
+		r.aux = 1
+	let min = cvt(u64, 1) << 63
+	if to == IK_I64:
+		let indefinite = ig_cmp(g, CC_EQ, IK_I64, r, ig_const(g, IK_I64, min))
+		let low: u64 = 14114281232179134464
+		if from == IK_F32:
+			low = 3741319168
+		let not_low = ig_cmp(g, CC_NE, from, x, ig_const(g, from, low))
+		ig_trap_if(g, ig_op2(g, IR_AND, IK_BOOL, indefinite, not_low))
+		ret r
+	let narrowed = ig_op1(g, IR_EXT, to, r)
+	ig_trap_if(g, ig_cmp(g, CC_NE, IK_I64, narrowed, r))
+	ret narrowed
+
+# ig_u64_to_float converts the u64 x to the float kind to in the current mode with the SSE conversion of a signed
+# integer. Below 2^63 x is that integer. From 2^63 it converts half of x, with the bit shifted out kept in the lowest
+# bit, and doubles it: the kept bit stands for all that lies below the float's precision (11 bits or more for f64),
+# so the half rounds, in every mode, as x does; doubling is exact.
+pub F ig_u64_to_float(g: *IrGen, to: isize, x: *IrValue) -> *IrValue:
+	let width = ik_width(to)
+	let s = ir_slot_new(g.f, width, width)
+	let small = ir_block_new(g.f)
+	let large = ir_block_new(g.f)
+	let done = ir_block_new(g.f)
+	ig_cond(g, ig_cmp(g, CC_LT, IK_I64, x, ig_const(g, IK_I64, 0)), large, small)
+	g.cur = small
+	ig_store(g, ig_slot_addr(g, s), 0, ig_op1(g, IR_ITOF, to, x), width)
+	ig_jump(g, done)
+	g.cur = large
+	let one = ig_const(g, IK_U64, 1)
+	let half = ig_op2(g, IR_OR, IK_U64, ig_op2(g, IR_SHR, IK_U64, x, one), ig_op2(g, IR_AND, IK_U64, x, one))
+	let f = ig_op1(g, IR_ITOF, to, half)
+	ig_store(g, ig_slot_addr(g, s), 0, ig_op2(g, IR_ADD, to, f, f), width)
+	ig_jump(g, done)
+	g.cur = done
+	ret ig_load(g, to, ig_slot_addr(g, s), 0)
+
+# ig_record_into stores the record literal n at dst with no temporary. Every initializer is evaluated
+# first, in written order: an aggregate's value is a copy made during the literal (a fresh one when it is not one
+# already). Then the fields are stored, so an initializer that reads dst sees what was there before, as through a
+# temporary (SPEC-values-copy; a copy need not carry padding, which stays as it was).
+pub F ig_record_into(g: *IrGen, dst: *IrValue, n: *Node):
+	let inits = &as_record(n).initializers
+	let mark = g.f.slots.len
+	let values: Vec[*IrValue] = vec_new(g.f.arena, cvt(isize, sizeof(*IrValue)))
+	let i: isize = 0
+	while i < inits.len:
+		let init = inits.data[i]
+		i = i + 1
+		let it = unqualified(init.value.type_ref)
+		let field_type = unqualified(init.field.typ)
+		let v: *IrValue = null
+		if it.kind == TYPE_VIEW:
+			v = ig_copy_observed(g, init.value, unqualified(it.target))
+		else:
+			v = ig_expr(g, init.value)
+		if ig_aggregate(field_type) && !(v.op == IR_SLOT_ADDR && v.slot.id >= mark):
+			let t = ig_temp(g, field_type)
+			ig_copy(g, t, v, ig_size(field_type))
+			v = t
+		vec_push(&values, &v)
+	i = 0
+	while i < inits.len:
+		let init = inits.data[i]
+		ig_store_value(g, ig_off(g, dst, init.field.offset), values.data[i], init.field.typ)
+		i = i + 1
+	ret
+
+# ig_store_init evaluates init and stores its value at dst (a record field).
+pub F ig_store_init(g: *IrGen, dst: *IrValue, init: *Node):
+	let it = unqualified(init.type_ref)
+	if it.kind == TYPE_VIEW:
+		let observed = unqualified(it.target)
+		ig_store_value(g, dst, ig_copy_observed(g, init, observed), observed)
+		ret
+	ig_store_value(g, dst, ig_expr(g, init), it)
+	ret
+
+# Operations (vaoperation).
+
+pub F ig_int_cond(op: isize, kind: isize) -> isize:
+	let signed = signedp(kind)
+	if op == OP_EQ:
+		ret CC_EQ
+	if op == OP_NE:
+		ret CC_NE
+	if op == OP_LT:
+		if signed:
+			ret CC_LT
+		ret CC_B
+	if op == OP_LE:
+		if signed:
+			ret CC_LE
+		ret CC_BE
+	if op == OP_GT:
+		if signed:
+			ret CC_GT
+		ret CC_A
+	if signed:
+		ret CC_GE
+	ret CC_AE
+
+# ig_branch goes to t when the condition c holds and to e otherwise. && and || branch on each operand in turn
+# (SPEC-expression-bool: the right one is evaluated only when the left one does not decide), with no value of
+# their own.
+pub F ig_branch(g: *IrGen, condition: *Node, t: *IrBlock, e: *IrBlock):
+	let c = condition
+	if c.kind == NODE_AUTOVIEW && unqualified(as_unary(c).value.type_ref).kind != TYPE_STORAGE:
+		# The view of a value (ig_observe): the value itself.
+		c = as_unary(c).value
+	if c.kind == NODE_BINARY:
+		let x = as_binary(c)
+		if x.operator == OP_LAND || x.operator == OP_LOR:
+			let more = ir_block_new(g.f)
+			if x.operator == OP_LAND:
+				ig_branch(g, x.left, more, e)
+			else:
+				ig_branch(g, x.left, t, more)
+			g.cur = more
+			ig_branch(g, x.right, t, e)
+			ret
+	ig_cond(g, ig_observe(g, condition), t, e)
+	ret
+
+# ig_bool_from_branch makes the value of && or || through branches, in a slot.
+pub F ig_bool_from_branch(g: *IrGen, n: *Node) -> *IrValue:
+	let x = as_binary(n)
+	let s = ir_slot_new(g.f, 1, 1)
+	let left = ig_observe(g, x.left)
+	let done = ir_block_new(g.f)
+	let more = ir_block_new(g.f)
+	ig_store(g, ig_slot_addr(g, s), 0, left, 1)
+	if x.operator == OP_LAND:
+		ig_cond(g, left, more, done)
+	else:
+		ig_cond(g, left, done, more)
+	g.cur = more
+	let right = ig_observe(g, x.right)
+	ig_store(g, ig_slot_addr(g, s), 0, right, 1)
+	ig_jump(g, done)
+	g.cur = done
+	ret ig_load(g, IK_BOOL, ig_slot_addr(g, s), 0)
+
+pub F ig_operation(g: *IrGen, n: *Node) -> *IrValue:
+	let x = as_binary(n)
+	let op = x.operator
+	if op == OP_LAND || op == OP_LOR:
+		ret ig_bool_from_branch(g, n)
+	if op == OP_LNOT:
+		ret ig_op2(g, IR_XOR, IK_BOOL, ig_observe(g, x.left), ig_const(g, IK_BOOL, 1))
+	let ot = unqualified(x.operand_type)
+	let k = ig_kind(ot)
+	if k == 0:
+		ret ig_fail(g)
+	let a = ig_observe(g, x.left)
+	let b: *IrValue = null
+	if x.right != null:
+		b = ig_observe(g, x.right)
+	if ik_float(k):
+		# SPEC-float-operators: + - * / and negation; the comparisons are ordered ones but for !=.
+		if op == OP_ADD:
+			ret ig_op2(g, IR_ADD, k, a, b)
+		if op == OP_SUB:
+			ret ig_op2(g, IR_SUB, k, a, b)
+		if op == OP_MUL:
+			ret ig_op2(g, IR_MUL, k, a, b)
+		if op == OP_DIV:
+			ret ig_op2(g, IR_DIV, k, a, b)
+		if op == OP_NEG:
+			ret ig_op1(g, IR_NEG, k, a)
+		if op == OP_EQ || op == OP_NE || op == OP_LT || op == OP_LE || op == OP_GT || op == OP_GE:
+			ret ig_cmp(g, ig_int_cond(op, TYPE_I64), k, a, b)
+		ret ig_fail(g)
+	if op == OP_ADD:
+		ret ig_op2(g, IR_ADD, k, a, b)
+	if op == OP_SUB:
+		ret ig_op2(g, IR_SUB, k, a, b)
+	if op == OP_MUL:
+		ret ig_op2(g, IR_MUL, k, a, b)
+	if op == OP_DIV || op == OP_REM:
+		if signedp(ot.kind):
+			# MIN / -1 traps (SPEC-expression-integers); the division traps on 0 by itself.
+			let shift = cvt(u64, (width(ot.kind) * 8 - 1) & 63)
+			let minimum = cvt(u64, 0) - (cvt(u64, 1) << shift)
+			let is_min = ig_cmp(g, CC_EQ, IK_U64, a, ig_const(g, IK_U64, minimum))
+			let is_neg_one = ig_cmp(g, CC_EQ, IK_U64, b, ig_const(g, IK_U64, 18446744073709551615))
+			ig_trap_if(g, ig_op2(g, IR_AND, IK_BOOL, is_min, is_neg_one))
+		if op == OP_DIV:
+			ret ig_op2(g, IR_DIV, k, a, b)
+		ret ig_op2(g, IR_REM, k, a, b)
+	if op == OP_AND:
+		ret ig_op2(g, IR_AND, k, a, b)
+	if op == OP_OR:
+		ret ig_op2(g, IR_OR, k, a, b)
+	if op == OP_XOR:
+		ret ig_op2(g, IR_XOR, k, a, b)
+	if op == OP_SHL || op == OP_SHR:
+		let count = ig_op2(g, IR_AND, IK_U64, b, ig_const(g, IK_U64, cvt(u64, width(ot.kind) * 8 - 1)))
+		if op == OP_SHL:
+			ret ig_op2(g, IR_SHL, k, a, count)
+		if signedp(ot.kind):
+			ret ig_op2(g, IR_SAR, k, a, count)
+		ret ig_op2(g, IR_SHR, k, a, count)
+	if op == OP_NEG:
+		ret ig_op1(g, IR_NEG, k, a)
+	if op == OP_NOT:
+		ret ig_op1(g, IR_NOT, k, a)
+	ret ig_cmp(g, ig_int_cond(op, ot.kind), k, a, b)
+
+# ig_result_ok reports a result the backend returns: none, by reference, a scalar, or an aggregate in registers.
+pub F ig_result_ok(plan: *VABIPlan, result: *Type) -> bool:
+	if plan.result_by_ref == VABI_RESULT_INDIRECT || result.kind == TYPE_VOID:
+		ret true
+	ret ig_value_type(result)
+
+# ig_result_regs are the LIR registers of an aggregate result's eightbytes in registers, in order: rax then rdx
+# for the integer ones, xmm0 then xmm1 for the SSE ones.
+pub F ig_result_regs(g: *IrGen, plan: *VABIPlan, result: *Type) -> Vec[isize]:
+	let regs: Vec[isize] = vec_new(g.f.arena, cvt(isize, sizeof(isize)))
+	let gp: isize = 0
+	let fp: isize = 0
+	let ci: isize = 0
+	while ci < (result.size + 7) / 8:
+		let class = vabi_value_at(&plan.result_classes, ci)
+		ci = ci + 1
+		if class == VABI_CLASS_NONE:
+			inline vec_push_isize(&regs, -1)
+		elif class == VABI_CLASS_SSE:
+			inline vec_push_isize(&regs, LREG_XMM + fp)
+			fp = fp + 1
+		else:
+			if gp == 0:
+				inline vec_push_isize(&regs, VM_REG_RAX)
+			else:
+				inline vec_push_isize(&regs, VM_REG_RDX)
+			gp = gp + 1
+	ret regs
+
+# ig_scalar_result_reg is the register of a scalar result: xmm0 for a float, else rax.
+pub F ig_scalar_result_reg(result: *Type) -> isize:
+	if vfloat_type(unqualified(result).kind):
+		ret LREG_XMM
+	ret VM_REG_RAX
+
+# Calls (vacall): the callee, then each argument, evaluated and copied in order.
+
+pub F ig_call(g: *IrGen, n: *Node) -> *IrValue:
+	ret ig_call_into(g, n, null)
+
+# ig_call_into makes a call; a result returned through the caller's object goes to into when it is given (the
+# address of an object nothing else reads before the call returns), else to a temporary of its own.
+pub F ig_call_into(g: *IrGen, n: *Node, into: *IrValue) -> *IrValue:
+	let c = as_call(n)
+	let ft = unqualified(c.function_type)
+	let plan = vabi(g.program.lasting, ft)
+	let result = unqualified(n.type_ref)
+	if !ig_result_ok(plan, result):
+		ret ig_fail(g)
+	let call = ptrcast(*IrCall, arena_alloc(g.f.arena, sizeof(IrCall)))
+	call.regs = vec_new(g.f.arena, cvt(isize, sizeof(isize)))
+	call.stack = vec_new(g.f.arena, cvt(isize, sizeof(isize)))
+	call.sizes = vec_new(g.f.arena, cvt(isize, sizeof(isize)))
+	call.stack_bytes = plan.stack_bytes
+	call.stack_align = plan.stack_align
+	call.twice = ft.attributes & 2 != 0
+	call.vectors = -1
+	if ft.attributes & FN_VARIADIC != 0:
+		# al bounds the vector registers that carry arguments (SPEC-call-variadic, the System V convention).
+		call.vectors = ig_vector_count(plan)
+	let rk = IK_VOID
+	if result.kind != TYPE_VOID && plan.result_by_ref != VABI_RESULT_INDIRECT && !ig_aggregate(result):
+		rk = ig_kind(result)
+	let v = ig_emit(g, IR_CALL, rk)
+	v.call = call
+	# The values are made before the call: take it out of the block and put it back after them.
+	g.cur.values.len = g.cur.values.len - 1
+	if n.flags == 0:
+		call.target = vm_symbol(g.program.lasting, c.function.label)
+	else:
+		let callee = ig_expr(g, c.callee)
+		vec_push(&v.args, &callee)
+	let sret: *IrValue = null
+	if plan.result_by_ref == VABI_RESULT_INDIRECT:
+		sret = into
+		if sret == null:
+			sret = ig_temp(g, result)
+	let i: isize = 0
+	while i < c.arguments.len:
+		let argument = c.arguments.data[i]
+		let parameter = unqualified(ft.parameters.data[i])
+		let location = plan.arguments.data[i]
+		i = i + 1
+		if !ig_value_type(parameter):
+			ret ig_fail(g)
+		let value = ig_copy_observed(g, argument, parameter)
+		if location.is_stack != VABI_REGISTER:
+			vec_push(&v.args, &value)
+			inline vec_push_isize(&call.regs, 0)
+			inline vec_push_isize(&call.stack, location.stack_offset)
+			if ig_aggregate(parameter):
+				inline vec_push_isize(&call.sizes, parameter.size)
+			else:
+				inline vec_push_isize(&call.sizes, 0)
+			continue
+		if !ig_aggregate(parameter):
+			vec_push(&v.args, &value)
+			inline vec_push_isize(&call.regs, vabi_value_at(&location.registers, 0))
+			inline vec_push_isize(&call.stack, -1)
+			inline vec_push_isize(&call.sizes, 0)
+			continue
+		let j: isize = 0
+		while j < location.registers.len:
+			let reg = vabi_value_at(&location.registers, j)
+			if reg != 0:
+				let chunk = ig_chunk_load(g, value, parameter.size, j)
+				vec_push(&v.args, &chunk)
+				inline vec_push_isize(&call.regs, reg)
+				inline vec_push_isize(&call.stack, -1)
+				inline vec_push_isize(&call.sizes, 0)
+			j = j + 1
+	if sret != null:
+		vec_push(&v.args, &sret)
+		inline vec_push_isize(&call.regs, 1)
+		inline vec_push_isize(&call.stack, -1)
+		inline vec_push_isize(&call.sizes, 0)
+	ig_block(g)
+	v.block = g.cur
+	vec_push(&g.cur.values, &v)
+	if sret != null:
+		ret sret
+	if result.kind == TYPE_VOID || !ig_aggregate(result):
+		ret v
+	# An aggregate result in its registers, each taken right after the call, then stored to a temporary.
+	let regs = ig_result_regs(g, plan, result)
+	let chunks: Vec[*IrValue] = vec_new(g.f.arena, cvt(isize, sizeof(*IrValue)))
+	let ci: isize = 0
+	while ci < regs.len:
+		let chunk: *IrValue = null
+		if regs.data[ci] >= 0:
+			chunk = ig_op1(g, IR_CALL_RESULT, IK_U64, v)
+			chunk.aux = cvt(i64, regs.data[ci])
+		vec_push(&chunks, &chunk)
+		ci = ci + 1
+	let t = ig_temp(g, result)
+	ci = 0
+	while ci < regs.len:
+		let chunk = chunks.data[ci]
+		if chunk != null:
+			ig_chunk_store(g, t, result.size, ci, chunk)
+		ci = ci + 1
+	ret t
+
+# ig_vector_count is the number of vector registers a call's arguments take.
+pub F ig_vector_count(plan: *VABIPlan) -> isize:
+	let count: isize = 0
+	let li: isize = 0
+	while li < plan.arguments.len:
+		let location = plan.arguments.data[li]
+		li = li + 1
+		if location.is_stack == VABI_REGISTER:
+			let ri: isize = 0
+			while ri < location.registers.len:
+				if vabi_value_at(&location.registers, ri) >= VABI_FP_REGISTER_BASE:
+					count = count + 1
+				ri = ri + 1
+	ret count
+
+# Statements (vastmt).
+
+pub F ig_stmt(g: *IrGen, n: *Node):
+	let saved = g.node
+	g.node = n
+	vec_push(&g.begins, &n)
+	ig_stmt_inner(g, n)
+	g.node = saved
+	ret
+
+pub F ig_stmt_inner(g: *IrGen, n: *Node):
+	let kind = n.kind
+	if kind == NODE_BLOCK:
+		# Every entry of the block starts with its defer statements not yet run.
+		let f: isize = 0
+		while f < as_block(n).statements.len:
+			let held = (as_block(n).statements).data[f]
+			f = f + 1
+			if held.kind == NODE_DEFER:
+				ig_store(g, ig_slot_addr(g, ig_flag(g, held)), 0, ig_const(g, IK_BOOL, 0), 1)
+		vec_push(&g.blocks, &n)
+		let i: isize = 0
+		while i < as_block(n).statements.len:
+			ig_stmt(g, (as_block(n).statements).data[i])
+			i = i + 1
+		if g.cur != null:
+			ig_defer_block(g, n)
+		g.blocks.len = g.blocks.len - 1
+		ret
+	if kind == NODE_DEFER:
+		ig_store(g, ig_slot_addr(g, ig_flag(g, n)), 0, ig_const(g, IK_BOOL, 1), 1)
+		ret
+	if kind == NODE_EXPAND_END:
+		ig_jump(g, g.expand_end)
+		g.cur = g.expand_end
+		ret
+	if kind == NODE_EXIT:
+		# A ret inside an inline expansion: the bodies of the blocks it leaves, then the end of the expansion.
+		ig_defer_exit(g, g.defer_floor)
+		ig_jump(g, g.expand_end)
+		ret
+	if kind == NODE_LET:
+		let init = as_let(n).value
+		let init_type = unqualified(init.type_ref)
+		let p = ig_slot_addr(g, ig_local_slot(g, as_let(n).local))
+		if init_type.kind == TYPE_VIEW:
+			let observed = unqualified(init_type.target)
+			ig_store_value(g, p, ig_copy_observed(g, init, observed), observed)
+			ret
+		if !ig_value_type(init_type):
+			ig_fail(g)
+			ret
+		ig_store_value(g, p, ig_expr(g, init), init_type)
+		ret
+	if kind == NODE_SET:
+		let destination = ig_expr(g, as_set(n).target)
+		let value_type = unqualified(as_set(n).value.type_ref)
+		if value_type.kind == TYPE_VIEW:
+			let observed = unqualified(value_type.target)
+			let value = as_set(n).value
+			if value.kind == NODE_AUTOVIEW && as_unary(value).value.kind == NODE_RECORD:
+				# The view of a record literal: the literal, stored in place.
+				ig_record_into(g, destination, as_unary(value).value)
+				ret
+			ig_store_value(g, destination, ig_copy_observed(g, value, observed), observed)
+			ret
+		if !ig_value_type(value_type):
+			ig_fail(g)
+			ret
+		if as_set(n).value.kind == NODE_RECORD:
+			ig_record_into(g, destination, as_set(n).value)
+			ret
+		ig_store_value(g, destination, ig_expr(g, as_set(n).value), value_type)
+		ret
+	if kind == NODE_IF:
+		let then_block = ir_block_new(g.f)
+		let else_block = ir_block_new(g.f)
+		let done = ir_block_new(g.f)
+		ig_branch(g, as_if(n).condition, then_block, else_block)
+		g.cur = then_block
+		ig_stmt(g, as_if(n).then_branch)
+		ig_jump(g, done)
+		g.cur = else_block
+		if as_if(n).else_branch != null:
+			ig_stmt(g, as_if(n).else_branch)
+		ig_jump(g, done)
+		g.cur = done
+		ret
+	if kind == NODE_WHILE:
+		let head = ir_block_new(g.f)
+		let body = ir_block_new(g.f)
+		let finish = ir_block_new(g.f)
+		ig_jump(g, head)
+		g.cur = head
+		ig_branch(g, as_while(n).condition, body, finish)
+		g.cur = body
+		let saved_break = g.break_to
+		let saved_continue = g.continue_to
+		let saved_loop = g.loop_floor
+		g.break_to = finish
+		g.continue_to = head
+		g.loop_floor = g.blocks.len
+		ig_stmt(g, as_while(n).body)
+		g.break_to = saved_break
+		g.continue_to = saved_continue
+		g.loop_floor = saved_loop
+		ig_jump(g, head)
+		g.cur = finish
+		ret
+	if kind == NODE_BREAK:
+		ig_defer_exit(g, g.loop_floor)
+		ig_jump(g, g.break_to)
+		ret
+	if kind == NODE_CONTINUE:
+		ig_defer_exit(g, g.loop_floor)
+		ig_jump(g, g.continue_to)
+		ret
+	if kind == NODE_RETURN:
+		ig_return(g, n)
+		ret
+	if kind == NODE_DISCARD_CALL:
+		ig_expr(g, as_unary(n).value)
+		ret
+	if kind == NODE_TRAP:
+		let t = ig_emit(g, IR_TRAP, IK_VOID)
+		t.role = ORIGIN_CHECK
+		g.cur.kind = BK_TRAP
+		g.cur.ctx = g.inline
+		g.cur = null
+		ret
+	if kind == NODE_FENCE:
+		let fence = ig_emit(g, IR_FENCE, IK_VOID)
+		fence.aux = cvt(i64, as_fence(n).operator)
+		ret
+	ig_fail(g)
+	ret
+
+# Defer (vdefer_bodies, SPEC-flow-defer).
+
+pub F ig_flag(g: *IrGen, defer: *Node) -> *IrSlot:
+	let found = tab_get_of(&g.flags, &defer)
+	if found != null:
+		ret *ptrcast(**IrSlot, found)
+	let s = ir_slot_new(g.f, 1, 1)
+	tab_put_of(&g.flags, &defer, ptrcast(*u8, &s))
+	ret s
+
+# ig_defer_block runs the bodies of the defer statements of block that ran in this entry of it, the last first.
+pub F ig_defer_block(g: *IrGen, block: *Node):
+	let b = as_block(block)
+	let i: isize = b.statements.len - 1
+	while i >= 0:
+		let s = b.statements.data[i]
+		i = i - 1
+		if s.kind != NODE_DEFER:
+			continue
+		let run = ir_block_new(g.f)
+		let skip = ir_block_new(g.f)
+		ig_cond(g, ig_load(g, IK_BOOL, ig_slot_addr(g, ig_flag(g, s)), 0), run, skip)
+		g.cur = run
+		ig_stmt(g, as_defer(s).body)
+		ig_jump(g, skip)
+		g.cur = skip
+	ret
+
+# ig_defer_exit runs the bodies of the blocks a ret, break or continue leaves: the innermost block first, down to
+# the block at floor.
+pub F ig_defer_exit(g: *IrGen, floor: isize):
+	let i = g.blocks.len - 1
+	while i >= floor && i >= 0:
+		ig_defer_block(g, g.blocks.data[i])
+		i = i - 1
+	ret
+
+# ig_return leaves the function with the value of a ret: in rax (and rdx), or copied to the caller's result
+# object, whose address goes back in rax.
+pub F ig_return(g: *IrGen, n: *Node):
+	let result = unqualified(g.function.result)
+	let plan = vabi(g.program.lasting, g.function.signature)
+	let value: *IrValue = null
+	let elided: *IrValue = null
+	if n.flags != 0 && as_unary(n).value != null:
+		let returned = as_unary(n).value
+		if !ig_value_type(result):
+			ig_fail(g)
+			ret
+		if unqualified(returned.type_ref).kind == TYPE_VIEW:
+			value = ig_copy_observed(g, returned, result)
+		elif g.sret != null && returned.kind == NODE_CALL && vabi(g.program.lasting, as_call(returned).function_type).result_by_ref == VABI_RESULT_INDIRECT:
+			# ret f(...) through the caller's object: f writes it. The caller passes an object of its own, which no
+			# argument can reach, so nothing reads it before f returns.
+			let destination = ig_load(g, IK_PTR, ig_slot_addr(g, g.sret), 0)
+			ig_call_into(g, returned, destination)
+			elided = destination
+		elif ig_aggregate(result):
+			value = ig_expr(g, returned)
+		else:
+			value = ig_observe(g, returned)
+	# The result is evaluated and copied before any defer body runs (SPEC-flow-defer).
+	let rets: Vec[*IrValue] = vec_new(g.f.arena, cvt(isize, sizeof(*IrValue)))
+	let ret_regs: Vec[isize] = vec_new(g.f.arena, cvt(isize, sizeof(isize)))
+	if elided != null:
+		vec_push(&rets, &elided)
+		inline vec_push_isize(&ret_regs, VM_REG_RAX)
+	elif value != null && g.sret != null:
+		let destination = ig_load(g, IK_PTR, ig_slot_addr(g, g.sret), 0)
+		ig_copy(g, destination, value, result.size)
+		vec_push(&rets, &destination)
+		inline vec_push_isize(&ret_regs, VM_REG_RAX)
+	elif value != null && ig_aggregate(result):
+		let regs = ig_result_regs(g, plan, result)
+		let ci: isize = 0
+		while ci < regs.len:
+			if regs.data[ci] >= 0:
+				let chunk = ig_chunk_load(g, value, result.size, ci)
+				vec_push(&rets, &chunk)
+				inline vec_push_isize(&ret_regs, regs.data[ci])
+			ci = ci + 1
+	elif value != null:
+		vec_push(&rets, &value)
+		inline vec_push_isize(&ret_regs, ig_scalar_result_reg(result))
+	ig_defer_exit(g, g.defer_floor)
+	ig_block(g)
+	let b = g.cur
+	b.rets = rets
+	b.ret_regs = ret_regs
+	b.kind = BK_RET
+	b.ctx = g.inline
+	b.node = n
+	g.cur = null
+	ret
+
+# ig_function makes the IR of a checked function.
+pub F ig_function(ar: *Arena, program: *VProgram, function: *VFunction) -> *IrFunc:
+	let plan = vabi(program.lasting, function.signature)
+	let g = IrGen{program: program, function: function, f: ir_func_new(function, ar), cur: null,
+		locals: table_new(ar, 0, 8, 8), node: null, break_to: null, continue_to: null, sret: null,
+		blocks: vec_new(ar, cvt(isize, sizeof(*Node))), defer_floor: 0, loop_floor: 0, flags: table_new(ar, 0, 8, 8), inline: 0,
+		expand_end: null, begins: vec_new(ar, cvt(isize, sizeof(*Node)))}
+	g.f.program = program
+	g.f.entry = ir_block_new(g.f)
+	g.cur = g.f.entry
+	if plan.result_by_ref == VABI_RESULT_INDIRECT:
+		# The caller's result object arrives in rdi.
+		g.sret = ir_slot_new(g.f, 8, 8)
+		let incoming = ig_emit(&g, IR_ARG, IK_PTR)
+		incoming.aux = 1
+		ig_store(&g, ig_slot_addr(&g, g.sret), 0, incoming, 8)
+	# The parameters arrive in registers: every register is read first, then stored to its local, so that
+	# no instruction of the stores takes an argument register before it is read.
+	let incoming: Vec[*IrValue] = vec_new(ar, cvt(isize, sizeof(*IrValue)))
+	let i: isize = 0
+	while i < function.parameters.len:
+		let parameter = function.parameters.data[i]
+		let location = plan.arguments.data[i]
+		i = i + 1
+		if location.is_stack != VABI_REGISTER:
+			continue
+		let j: isize = 0
+		while j < location.registers.len:
+			let reg = vabi_value_at(&location.registers, j)
+			j = j + 1
+			if reg == 0:
+				continue
+			let kind = IK_U64
+			if !ig_aggregate(parameter.typ):
+				kind = ig_kind(parameter.typ)
+			let arg = ig_emit(&g, IR_ARG, kind)
+			arg.aux = cvt(i64, reg)
+			vec_push(&incoming, &arg)
+	let at: isize = 0
+	i = 0
+	while i < function.parameters.len:
+		let parameter = function.parameters.data[i]
+		let location = plan.arguments.data[i]
+		i = i + 1
+		let p = ig_slot_addr(&g, ig_local_slot(&g, parameter.local))
+		if location.is_stack != VABI_REGISTER:
+			# A stack argument is copied from the caller's area to its local.
+			let source = ig_emit(&g, IR_INCOMING, IK_PTR)
+			source.aux = cvt(i64, location.stack_offset)
+			if ig_aggregate(parameter.typ):
+				ig_copy(&g, p, source, ig_size(parameter.typ))
+			else:
+				ig_store_value(&g, p, ig_load_scalar(&g, parameter.typ, source), parameter.typ)
+			continue
+		if !ig_aggregate(parameter.typ):
+			ig_store_value(&g, p, incoming.data[at], parameter.typ)
+			at = at + 1
+			continue
+		let j: isize = 0
+		while j < location.registers.len:
+			let reg = vabi_value_at(&location.registers, j)
+			if reg != 0:
+				ig_chunk_store(&g, p, ig_size(parameter.typ), j, incoming.data[at])
+				at = at + 1
+			j = j + 1
+	ig_stmt(&g, function.checked_body)
+	if g.cur != null:
+		# The end of a function without a value.
+		g.cur.kind = BK_RET
+		g.cur = null
+	g.f.locals = g.locals
+	ret g.f

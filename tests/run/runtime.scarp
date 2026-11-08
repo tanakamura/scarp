@@ -1,0 +1,18 @@
+unit runtime_test
+
+F scarp_print_i64(p0: i64) extern "scarp_print_i64"
+F scarp_print_u64(p0: u64) extern "scarp_print_u64"
+F scarp_newline() extern "scarp_newline"
+F scarp_exit(p0: i32) extern "scarp_exit"
+
+F main() -> i32 export "main":
+	scarp_print_i64(-9223372036854775808)
+	scarp_newline()
+	scarp_print_i64(9223372036854775807)
+	scarp_newline()
+	scarp_print_u64(18446744073709551615)
+	scarp_newline()
+	scarp_print_u64(0)
+	scarp_newline()
+	scarp_exit(23)
+	ret 0

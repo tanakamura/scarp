@@ -1,0 +1,11 @@
+# Spec: SPEC-expression-integers
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: cvt, integer, signedness
+# Focus: Explicit widening sign-extends a signed source before arithmetic.
+unit spec_example
+
+F main() -> i32 export "main":
+	let n: i8 = -1
+	ret cvt(i32, cvt(i32, n) + 1)

@@ -1,0 +1,16 @@
+# Spec: SPEC-values-constants
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: constant, view, lifetime
+# Focus: A returned view of a C constant still observes a program-lifetime target.
+unit spec_example
+
+C ANSWER: i32 = 42
+
+F answer_view() -> ^const i32:
+	ret $ANSWER
+
+F main() -> i32 export "main":
+	let v: ^const i32 = answer_view()
+	ret cvt(i32, ^v - 42)

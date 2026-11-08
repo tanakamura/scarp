@@ -1,0 +1,18 @@
+# Spec: SPEC-attribute-inline
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: inline, keyword, name
+# Focus: inline is a keyword only before a name; elsewhere it names a value, and a function with attr(inline) is an ordinary function to plain calls and pointers.
+unit spec_example
+
+F twice(v: i64) -> i64 attr(inline):
+	ret v * 2
+
+F main() -> i32 export "main":
+	let inline: i64 = 4
+	inline = inline + 1
+	let f: *fn(i64) -> i64 = &twice
+	if (*f)(inline) != 10 || twice(inline) != 10:
+		ret 1
+	ret 0

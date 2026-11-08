@@ -1,0 +1,50 @@
+# Methcall (Great Computer Language Shootout): calls through a function pointer in the object, two kinds of object
+# taken in turn so that the call stays indirect.
+unit methcall
+
+C N: i64 = 50000000
+
+R Toggle:
+	state: bool
+	activate: *fn(*Toggle) -> bool
+
+R NthToggle:
+	base: Toggle
+	count: i64
+	max: i64
+
+F toggle_activate(t: *Toggle) -> bool:
+	t.state = !t.state
+	ret t.state
+
+F nth_activate(t: *Toggle) -> bool:
+	let n: *NthToggle = ptrcast(*NthToggle, t)
+	n.count = n.count + 1
+	if n.count >= n.max:
+		t.state = !t.state
+		n.count = 0
+	ret t.state
+
+F main() -> i32 export "main":
+	let toggle: Toggle = Toggle{state: true, activate: &toggle_activate}
+	let nth: NthToggle = NthToggle{base: Toggle{state: true, activate: &nth_activate}, count: 0, max: 3}
+	let objects: [2]*Toggle = zero([2]*Toggle)
+	objects[0] = &toggle
+	objects[1] = &nth.base
+	let trues: i64 = 0
+	let i: i64 = 0
+	while i < N:
+		let t: *Toggle = objects[cvt(u64, i & 1)]
+		if (*t.activate)(t):
+			trues = trues + 1
+		i = i + 1
+	let a: i32 = 0
+	if toggle.state:
+		a = 1
+	let b: i32 = 0
+	if nth.base.state:
+		b = 1
+	printf("%lld %d %d\n\0".data, trues, a, b)
+	ret 0
+
+F printf(format: *const char, ...) -> i32 extern "printf"

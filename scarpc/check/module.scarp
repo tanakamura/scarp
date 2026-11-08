@@ -1,0 +1,627 @@
+unit
+
+# Port of bootstrap/go/frontend/module.go: the module tree read from an entry file through mod
+# child and source fragment, use bindings, visibility and name lookup through paths.
+
+pub C VSPACE_TYPE: isize = 0
+pub C VSPACE_VALUE: isize = 1
+pub C VSPACE_MODULE: isize = 2
+
+# Loader is the file source of vload_program: load, with its data, gives the source and the tree of a
+# file (the Parse tasks of a build, the files of a question); without load the files are read from disk
+# (load_file).
+pub R Loader:
+	context: *VProgram
+	load: *fn(*Loader, Str, **VSource, **CompilationUnit) -> Err
+	data: *u8
+
+# loader_load returns the source and the converted unit of the file at path. A file that cannot
+# be read is an error; conversion errors are diagnostics, with whatever unit was read.
+pub F loader_load(loader: *Loader, path: Str, source_out: **VSource, tree_out: **CompilationUnit) -> Err:
+	if loader.load != null:
+		ret (*loader.load)(loader, path, source_out, tree_out)
+	ret load_file(loader.context, path, source_out, tree_out)
+
+# load_file reads and parses the file at path, its diagnostics into context.
+pub F load_file(context: *VProgram, path: Str, source_out: **VSource, tree_out: **CompilationUnit) -> Err:
+	let data = str_empty()
+	let e = read_file(context.lasting, path, &data)
+	if err_is(e):
+		*source_out = null
+		*tree_out = null
+		ret e
+	let canonical = str_empty()
+	let e2 = realpath(context.lasting, path, &canonical)
+	if err_is(e2):
+		*source_out = null
+		*tree_out = null
+		ret e2
+	let source = ptrcast(*VSource, arena_alloc(context.lasting, sizeof(VSource)))
+	*source = VSource{path: path, canonical: canonical, data: data, lazy: false}
+	# With the compile cache, a text read whole before without an error is read lazily: its functions' bodies are
+	# parsed when they are needed (vfunction_body), and have no error to report.
+	let marker = str_empty()
+	if slen(context.parsed_dir) > 0:
+		marker = path_join(context.lasting, context.parsed_dir, fp_hex(context.lasting, fp_of(data)))
+		source.lazy = file_size(context.lasting, marker) > 0
+	let tree: *CompilationUnit = null
+	let e3 = vsource_tree(context, source, &tree)
+	if slen(marker) > 0 && !source.lazy && !err_is(e3):
+		write_file_atomic(context.lasting, marker, "1", 0)
+	if tree == null && err_is(e3) && !str_eq(e3, errDiagnostic()):
+		*source_out = null
+		*tree_out = null
+		ret e3
+	*source_out = source
+	*tree_out = tree
+	ret err_none()
+
+# vload_program reads the program whose root module's entry file is entry (SPEC-module-composition):
+# the root, then each mod child and source fragment in order.
+pub F vload_program(context: *VProgram, entry: Str, loader: *Loader) -> Err:
+	let root_mod = context.root_module
+	root_mod.directory = path_dir(context.lasting, entry)
+	vec_push(&context.modules, &root_mod)
+	ret vload(context, root_mod, entry, false, null, loader)
+
+# vload reads one file into owner: a module's entry, or a fragment of it.
+pub F vload(context: *VProgram, owner: *VModule, path: Str, fragment: bool, token: *Token, loader: *Loader) -> Err:
+	let source: *VSource = null
+	let tree: *CompilationUnit = null
+	let e = loader_load(loader, path, &source, &tree)
+	if err_is(e):
+		if token == null:
+			ret e
+		ret vf_fail(context, token, 601, str_cat3(context.lasting, "cannot read ", path, " [SPEC-module-composition]"))
+	let i: isize = 0
+	while i < owner.files.len:
+		let previous = owner.files.data[i]
+		i = i + 1
+		if str_eq(previous.canonical, source.canonical):
+			ret vf_fail(context, token, 207, "source file included twice in one module [SPEC-module-composition]")
+	if !fragment:
+		let ancestor = owner.parent
+		while ancestor != null:
+			if ancestor.source != null && str_eq(ancestor.source.canonical, source.canonical):
+				ret vf_fail(context, token, 205, "recursive module filesystem cycle [SPEC-module-composition]")
+			ancestor = ancestor.parent
+		owner.source = source
+	vec_push(&owner.files, &source)
+	vec_push(&context.sources, &source)
+	if tree == null:
+		ret errDiagnostic()
+	let at = tree.name
+	if at == null:
+		at = vtoken_new(context.lasting, TOKEN_IDENTIFIER, str_empty(), 0, source)
+	if fragment && tree.name != null:
+		vf_fail(context, tree.name, 201, "a source fragment's unit line has no module name: unit [SPEC-module-composition]")
+	elif !fragment && tree.name == null:
+		vf_fail(context, at, 201, "a module entry starts with unit name [SPEC-module-composition]")
+	elif !fragment && slen(owner.name) == 0:
+		owner.name = tree.name.data
+	elif !fragment && !str_eq(owner.name, tree.name.data):
+		vf_fail(context, tree.name, 206, str_cat3(context.lasting, "the unit name does not match mod ", owner.name, " [SPEC-module-composition]"))
+	ret vload_items(context, owner, &tree.decls, loader)
+
+# vload_items reads the items of a unit: the directives read their files, the declarations are declared.
+# The items outside every static_if come first, so the conditions see all of them (SPEC-static-if); then
+# each static_if reads the items of its chosen branch in its place (vload_static_if), in order.
+pub F vload_items(context: *VProgram, owner: *VModule, items: *Vec[AstDecl], loader: *Loader) -> Err:
+	let k: isize = 0
+	while k < items.len:
+		let decl = items.data[k]
+		k = k + 1
+		if is_static_if_decl(decl):
+			continue
+		let err = vload_item(context, owner, decl, loader)
+		if err_is(err) && !str_eq(err, errDiagnostic()):
+			ret err
+	k = 0
+	while k < items.len:
+		let decl = items.data[k]
+		k = k + 1
+		if !is_static_if_decl(decl):
+			continue
+		let err = vload_item(context, owner, decl, loader)
+		if err_is(err) && !str_eq(err, errDiagnostic()):
+			ret err
+	ret err_none()
+
+# vload_item reads one item of a unit (see vload_items).
+pub F vload_item(context: *VProgram, owner: *VModule, decl: AstDecl, loader: *Loader) -> Err:
+	let err = err_none()
+	match decl:
+		case AstDecl::MOD(d):
+			err = vload_child(context, owner, d, loader)
+		case AstDecl::FRAGMENT(d):
+			err = vload(context, owner, path_join(context.lasting, owner.directory, str_cat(context.lasting, d.name.data, ".scarp")), true, d.token, loader)
+		case AstDecl::USE(d):
+			let alias = d.path.data
+			let at2 = str_last_index(alias, "::")
+			if at2 >= 0:
+				alias = str_from(alias, at2 + 2)
+			if d.alias != null:
+				alias = d.alias.data
+			let imp = ptrcast(*VImport, arena_alloc(context.lasting, sizeof(VImport)))
+			*imp = VImport{path: d.path.data, alias: alias, owner: owner, target: null, space: 0, state: 0, token: d.token, at: d.path, scope: static_top(owner)}
+			vec_push(&owner.imports, &imp)
+		case AstDecl::STATIC_IF(d):
+			err = vload_static_if(context, owner, d, loader)
+		else:
+			err = vdeclare(context, owner, decl)
+	ret err
+
+# str_last_index finds the last occurrence of pattern, or -1.
+pub F str_last_index(s: Str, pattern: Str) -> isize:
+	let found: isize = -1
+	let rest = s
+	let base: isize = 0
+	while true:
+		let at = str_index(rest, pattern)
+		if at < 0:
+			break
+		found = base + at
+		base = base + at + 1
+		rest = str_from(s, base)
+	ret found
+
+# vload_child declares mod name and reads name/lib.scarp as the child's entry.
+pub F vload_child(context: *VProgram, owner: *VModule, d: *Mod, loader: *Loader) -> Err:
+	let i: isize = 0
+	while i < owner.children.len:
+		let existing = owner.children.data[i]
+		i = i + 1
+		if str_eq(existing.name, d.name.data):
+			ret vf_fail(context, d.name, 207, "duplicate mod [SPEC-module-composition]")
+	let child = vmodule_new(context.lasting)
+	child.name = d.name.data
+	child.parent = owner
+	child.scope = static_top(owner)
+	child.directory = path_join(context.lasting, owner.directory, d.name.data)
+	if d.pub_flag:
+		child.visible = 1
+	vec_push(&owner.children, &child)
+	vec_push(&context.modules, &child)
+	ret vload(context, child, path_join(context.lasting, child.directory, "lib.scarp"), false, d.token, loader)
+
+# vmodule_new allocates a module with its lists initialized.
+pub F vmodule_new(mem: *Arena) -> *VModule:
+	let m = ptrcast(*VModule, arena_alloc(mem, sizeof(VModule)))
+	m.types = vec_new(mem, cvt(isize, sizeof(*Type)))
+	m.functions = vec_new(mem, cvt(isize, sizeof(*VFunction)))
+	m.constant_values = vec_new(mem, cvt(isize, sizeof(*VConstant)))
+	m.external_data = vec_new(mem, cvt(isize, sizeof(*VExternalData)))
+	m.children = vec_new(mem, cvt(isize, sizeof(*VModule)))
+	m.imports = vec_new(mem, cvt(isize, sizeof(*VImport)))
+	m.files = vec_new(mem, cvt(isize, sizeof(*VSource)))
+	m.scopes = vec_new(mem, cvt(isize, sizeof(isize)))
+	inline vec_push_isize(&m.scopes, 0)
+	m.type_index = table_new(mem, 1, 16, 8)
+	m.function_index = table_new(mem, 1, 16, 8)
+	m.constant_index = table_new(mem, 1, 16, 8)
+	m.external_index = table_new(mem, 1, 16, 8)
+	ret m
+
+# name_index_add records the index of a name in a list, keeping the first index of
+# a name, so that a lookup gives what a scan from the start would.
+pub F name_index_add(index: *Table, name: Str, at: isize):
+	if !table_has_str(index, name):
+		let value = at
+		table_put_str(index, name, ptrcast(*u8, &value))
+	ret
+
+pub F name_index_get(index: *Table, name: Str) -> isize:
+	let value = table_get_str(index, name)
+	if value == null:
+		ret -1
+	ret *ptrcast(*isize, value)
+
+# vprogram_index_names completes the name indexes of every module, so that the Body tasks, which run
+# on several threads, only read them.
+pub F vprogram_index_names(context: *VProgram):
+	let i: isize = 0
+	while i < context.modules.len:
+		let m = context.modules.data[i]
+		i = i + 1
+		vmodule_type(m, "")
+		vmodule_function(m, "")
+		vmodule_constant(m, "")
+		vmodule_external(m, "")
+	ret
+
+pub F vmodule_type(m: *VModule, name: Str) -> *Type:
+	while m.types_indexed < m.types.len:
+		name_index_add(&m.type_index, (m.types.data[m.types_indexed]).name, m.types_indexed)
+		m.types_indexed = m.types_indexed + 1
+	let at = name_index_get(&m.type_index, name)
+	if at < 0:
+		ret null
+	ret m.types.data[at]
+
+pub F vmodule_function(m: *VModule, name: Str) -> *VFunction:
+	while m.functions_indexed < m.functions.len:
+		name_index_add(&m.function_index, (m.functions.data[m.functions_indexed]).name, m.functions_indexed)
+		m.functions_indexed = m.functions_indexed + 1
+	let at = name_index_get(&m.function_index, name)
+	if at < 0:
+		ret null
+	ret m.functions.data[at]
+
+pub F vmodule_constant(m: *VModule, name: Str) -> *VConstant:
+	while m.constants_indexed < m.constant_values.len:
+		name_index_add(&m.constant_index, (m.constant_values.data[m.constants_indexed]).name, m.constants_indexed)
+		m.constants_indexed = m.constants_indexed + 1
+	let at = name_index_get(&m.constant_index, name)
+	if at < 0:
+		ret null
+	ret m.constant_values.data[at]
+
+pub F vmodule_external(m: *VModule, name: Str) -> *VExternalData:
+	while m.externals_indexed < m.external_data.len:
+		name_index_add(&m.external_index, (m.external_data.data[m.externals_indexed]).name, m.externals_indexed)
+		m.externals_indexed = m.externals_indexed + 1
+	let at = name_index_get(&m.external_index, name)
+	if at < 0:
+		ret null
+	ret m.external_data.data[at]
+
+# vmodule_path names a module as root::a::b, for diagnostics.
+pub F vmodule_path(mem: *Arena, m: *VModule) -> Str:
+	if m.parent == null:
+		ret "root"
+	ret str_cat3(mem, vmodule_path(mem, m.parent), "::", m.name)
+
+# vvisible reports whether code in from may name a declaration of owner (SPEC-module-visibility):
+# public ones always, private ones from owner and its descendants.
+pub F vvisible(from: *VModule, owner: *VModule, public: isize) -> bool:
+	if public != 0:
+		ret true
+	let cursor = from
+	while cursor != null:
+		if cursor == owner:
+			ret true
+		cursor = cursor.parent
+	ret false
+
+# vhere finds name among the declarations, then the use bindings, of owner in one namespace.
+# out is nil when nothing is found.
+# vhere looks name up in owner's namespace space, seen from from; a Body records the outcome for the
+# cache (cache_note_lookup).
+pub F vhere(context: *VProgram, from: *VModule, owner: *VModule, name: Str, space: isize, token: *Token, out: **VDeclaration) -> Err:
+	let e = vhere_find(context, from, owner, name, space, token, out)
+	cache_note_lookup(context, from, owner, space, name, e, *out)
+	ret e
+
+pub F vhere_find(context: *VProgram, from: *VModule, owner: *VModule, name: Str, space: isize, token: *Token, out: **VDeclaration) -> Err:
+	let public: isize = 0
+	let found: *VDeclaration = null
+	if space == VSPACE_TYPE:
+		let ty = vmodule_type(owner, name)
+		if ty != null:
+			found = vdecl_new(context.lasting)
+			found.type_ref = ty
+			public = ty.visible
+	elif space == VSPACE_VALUE:
+		let f = vmodule_function(owner, name)
+		if f != null:
+			found = vdecl_new(context.lasting)
+			found.function = f
+			public = f.visible
+		if found == null:
+			let value = vnamed_value_find(context.lasting, owner, name)
+			if value != null:
+				found = vdecl_new(context.lasting)
+				found.value = value
+				public = named_value_visible(value)
+	elif space == VSPACE_MODULE:
+		let c: isize = 0
+		while c < owner.children.len:
+			let child = owner.children.data[c]
+			c = c + 1
+			if str_eq(child.name, name):
+				found = vdecl_new(context.lasting)
+				found.module = child
+				public = child.visible
+				break
+	if found != null:
+		if !vvisible(from, owner, public):
+			*out = null
+			ret vf_fail(context, token, 206, str_cat3(context.lasting, name, " is private to ", str_cat(context.lasting, vmodule_path(context.lasting, owner), "; declare it pub [SPEC-module-visibility]")))
+		*out = found
+		ret err_none()
+	let k: isize = 0
+	while k < owner.imports.len:
+		let imported = owner.imports.data[k]
+		k = k + 1
+		if !str_eq(imported.alias, name):
+			continue
+		let e = vresolve_import(context, imported)
+		if err_is(e):
+			*out = null
+			ret e
+		if imported.space == space:
+			if !vvisible(from, owner, 0):
+				*out = null
+				ret vf_fail(context, token, 206, str_cat3(context.lasting, "use binding ", name, str_cat(context.lasting, " is private to ", str_cat(context.lasting, vmodule_path(context.lasting, owner), " [SPEC-module-visibility]"))))
+			*out = imported.target
+			ret err_none()
+	*out = null
+	ret err_none()
+
+pub F vdecl_new(mem: *Arena) -> *VDeclaration:
+	let d = ptrcast(*VDeclaration, arena_alloc(mem, sizeof(VDeclaration)))
+	ret d
+
+# named_value_visible is the visibility of a constant or external data (v.visible()).
+pub F named_value_visible(v: *VNamedValue) -> isize:
+	if v.kind == VDECL_CONSTANT:
+		ret v.constant.visible
+	ret v.external_data.visible
+
+# vfindpath resolves a name or a path seen from module from (SPEC-module-paths): root::, self::
+# and super:: anchor it; an unanchored first segment is a child or a use alias of from. Parents
+# and siblings are not searched implicitly. out is nil when not found.
+pub F vfindpath(context: *VProgram, from: *VModule, path: Str, space: isize, token: *Token, out: **VDeclaration) -> Err:
+	let pieces = str_split(context.lasting, path, "::")
+	let owner = from
+	let index: isize = 0
+	let first = pieces.data[0]
+	if str_eq(first, "root"):
+		owner = context.root_module
+		index = 1
+	elif str_eq(first, "self"):
+		index = 1
+	while index < pieces.len && str_eq(pieces.data[index], "super"):
+		owner = owner.parent
+		if owner == null:
+			*out = null
+			ret vf_fail(context, token, 206, "super above the root module [SPEC-module-paths]")
+		index = index + 1
+	if index == pieces.len:
+		if space == VSPACE_MODULE:
+			let d = vdecl_new(context.lasting)
+			d.module = owner
+			*out = d
+			ret err_none()
+		*out = null
+		ret err_none()
+	while index + 1 < pieces.len:
+		let found: *VDeclaration = null
+		let e = vhere(context, from, owner, pieces.data[index], VSPACE_MODULE, token, &found)
+		if err_is(e) || found == null:
+			*out = null
+			ret e
+		owner = found.module
+		index = index + 1
+	ret vhere(context, from, owner, pieces.data[index], space, token, out)
+
+# vunknown reports an unknown name, or fails silently for a declaration dropped for a syntax error,
+# whose error is already reported (vbroken).
+pub F vunknown(context: *VProgram, path: Str, token: *Token, message: Str) -> Err:
+	let name = str_from(path, str_last_index_byte(path, 58) + 1)
+	if flag_get_str(&context.broken, name):
+		context.silent = context.silent + 1
+		ret errDiagnostic()
+	# One diagnostic stands for every use of the same unknown name: a program written in parts would
+	# otherwise bury its other errors under the uses of what is not written yet.
+	let key = str_cat3(context.lasting, message, " ", path)
+	let seen_p = table_get_str(&context.unknown, key)
+	if seen_p != null:
+		let seen = ptrcast(*Pair, seen_p)
+		seen.b = seen.b + 1
+		let dg = &context.diagnostics.data[seen.a]
+		dg.message = str_cat3(context.lasting, key, ", used ", str_cat(context.lasting, itoa(context.lasting, seen.b), " times [SPEC-symbol-namespaces]"))
+		context.silent = context.silent + 1
+		ret errDiagnostic()
+	let fresh = Pair{a: context.diagnostics.len, b: 1}
+	table_put_str(&context.unknown, key, ptrcast(*u8, &fresh))
+	ret vf_fail(context, token, 204, str_cat(context.lasting, key, " [SPEC-symbol-namespaces]"))
+
+# vlookup_type resolves a type name or path seen from owner.
+pub F vlookup_type(context: *VProgram, owner: *VModule, path: Str, token: *Token, out: **Type) -> Err:
+	let found: *VDeclaration = null
+	let e = vfindpath(context, owner, path, VSPACE_TYPE, token, &found)
+	if err_is(e):
+		*out = null
+		ret e
+	if found == null:
+		*out = null
+		ret vunknown(context, path, token, "unknown type name")
+	vreference(context, token, found)
+	*out = found.type_ref
+	ret err_none()
+
+# vlookup_expr resolves a function, constant or external data name or path seen from owner.
+pub F vlookup_expr(context: *VProgram, owner: *VModule, path: Str, token: *Token, out: *VDeclaration) -> Err:
+	let found: *VDeclaration = null
+	let e = vfindpath(context, owner, path, VSPACE_VALUE, token, &found)
+	if err_is(e):
+		ret e
+	if found == null:
+		ret vunknown(context, path, token, "unknown name")
+	vreference(context, token, found)
+	*out = *found
+	ret err_none()
+
+# vreference records which declaration a reference token names (for renames in the compile
+# server): a function's name token, or the declaration token of the others.
+pub F vreference(context: *VProgram, ref: *Token, found: *VDeclaration):
+	let target: *Token = null
+	if found.function != null:
+		target = found.function.token
+	elif found.type_ref != null:
+		target = found.type_ref.token
+	elif found.value != null && found.value.kind == VDECL_CONSTANT:
+		target = found.value.constant.token
+	elif found.value != null:
+		target = found.value.external_data.token
+	vrefer(context, ref, target)
+	ret
+
+# vrefer records that the name token ref resolves to the name token target.
+pub F vrefer(context: *VProgram, ref: *Token, target: *Token):
+	if target == null || ref == null || context.no_references:
+		ret
+	let t = target
+	tab_put_of(&context.references, &ref, ptrcast(*u8, &t))
+	ret
+
+# vresolve_import resolves a use binding once (SPEC-module-use): its path names exactly one
+# namespace; bindings may refer forward, not in a cycle.
+pub F vresolve_import(context: *VProgram, imported: *VImport) -> Err:
+	if imported.state == 3:
+		# reported at the binding
+		context.silent = context.silent + 1
+		ret errDiagnostic()
+	if imported.state == 2:
+		ret err_none()
+	if imported.state == 1:
+		imported.state = 3
+		ret vf_fail(context, imported.token, 205, "cyclic use binding [SPEC-module-use]")
+	imported.state = 1
+	let found: *VDeclaration = null
+	let space = VSPACE_TYPE
+	while space <= VSPACE_MODULE:
+		let candidate: *VDeclaration = null
+		let e = vfindpath(context, imported.owner, imported.path, space, imported.token, &candidate)
+		if err_is(e):
+			imported.state = 3
+			ret e
+		if candidate != null:
+			if found != null:
+				imported.state = 3
+				ret vf_fail(context, imported.token, 206, "use path names more than one namespace; use its module and a path [SPEC-module-use]")
+			found = candidate
+			imported.space = space
+		space = space + 1
+	if found == null:
+		imported.state = 3
+		ret vunknown(context, imported.path, imported.token, "unknown use target")
+	imported.target = found
+	imported.state = 2
+	vreference(context, imported.at, found)
+	ret err_none()
+
+# vresolve_imports resolves every use binding and rejects an alias that a declaration or another
+# binding of the module already has in its namespace.
+pub F vresolve_imports(context: *VProgram):
+	let mi: isize = 0
+	while mi < context.modules.len:
+		let module = context.modules.data[mi]
+		mi = mi + 1
+		let i: isize = 0
+		while i < module.imports.len:
+			let imported = module.imports.data[i]
+			let i_index = i
+			i = i + 1
+			let re = vresolve_import(context, imported)
+			if err_is(re):
+				continue
+			let taken = false
+			if imported.space == VSPACE_TYPE:
+				taken = vmodule_type(module, imported.alias) != null
+			elif imported.space == VSPACE_VALUE:
+				taken = vexpression_declared(module, imported.alias)
+			elif imported.space == VSPACE_MODULE:
+				let c: isize = 0
+				while c < module.children.len:
+					let child = module.children.data[c]
+					c = c + 1
+					taken = taken || str_eq(child.name, imported.alias)
+			let o: isize = 0
+			while o < i_index:
+				let other = module.imports.data[o]
+				o = o + 1
+				taken = taken || (other.state == 2 && str_eq(other.alias, imported.alias) && other.space == imported.space)
+			if taken:
+				vf_fail(context, imported.token, 207, str_cat3(context.lasting, "use binding ", imported.alias, " conflicts with a declaration or binding of the module [SPEC-module-use]"))
+	ret
+
+# vexpression_declared reports whether module declares name as F, C or V.
+pub F vexpression_declared(module: *VModule, name: Str) -> bool:
+	ret vmodule_function(module, name) != null || vmodule_constant(module, name) != null || vmodule_external(module, name) != null
+
+# vpublic_type rejects a private nominal type exposed through a public declaration
+# (SPEC-module-visibility), inside pointers, views, storage, slices, arrays and fn types.
+pub F vpublic_type(context: *VProgram, ty: *Type, token: *Token, seen: *Table) -> Err:
+	if ty == null || ty.kind <= TYPE_F64 || ty.kind == TYPE_F32 || flag_get_of(seen, &ty):
+		ret err_none()
+	flag_set_of(seen, &ty, true)
+	let kind = ty.kind
+	if kind == TYPE_RECORD && ty.is_tuple:
+		let f: isize = 0
+		while f < ty.record_fields.len:
+			let e3 = vpublic_type(context, (ty.record_fields.data[f]).type_ref, token, seen)
+			if err_is(e3):
+				ret e3
+			f = f + 1
+		ret err_none()
+	if kind == TYPE_RECORD || kind == TYPE_FORWARD_RECORD:
+		if ty.visible == 0:
+			ret vf_fail(context, token, 205, str_cat3(context.lasting, "a public declaration exposes the private type ", ty.name, " [SPEC-module-visibility]"))
+		let i: isize = 0
+		while i < ty.type_args.len:
+			let e = vpublic_type(context, ty.type_args.data[i], token, seen)
+			if err_is(e):
+				ret e
+			i = i + 1
+		ret err_none()
+	if kind == TYPE_FUNCTION:
+		let j: isize = 0
+		while j < ty.parameters.len:
+			let e2 = vpublic_type(context, ty.parameters.data[j], token, seen)
+			if err_is(e2):
+				ret e2
+			j = j + 1
+		ret vpublic_type(context, ty.result, token, seen)
+	ret vpublic_type(context, ty.target, token, seen)
+
+# path_clean is filepath.Clean: lexical cleanup of a slash-separated path.
+pub F path_clean(mem: *Arena, path: Str) -> Str:
+	if slen(path) == 0:
+		ret "."
+	let rooted = path[0] == 47
+	let out: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+	let parts = str_split(mem, path, "/")
+	let i: isize = 0
+	while i < parts.len:
+		let part = parts.data[i]
+		i = i + 1
+		if slen(part) == 0 || str_eq(part, "."):
+			continue
+		if str_eq(part, ".."):
+			if out.len > 0 && !str_eq(out.data[out.len - 1], ".."):
+				out.len = out.len - 1
+				continue
+			if !rooted:
+				vec_push(&out, &part)
+			continue
+		vec_push(&out, &part)
+	let b = buf_new(mem)
+	if rooted:
+		buf_byte(&b, 47)
+	let k: isize = 0
+	while k < out.len:
+		if k > 0:
+			buf_byte(&b, 47)
+		buf_str(&b, out.data[k])
+		k = k + 1
+	if b.len == 0:
+		ret "."
+	ret buf_text(&b)
+
+# path_join is filepath.Join for two elements.
+pub F path_join(mem: *Arena, a: Str, b: Str) -> Str:
+	if slen(a) == 0 && slen(b) == 0:
+		ret ""
+	if slen(a) == 0:
+		ret path_clean(mem, b)
+	if slen(b) == 0:
+		ret path_clean(mem, a)
+	ret path_clean(mem, str_cat3(mem, a, "/", b))
+
+# path_dir is filepath.Dir: the directory part of a path, cleaned, or "." when there is none.
+pub F path_dir(mem: *Arena, path: Str) -> Str:
+	let i = str_last_index_byte(path, 47)
+	let dir = str_sub(path, 0, i + 1)
+	ret path_clean(mem, dir)

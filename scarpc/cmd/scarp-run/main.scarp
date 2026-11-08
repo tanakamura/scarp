@@ -1,0 +1,1111 @@
+unit main
+
+# Port of bootstrap/go/frontend/common.go plus the library the port needs in place of the Go
+# standard library: strings (Str), growable vectors (Vec), byte builders (Buf), output, files.
+
+pub T Str = []const char
+pub T Err = []const char
+pub T BytePtr = *u8
+
+pub F malloc(bytes: usize) -> *void extern "malloc"
+pub F realloc(memory: *void, bytes: usize) -> *void extern "realloc"
+pub F free(memory: *void) extern "free"
+pub F memcpy(dst: *u8, src: *const u8, count: usize) -> *u8 extern "memcpy"
+pub F memcmp(a: *const u8, b: *const u8, count: usize) -> i32 extern "memcmp"
+pub F write(fd: i32, data: *const u8, length: usize) -> i64 extern "write"
+pub F read(fd: i32, data: *u8, length: usize) -> i64 extern "read"
+pub F exit(status: i32) attr(noreturn) extern "exit"
+pub F fopen(path: *const u8, mode: *const u8) -> *void extern "fopen"
+pub F fread(data: *u8, size: usize, count: usize, file: *void) -> usize extern "fread"
+pub F fclose(file: *void) -> i32 extern "fclose"
+pub F stat_path(path: *const u8, info: *u64) -> i32 extern "stat"
+pub F realpath_c(path: *const u8, resolved: *u8) -> *u8 extern "realpath"
+pub F getcwd_c(buffer: *u8, size: usize) -> *u8 extern "getcwd"
+pub F getenv_c(name: *const u8) -> *u8 extern "getenv"
+pub F strlen_c(s: *const u8) -> usize extern "strlen"
+pub F fseek_c(file: *void, offset: i64, whence: i32) -> i32 extern "fseek"
+pub F ftell_c(file: *void) -> i64 extern "ftell"
+
+# The error of a Go function: an empty Err is nil; a non-empty one is the named error.
+pub C ERR_DIAGNOSTIC_NAME: usize = 10
+
+pub F err_none() -> Err:
+	let e = zero(Err)
+	ret e
+
+pub F err_is(e: Err) -> bool:
+	ret e.len != 0
+
+pub F str_eq(a: Str, b: Str) -> bool:
+	if a.len != b.len:
+		ret false
+	if a.len == 0:
+		ret true
+	ret memcmp(a.data, b.data, a.len) == 0
+
+pub F slen(s: Str) -> isize:
+	ret cvt(isize, s.len)
+
+# substring of s from start (inclusive) to end (exclusive); both checked by the caller.
+pub F str_sub(s: Str, start: isize, end: isize) -> Str:
+	ret subslice(s, cvt(usize, start), cvt(usize, end))
+
+pub F str_from(s: Str, start: isize) -> Str:
+	ret subslice(s, cvt(usize, start), s.len)
+
+pub F str_at(s: Str, i: isize) -> u8:
+	ret s[cvt(usize, i)]
+
+pub F str_empty() -> Str:
+	let s = ""
+	ret s
+
+pub F str_cat(a: Str, b: Str) -> Str:
+	let total = a.len + b.len
+	let out = mem_alloc(total + 1)
+	if a.len > 0:
+		memcpy(out, a.data, a.len)
+	if b.len > 0:
+		memcpy(offset(out, cvt(isize, a.len)), b.data, b.len)
+	let made = []const char{len: total, data: ptrcast(*const char, out)}
+	ret made
+
+pub F str_cat3(a: Str, b: Str, c: Str) -> Str:
+	ret str_cat(str_cat(a, b), c)
+
+pub F str_dup(s: Str) -> Str:
+	let out = mem_alloc(s.len + 1)
+	if s.len > 0:
+		memcpy(out, s.data, s.len)
+	let made = []const char{len: s.len, data: ptrcast(*const char, out)}
+	ret made
+
+pub F str_index_byte(s: Str, c: u8) -> isize:
+	let i: usize = 0
+	while i < s.len:
+		if s[i] == c:
+			ret cvt(isize, i)
+		i = i + 1
+	ret -1
+
+pub F str_last_index_byte(s: Str, c: u8) -> isize:
+	let i = cvt(isize, s.len) - 1
+	while i >= 0:
+		if s[cvt(usize, i)] == c:
+			ret i
+		i = i - 1
+	ret -1
+
+pub F str_has_prefix(s: Str, prefix: Str) -> bool:
+	if s.len < prefix.len:
+		ret false
+	if prefix.len == 0:
+		ret true
+	ret memcmp(s.data, prefix.data, prefix.len) == 0
+
+pub F str_has_suffix(s: Str, suffix: Str) -> bool:
+	if s.len < suffix.len:
+		ret false
+	if suffix.len == 0:
+		ret true
+	ret memcmp(offset(ptrcast(*u8, s.data), cvt(isize, s.len - suffix.len)), suffix.data, suffix.len) == 0
+
+pub F str_trim_prefix(s: Str, prefix: Str) -> Str:
+	if str_has_prefix(s, prefix):
+		ret str_from(s, slen(prefix))
+	ret s
+
+pub F str_trim_suffix(s: Str, suffix: Str) -> Str:
+	if str_has_suffix(s, suffix):
+		ret str_sub(s, 0, slen(s) - slen(suffix))
+	ret s
+
+# str_index finds the first occurrence of pattern in s, or -1.
+pub F str_index(s: Str, pattern: Str) -> isize:
+	if pattern.len == 0:
+		ret 0
+	if s.len < pattern.len:
+		ret -1
+	let i: usize = 0
+	while i + pattern.len <= s.len:
+		if s[i] == pattern[0] && memcmp(offset(ptrcast(*u8, s.data), cvt(isize, i)), pattern.data, pattern.len) == 0:
+			ret cvt(isize, i)
+		i = i + 1
+	ret -1
+
+pub F str_contains(s: Str, pattern: Str) -> bool:
+	ret str_index(s, pattern) >= 0
+
+pub F str_count(s: Str, pattern: Str) -> isize:
+	if pattern.len == 0:
+		ret slen(s) + 1
+	let n: isize = 0
+	let rest = s
+	while true:
+		let at = str_index(rest, pattern)
+		if at < 0:
+			break
+		n = n + 1
+		rest = str_from(rest, at + slen(pattern))
+	ret n
+
+# str_trim_space trims the ASCII white space of Go's strings.TrimSpace.
+pub F str_trim_space(s: Str) -> Str:
+	let start: usize = 0
+	let end = s.len
+	while start < end && is_space(s[start]):
+		start = start + 1
+	while end > start && is_space(s[end - 1]):
+		end = end - 1
+	ret subslice(s, cvt(usize, start), cvt(usize, end))
+
+pub F is_space(c: u8) -> bool:
+	ret c == 32 || (c >= 9 && c <= 13)
+
+# str_trim_right trims the bytes in cutset from the end.
+pub F str_trim_right(s: Str, cutset: Str) -> Str:
+	let end = slen(s)
+	while end > 0 && str_index_byte(cutset, s[cvt(usize, end - 1)]) >= 0:
+		end = end - 1
+	ret str_sub(s, 0, end)
+
+# str_split splits s around each occurrence of sep (sep non-empty), like strings.Split.
+pub F str_split(s: Str, sep: Str) -> Vec[Str]:
+	let out: Vec[Str] = vec_new(cvt(isize, sizeof(Str)))
+	let rest = s
+	while true:
+		let at = str_index(rest, sep)
+		if at < 0:
+			let last = rest
+			vec_push(&out, &last)
+			break
+		let piece = str_sub(rest, 0, at)
+		vec_push(&out, &piece)
+		rest = str_from(rest, at + slen(sep))
+	ret out
+
+# str_join joins parts with sep.
+pub F str_join(parts: *Vec[Str], sep: Str) -> Str:
+	let out = buf_new()
+	let i: isize = 0
+	while i < parts.len:
+		if i > 0:
+			buf_str(&out, sep)
+		buf_str(&out, parts.data[i])
+		i = i + 1
+	ret buf_text(&out)
+
+pub F str_join_one(sep: Str, a: Str) -> Str:
+	ret a
+
+# Lexicographic comparison as Go's string ordering: negative, zero or positive.
+pub F str_cmp(a: Str, b: Str) -> i32:
+	let n = a.len
+	if b.len < n:
+		n = b.len
+	let i: usize = 0
+	while i < n:
+		if a[i] != b[i]:
+			if a[i] < b[i]:
+				ret -1
+			ret 1
+		i = i + 1
+	if a.len < b.len:
+		ret -1
+	if a.len > b.len:
+		ret 1
+	ret 0
+
+# Byte builder (strings.Builder and []byte appends).
+pub R Buf:
+	data: *u8
+	len: isize
+	cap: isize
+
+pub F buf_new() -> Buf:
+	ret Buf{data: null, len: 0, cap: 0}
+
+pub F buf_reserve(b: *Buf, extra: isize):
+	if b.len + extra <= b.cap:
+		ret
+	let ncap = b.cap * 2 + 64
+	if ncap < b.len + extra:
+		ncap = b.len + extra
+	let fresh = mem_alloc(cvt(usize, ncap))
+	if b.len > 0:
+		memcpy(fresh, b.data, cvt(usize, b.len))
+	b.data = fresh
+	b.cap = ncap
+	ret
+
+pub F buf_byte(b: *Buf, c: u8):
+	buf_reserve(b, 1)
+	*offset(b.data, b.len) = c
+	b.len = b.len + 1
+	ret
+
+pub F buf_str(b: *Buf, s: Str):
+	buf_reserve(b, slen(s))
+	if s.len > 0:
+		memcpy(offset(b.data, b.len), s.data, s.len)
+	b.len = b.len + slen(s)
+	ret
+
+pub F buf_text(b: *Buf) -> Str:
+	let made = []const char{len: cvt(usize, b.len), data: ptrcast(*const char, b.data)}
+	ret made
+
+pub F buf_bytes_of(b: *Buf, data: *const u8, n: isize):
+	buf_reserve(b, n)
+	if n > 0:
+		memcpy(offset(b.data, b.len), data, cvt(usize, n))
+	b.len = b.len + n
+	ret
+
+pub F buf_int(b: *Buf, value: i64):
+	if value < 0:
+		buf_byte(b, 45)
+		buf_uint(b, cvt(u64, 0 - value))
+	else:
+		buf_uint(b, cvt(u64, value))
+	ret
+
+pub F buf_uint(b: *Buf, value: u64):
+	let digits = zero([24]u8)
+	let n: usize = 0
+	let v = value
+	while true:
+		digits[n] = cvt(u8, 48 + v % 10)
+		n = n + 1
+		v = v / 10
+		if v == 0:
+			break
+	while n > 0:
+		n = n - 1
+		buf_byte(b, digits[n])
+	ret
+
+# buf_hex writes value in lower-case hex without a prefix.
+pub F buf_hex(b: *Buf, value: u64):
+	let digits = zero([24]u8)
+	let n: usize = 0
+	let v = value
+	while true:
+		let d = v % 16
+		if d < 10:
+			digits[n] = cvt(u8, 48 + d)
+		else:
+			digits[n] = cvt(u8, 87 + d)
+		n = n + 1
+		v = v / 16
+		if v == 0:
+			break
+	while n > 0:
+		n = n - 1
+		buf_byte(b, digits[n])
+	ret
+
+# Decimal text of an isize, as strconv.Itoa.
+pub F itoa(value: i64) -> Str:
+	let b = buf_new()
+	buf_int(&b, value)
+	ret buf_text(&b)
+
+pub F utoa(value: u64) -> Str:
+	let b = buf_new()
+	buf_uint(&b, value)
+	ret buf_text(&b)
+
+# Growable vectors. The element size is passed at creation; T itself is never read or
+# written by value here, only through pointers.
+pub R Vec[T]:
+	data: *T
+	len: isize
+	cap: isize
+	size: isize
+
+pub F vec_new[T](size: isize) -> Vec[T]:
+	ret Vec{data: null, len: 0, cap: 0, size: size}
+
+pub F vec_push[T](v: *Vec[T], value: *T):
+	if v.len == v.cap:
+		let ncap = v.cap * 2 + 8
+		v.data = ptrcast(*T, realloc(ptrcast(*void, v.data), cvt(usize, ncap * v.size)))
+		v.cap = ncap
+	memcpy(ptrcast(*u8, offset(ptrcast(*u8, v.data), v.len * v.size)), ptrcast(*u8, value), cvt(usize, v.size))
+	v.len = v.len + 1
+	ret
+
+pub F vec_at[T](v: *Vec[T], i: isize) -> *T attr(inline):
+	ret ptrcast(*T, offset(ptrcast(*u8, v.data), i * v.size))
+
+pub F vec_pop[T](v: *Vec[T]):
+	v.len = v.len - 1
+	ret
+
+pub F vec_clear[T](v: *Vec[T]):
+	v.len = 0
+	ret
+
+# mem_alloc returns zero-initialized, never-freed memory (the Go code relies on the GC).
+pub F mem_alloc(bytes: usize) -> *u8:
+	let memory = ptrcast(*u8, malloc(bytes + 1))
+	let i: usize = 0
+	while i < bytes + 1:
+		*offset(memory, cvt(isize, i)) = 0
+		i = i + 1
+	ret memory
+
+# fatal reports an internal failure the way Go's panic does, and exits with status 2.
+pub F fatal(message: Str):
+	write(2, "panic: \0".data, 8)
+	write(2, message.data, message.len)
+	write(2, "\n".data, 1)
+	exit(2)
+	ret
+
+# Tables: the Go maps of the port. Keys and values are stored as bytes of a fixed size (valsize
+# may be 1 for a set). mode 0 keys are keysize raw bytes compared with memcmp; mode 1 keys are
+# Str values (keysize 16) compared by content. Iteration follows insertion order (dense arrays).
+pub R Table:
+	mode: isize
+	keysize: isize
+	valsize: isize
+	count: isize
+	dense_cap: isize
+	keys: *u8
+	vals: *u8
+	hashes: *u64
+	index_cap: isize
+	index: *isize
+
+pub F table_new(mode: isize, keysize: isize, valsize: isize) -> Table:
+	ret Table{mode: mode, keysize: keysize, valsize: valsize, count: 0, dense_cap: 0, keys: null, vals: null, hashes: null, index_cap: 0, index: null}
+
+pub F table_hash(t: *Table, key: *u8) -> u64:
+	let h: u64 = 14695981039346656037
+	if t.mode == 1:
+		let s = ptrcast(*Str, key)
+		let i: usize = 0
+		while i < s.len:
+			h = (h ^ cvt(u64, s.data[i])) * 1099511628211
+			i = i + 1
+		ret h
+	let i: isize = 0
+	while i < t.keysize:
+		h = (h ^ cvt(u64, *offset(key, i))) * 1099511628211
+		i = i + 1
+	ret h
+
+pub F table_key_eq(t: *Table, a: *u8, b: *u8) -> bool:
+	if t.mode == 1:
+		ret str_eq(*ptrcast(*Str, a), *ptrcast(*Str, b))
+	if t.keysize == 0:
+		ret true
+	ret memcmp(a, b, cvt(usize, t.keysize)) == 0
+
+# table_find returns the dense index of key, or -1.
+pub F table_find(t: *Table, key: *u8) -> isize:
+	if t.count == 0:
+		ret -1
+	let h = table_hash(t, key)
+	let mask = cvt(u64, t.index_cap - 1)
+	let slot = h & mask
+	while true:
+		let di = *offset(t.index, cvt(isize, slot))
+		if di < 0:
+			ret -1
+		if *offset(t.hashes, di) == h && table_key_eq(t, offset(t.keys, di * t.keysize), key):
+			ret di
+		slot = (slot + 1) & mask
+	ret -1
+
+# table_get returns the value bytes of key, or null when the key is absent.
+pub F table_get(t: *Table, key: *u8) -> *u8:
+	let di = table_find(t, key)
+	if di < 0:
+		ret null
+	ret offset(t.vals, di * t.valsize)
+
+pub F table_has(t: *Table, key: *u8) -> bool:
+	ret table_find(t, key) >= 0
+
+pub F table_index_insert(t: *Table, di: isize, h: u64):
+	let mask = cvt(u64, t.index_cap - 1)
+	let slot = h & mask
+	while *offset(t.index, cvt(isize, slot)) >= 0:
+		slot = (slot + 1) & mask
+	*offset(t.index, cvt(isize, slot)) = di
+	ret
+
+pub F table_rebuild_index(t: *Table, cap: isize):
+	t.index_cap = cap
+	t.index = ptrcast(*isize, mem_alloc(cvt(usize, cap * 8)))
+	let i: isize = 0
+	while i < cap:
+		*offset(t.index, i) = -1
+		i = i + 1
+	let di: isize = 0
+	while di < t.count:
+		table_index_insert(t, di, *offset(t.hashes, di))
+		di = di + 1
+	ret
+
+# table_put stores value (valsize bytes) under key and returns the stored value bytes.
+pub F table_put(t: *Table, key: *u8, value: *u8) -> *u8:
+	let di = table_find(t, key)
+	if di < 0:
+		if t.count == t.dense_cap:
+			let ncap = t.dense_cap * 2 + 8
+			let nkeys = mem_alloc(cvt(usize, ncap * t.keysize))
+			let nvals = mem_alloc(cvt(usize, ncap * t.valsize + 1))
+			let nhashes = ptrcast(*u64, mem_alloc(cvt(usize, ncap * 8)))
+			if t.count > 0:
+				memcpy(nkeys, t.keys, cvt(usize, t.count * t.keysize))
+				memcpy(nvals, t.vals, cvt(usize, t.count * t.valsize))
+				memcpy(ptrcast(*u8, nhashes), ptrcast(*u8, t.hashes), cvt(usize, t.count * 8))
+			t.keys = nkeys
+			t.vals = nvals
+			t.hashes = nhashes
+			t.dense_cap = ncap
+		di = t.count
+		if t.keysize > 0:
+			memcpy(offset(t.keys, di * t.keysize), key, cvt(usize, t.keysize))
+		let h = table_hash(t, key)
+		*offset(t.hashes, di) = h
+		t.count = t.count + 1
+		if t.count * 2 >= t.index_cap:
+			let cap = t.index_cap * 2
+			if cap < 16:
+				cap = 16
+			table_rebuild_index(t, cap)
+		else:
+			table_index_insert(t, di, h)
+	if t.valsize > 0 && value != null:
+		memcpy(offset(t.vals, di * t.valsize), value, cvt(usize, t.valsize))
+	ret offset(t.vals, di * t.valsize)
+
+# Typed helpers: K is the type of the key; key is the address of the key value.
+pub F tab_get_of[K](t: *Table, key: *K) -> *u8:
+	ret table_get(t, ptrcast(*u8, key))
+
+pub F tab_put_of[K](t: *Table, key: *K, value: *u8) -> *u8:
+	ret table_put(t, ptrcast(*u8, key), value)
+
+pub F errDiagnostic() -> Err:
+	ret "Diagnostic"
+
+pub F table_put_str(t: *Table, key: Str, value: *u8) -> *u8:
+	let k = key
+	ret table_put(t, ptrcast(*u8, &k), value)
+
+pub F table_get_str(t: *Table, key: Str) -> *u8:
+	let k = key
+	ret table_get(t, ptrcast(*u8, &k))
+
+pub F table_find_str(t: *Table, key: Str) -> isize:
+	let k = key
+	ret table_find(t, ptrcast(*u8, &k))
+
+pub F table_has_str(t: *Table, key: Str) -> bool:
+	let k = key
+	ret table_find(t, ptrcast(*u8, &k)) >= 0
+
+pub F imax(a: isize, b: isize) -> isize attr(inline):
+	if a > b:
+		ret a
+	ret b
+
+pub F umax(a: usize, b: usize) -> usize:
+	if a > b:
+		ret a
+	ret b
+
+# alloc_bytes is malloc with the byte pointer type this unit uses.
+F alloc_bytes(bytes: usize) -> *u8:
+	ret ptrcast(*u8, malloc(bytes))
+
+# hex_digit is the value of one hexadecimal digit, or -1.
+F hex_digit(c: u8) -> isize:
+	if c >= 48 && c <= 57:
+		ret cvt(isize, c) - 48
+	if c >= 97 && c <= 102:
+		ret cvt(isize, c) - 87
+	if c >= 65 && c <= 70:
+		ret cvt(isize, c) - 55
+	ret -1
+
+# put_buf_le appends the low size bytes of v, little-endian.
+F put_buf_le(b: *Buf, v: u64, size: isize):
+	let k: isize = 0
+	while k < size:
+		buf_byte(b, cvt(u8, v >> cvt(u64, 8 * k)))
+		k = k + 1
+	ret
+
+
+# Port of bootstrap/go/cmd/scarp-run/main.go: scarp-run runs a program and, when a signal kills it, writes a
+# core file of it and asks `scarpc debug` where it stopped (docs/iter2/debug_server.md). It knows nothing of
+# SCARP: it controls the process. The program's stdin, stdout, stderr and exit status pass through; a program
+# killed by signal s exits 128+s. The Go syscall and os/exec calls are libc calls here.
+
+
+# Process control and files (libc).
+F fork() -> i32 extern "fork"
+F execv(path: *const u8, argv: **u8) -> i32 extern "execv"
+F waitpid(pid: i32, status: *i32, options: i32) -> i32 extern "waitpid"
+F ptrace(request: i64, pid: i64, addr: u64, data: u64) -> i64 extern "ptrace"
+F access(path: *const u8, mode: i32) -> i32 extern "access"
+F kill(pid: i32, sig: i32) -> i32 extern "kill"
+F getpid() -> i32 extern "getpid"
+F readlink(path: *const u8, buf: *u8, size: usize) -> i64 extern "readlink"
+F open3(path: *const u8, flags: i32, mode: u32) -> i32 extern "open"
+F close(fd: i32) -> i32 extern "close"
+F pread(fd: i32, data: *u8, n: usize, offset: i64) -> i64 extern "pread"
+F dup2(old: i32, new: i32) -> i32 extern "dup2"
+# ---------------------------------------------------------------- small helpers
+
+F c_str(s: Str) -> *u8:
+	let out = alloc_bytes(s.len + 1)
+	let k: usize = 0
+	while k < s.len:
+		*offset(out, cvt(isize, k)) = s[k]
+		k = k + 1
+	*offset(out, cvt(isize, s.len)) = 0
+	ret out
+
+F text_of_c(p: *u8) -> Str:
+	let n = strlen_c(p)
+	let out = alloc_bytes(n + 1)
+	let k: usize = 0
+	while k < n:
+		*offset(out, cvt(isize, k)) = *offset(p, cvt(isize, k))
+		k = k + 1
+	let made = []const char{len: n, data: ptrcast(*const char, out)}
+	ret made
+
+F eline(s: Str):
+	write(2, s.data, s.len)
+	write(2, "\n".data, 1)
+	ret
+
+# dir_of is the directory part of a path (filepath.Dir).
+F dir_of(path: Str) -> Str:
+	let i = str_last_index_byte(path, 47)
+	if i < 0:
+		ret "."
+	if i == 0:
+		ret "/"
+	ret str_sub(path, 0, i)
+
+# read_whole reads a file of the system (a /proc file: its size is unknown, so read until end).
+F read_whole(path: Str, out: *Buf) -> bool:
+	let fd = open3(c_str(path), 0, 0)
+	if fd < 0:
+		ret false
+	let chunk = zero([4096]u8)
+	while true:
+		let n = read(fd, &chunk[0], 4096)
+		if n <= 0:
+			break
+		let k: i64 = 0
+		while k < n:
+			buf_byte(out, chunk[cvt(usize, k)])
+			k = k + 1
+	close(fd)
+	ret true
+
+# ---------------------------------------------------------------- arguments
+
+R Args:
+	entry: Str
+	core: Str
+	frames: isize
+	rest: Vec[Str]
+
+# parse_args reads the flags before the program (the flag package: -name value, -name=value).
+F parse_args(argv: Vec[Str], out: *Args) -> i32:
+	out.entry = str_empty()
+	out.core = str_empty()
+	out.frames = 16
+	out.rest = vec_new(cvt(isize, sizeof(Str)))
+	let i: isize = 0
+	while i < argv.len:
+		let a = argv.data[i]
+		if slen(a) < 2 || a[0] != 45:
+			break
+		let name = str_from(a, 1)
+		if str_has_prefix(name, "-"):
+			name = str_from(name, 1)
+		let value = str_empty()
+		let has_value = false
+		let eq = str_index_byte(name, 61)
+		if eq >= 0:
+			value = str_from(name, eq + 1)
+			name = str_sub(name, 0, eq)
+			has_value = true
+		if str_eq(name, "entry") || str_eq(name, "core") || str_eq(name, "frames"):
+			if !has_value:
+				if i + 1 >= argv.len:
+					ret 2
+				i = i + 1
+				value = argv.data[i]
+			if str_eq(name, "entry"):
+				out.entry = value
+			elif str_eq(name, "core"):
+				out.core = value
+			else:
+				let n: i64 = 0
+				if !atoi_plain(value, &n):
+					ret 2
+				out.frames = cvt(isize, n)
+		else:
+			ret 2
+		i = i + 1
+	while i < argv.len:
+		let r = argv.data[i]
+		vec_push(&out.rest, &r)
+		i = i + 1
+	ret 0
+
+F atoi_plain(s: Str, out: *i64) -> bool:
+	if slen(s) == 0:
+		ret false
+	let v: i64 = 0
+	let k: usize = 0
+	while k < s.len:
+		if s[k] < 48 || s[k] > 57:
+			ret false
+		v = v * 10 + cvt(i64, s[k] - 48)
+		k = k + 1
+	*out = v
+	ret true
+
+# ---------------------------------------------------------------- running the program
+
+# run runs the program traced; on a fatal signal it writes a core and lets the signal kill it. The results:
+# the exit status, the signal (0 for none) and the core path.
+F run_traced(program: Str, args: Vec[Str], core_path: Str, status_out: *i64, signal_out: *i64, core_out: *Str) -> bool:
+	*status_out = 0
+	*signal_out = 0
+	*core_out = str_empty()
+	let argv = alloc_bytes(cvt(u64, 8 * (args.len + 1)))
+	let k: isize = 0
+	while k < args.len:
+		*ptrcast(**u8, offset(argv, k * 8)) = c_str(args.data[k])
+		k = k + 1
+	*ptrcast(**u8, offset(argv, args.len * 8)) = null
+	let pid = fork()
+	if pid == 0:
+		ptrace(0, 0, 0, 0)
+		execv(c_str(program), ptrcast(**u8, argv))
+		exit(127)
+	if pid < 0:
+		ret false
+	let ws: i32 = 0
+	waitpid(pid, &ws, 0)
+	let deliver: i64 = 0
+	while true:
+		ptrace(7, cvt(i64, pid), 0, cvt(u64, deliver))
+		waitpid(pid, &ws, 0)
+		let low = cvt(i64, ws) & 127
+		if low == 0:
+			*status_out = cvt(i64, (cvt(i64, ws) >> 8) & 255)
+			ret true
+		if low != 127:
+			*signal_out = cvt(i64, low)
+			ret true
+		let stopsig = cvt(i64, (cvt(i64, ws) >> 8) & 255)
+		deliver = stopsig
+		if is_fatal_signal(stopsig):
+			let path = str_empty()
+			if !write_core(pid, stopsig, core_path, &path):
+				eline("scarp-run: no core")
+				path = str_empty()
+			kill(pid, 9)
+			ptrace(7, cvt(i64, pid), 0, 0)
+			waitpid(pid, &ws, 0)
+			*signal_out = stopsig
+			*core_out = path
+			ret true
+
+# is_fatal_signal: the signals that end the program with a core by default.
+F is_fatal_signal(s: i64) -> bool:
+	ret s == 4 || s == 11 || s == 8 || s == 7 || s == 6 || s == 31 || s == 5
+
+# signal_name is the name the report uses (signalName).
+F signal_name(s: i64) -> Str:
+	if s == 4:
+		ret "SIGILL (a run-time check failed)"
+	if s == 11:
+		ret "SIGSEGV"
+	if s == 8:
+		ret "SIGFPE"
+	if s == 7:
+		ret "SIGBUS"
+	if s == 6:
+		ret "SIGABRT"
+	if s == 31:
+		ret "SIGSYS"
+	if s == 5:
+		ret "SIGTRAP"
+	ret str_cat("signal ", itoa(s))
+
+# ---------------------------------------------------------------- the core file
+
+# write_core writes an ELF core file of the stopped process: its registers, auxiliary vector and writable memory.
+F write_core(pid: i32, signal: i64, path_in: Str, out_path: *Str) -> bool:
+	let regs = zero([27]u64)
+	if ptrace(12, cvt(i64, pid), 0, addr_bits(ptrcast(*u8, &regs[0]))) < 0:
+		ret false
+	let fpregs = zero([512]u8)
+	if ptrace(14, cvt(i64, pid), 0, addr_bits(&fpregs[0])) < 0:
+		ret false
+	let auxv = buf_new()
+	let maps_text = buf_new()
+	let auxv_path = str_cat3("/proc/", itoa(cvt(isize, pid)), "/auxv")
+	if !read_whole(auxv_path, &auxv):
+		ret false
+	let maps_path = str_cat3("/proc/", itoa(cvt(isize, pid)), "/maps")
+	if !read_whole(maps_path, &maps_text):
+		ret false
+	let mem_fd = open3(c_str(str_cat3("/proc/", itoa(cvt(isize, pid)), "/mem")), 0, 0)
+	if mem_fd < 0:
+		ret false
+	# segments: the writable mappings (start, data, flags)
+	let seg_starts: Vec[u64] = vec_new(cvt(isize, sizeof(u64)))
+	let seg_data: Vec[Buf] = vec_new(cvt(isize, sizeof(Buf)))
+	let seg_flags: Vec[u64] = vec_new(cvt(isize, sizeof(u64)))
+	let lines = str_split(buf_text(&maps_text), "\n")
+	let li: isize = 0
+	while li < lines.len:
+		let line = lines.data[li]
+		li = li + 1
+		let fields = str_split_fields(line)
+		if fields.len < 5:
+			continue
+		let perms = fields.data[1]
+		if perms.len < 2 || perms[1] != 119:
+			continue
+		let bounds = str_split(fields.data[0], "-")
+		let start = hex_text(bounds.data[0])
+		let end = hex_text(bounds.data[1])
+		let data = buf_new()
+		let total = end - start
+		let block = alloc_bytes(total + 1)
+		let got = pread(mem_fd, block, cvt(usize, total), cvt(i64, start))
+		if got < cvt(i64, total):
+			continue
+		buf_bytes_of(&data, block, cvt(isize, total))
+		let flags: u64 = 2 | 4
+		if perms.len > 2 && perms[2] == 120:
+			flags = flags | 1
+		vec_push(&seg_starts, &start)
+		vec_push(&seg_data, &data)
+		vec_push(&seg_flags, &flags)
+	close(mem_fd)
+	# the notes
+	let notes = buf_new()
+	note_into(&notes, 1, prstatus_bytes(signal, pid, ptrcast(*u8, &regs[0])), 336)
+	note_into(&notes, 2, bytes_from_u8(&fpregs[0], 512), 512)
+	note_into(&notes, 6, auxv, auxv.len)
+	# the file
+	let header: u64 = 64
+	let entry: u64 = 56
+	let count = 1 + cvt(u64, seg_starts.len)
+	let offset = header + entry * count
+	let out = buf_new()
+	let ident = zero([16]u8)
+	ident[0] = 127
+	ident[1] = 69
+	ident[2] = 76
+	ident[3] = 70
+	ident[4] = 2
+	ident[5] = 1
+	ident[6] = 1
+	let ii: usize = 0
+	while ii < 16:
+		buf_byte(&out, ident[ii])
+		ii = ii + 1
+	put_buf_le(&out, 4, 2)
+	put_buf_le(&out, 62, 2)
+	put_buf_le(&out, 1, 4)
+	put_buf_le(&out, 0, 8)
+	put_buf_le(&out, header, 8)
+	put_buf_le(&out, 0, 8)
+	put_buf_le(&out, 0, 4)
+	put_buf_le(&out, header, 2)
+	put_buf_le(&out, entry, 2)
+	put_buf_le(&out, count, 2)
+	put_buf_le(&out, 0, 2)
+	put_buf_le(&out, 0, 2)
+	put_buf_le(&out, 0, 2)
+	# PT_NOTE, then one PT_LOAD per segment
+	prog_header(&out, 4, 0, offset, 0, cvt(u64, notes.len), 4)
+	offset = offset + cvt(u64, notes.len)
+	let si: isize = 0
+	while si < seg_starts.len:
+		let sd = seg_data.data[si]
+		prog_header(&out, 1, seg_flags.data[si], offset, seg_starts.data[si], cvt(u64, sd.len), 1)
+		offset = offset + cvt(u64, sd.len)
+		si = si + 1
+	buf_bytes_of(&out, notes.data, notes.len)
+	si = 0
+	while si < seg_data.len:
+		let sd2 = seg_data.data[si]
+		buf_bytes_of(&out, sd2.data, sd2.len)
+		si = si + 1
+	let path = path_in
+	if slen(path) == 0:
+		let tmp = getenv_c(c_str("TMPDIR"))
+		let dir = "/tmp"
+		if tmp != null:
+			dir = text_of_c(tmp)
+		path = str_cat3(dir, "/scarp-run-", str_cat(itoa(cvt(isize, pid)), ".core"))
+	let wfd = open3(c_str(path), 577, 384)
+	if wfd < 0:
+		ret false
+	let wdone: isize = 0
+	while wdone < out.len:
+		let wn = write(wfd, offset_u8(out.data, wdone), cvt(usize, out.len - wdone))
+		if wn <= 0:
+			close(wfd)
+			ret false
+		wdone = wdone + cvt(isize, wn)
+	close(wfd)
+	*out_path = path
+	ret true
+
+F offset_u8(p: *u8, n: isize) -> *const u8:
+	ret offset(p, n)
+
+# addr_bits is the address of p as an integer (the word a ptrace call takes for a buffer).
+F addr_bits(p: *u8) -> u64:
+	let q = p
+	ret *ptrcast(*u64, &q)
+
+# bytes_from_u8 is a Buf view of n bytes at p (copied).
+F bytes_from_u8(p: *u8, n: isize) -> Buf:
+	let b = buf_new()
+	buf_bytes_of(&b, p, n)
+	ret b
+
+# hex_text parses hexadecimal digits (strconv.ParseUint base 16; zero when invalid).
+F hex_text(s: Str) -> u64:
+	let v: u64 = 0
+	let k: usize = 0
+	while k < s.len:
+		let h = hex_digit(s[k])
+		if h >= 0 && h <= 15:
+			v = v * 16 + cvt(u64, h)
+		k = k + 1
+	ret v
+
+# str_split_fields splits a line into its white-space separated fields (strings.Fields).
+F str_split_fields(s: Str) -> Vec[Str]:
+	let out: Vec[Str] = vec_new(cvt(isize, sizeof(Str)))
+	let k: usize = 0
+	while k < s.len:
+		while k < s.len && is_space(s[k]):
+			k = k + 1
+		let start = k
+		while k < s.len && !is_space(s[k]):
+			k = k + 1
+		if k > start:
+			let field = str_sub(s, cvt(isize, start), cvt(isize, k))
+			vec_push(&out, &field)
+	ret out
+
+# prstatus_bytes is the 336-byte NT_PRSTATUS note of the stopped thread.
+F prstatus_bytes(signal: i64, pid: i32, regs: *u8) -> Buf:
+	let b = buf_new()
+	let k: isize = 0
+	while k < 336:
+		buf_byte(&b, 0)
+		k = k + 1
+	let sig = cvt(u64, signal)
+	put_le(&b, 0, sig, 4)
+	put_le(&b, 12, sig, 2)
+	put_le(&b, 32, cvt(u64, pid), 4)
+	k = 0
+	while k < 216:
+		*offset(b.data, 112 + k) = *offset(regs, k)
+		k = k + 1
+	ret b
+
+# put_le writes the low size bytes of v at offset at of the buffer, little-endian.
+F put_le(b: *Buf, at: isize, v: u64, size: isize):
+	let k: isize = 0
+	while k < size:
+		*offset(b.data, at + k) = cvt(u8, v >> cvt(u64, 8 * k))
+		k = k + 1
+	ret
+
+# note_into writes one note: the header (name size 5, description size, type), "CORE", the description and padding.
+F note_into(notes: *Buf, kind: u64, desc: Buf, desc_len: isize):
+	put_buf_le(notes, 5, 4)
+	put_buf_le(notes, cvt(u64, desc_len), 4)
+	put_buf_le(notes, kind, 4)
+	buf_str(notes, "CORE\x00\x00\x00\x00")
+	buf_bytes_of(notes, desc.data, desc_len)
+	let pad = (4 - desc_len % 4) % 4
+	let k: isize = 0
+	while k < pad:
+		buf_byte(notes, 0)
+		k = k + 1
+	ret
+
+# prog_header writes one 56-byte program header.
+F prog_header(out: *Buf, kind: u64, flags: u64, offset: u64, vaddr: u64, size: u64, align: u64):
+	put_buf_le(out, kind, 4)
+	put_buf_le(out, flags, 4)
+	put_buf_le(out, offset, 8)
+	put_buf_le(out, vaddr, 8)
+	put_buf_le(out, 0, 8)
+	put_buf_le(out, size, 8)
+	put_buf_le(out, size, 8)
+	put_buf_le(out, align, 8)
+	ret
+
+# ---------------------------------------------------------------- the report
+
+# report asks `scarpc debug` where the program stopped: the frames and the values of the innermost frame.
+F report(program: Str, core: Str, entry: Str, frames: isize):
+	if slen(core) == 0:
+		ret
+	if slen(entry) == 0:
+		eline("scarp-run: give --entry to see where it stopped")
+		ret
+	let compiler = ""
+	let env = getenv_c(c_str("SCARPC"))
+	if env != null:
+		compiler = text_of_c(env)
+	if slen(compiler) == 0:
+		let link = zero([4096]u8)
+		let n = readlink(c_str("/proc/self/exe"), &link[0], 4095)
+		let self_path = []const char{len: cvt(usize, n), data: ptrcast(*const char, &link[0])}
+		compiler = str_cat(dir_of(self_path), "/scarpc")
+	let a1: Vec[Str] = vec_new(cvt(isize, sizeof(Str)))
+	add_str(&a1, "debug")
+	add_str(&a1, entry)
+	add_str(&a1, "backtrace")
+	add_str(&a1, "--binary")
+	add_str(&a1, program)
+	add_str(&a1, "--core")
+	add_str(&a1, core)
+	add_str(&a1, "--limit")
+	add_str(&a1, itoa(frames))
+	run_to_stderr(compiler, a1)
+	let a2: Vec[Str] = vec_new(cvt(isize, sizeof(Str)))
+	add_str(&a2, "debug")
+	add_str(&a2, entry)
+	add_str(&a2, "values")
+	add_str(&a2, "--binary")
+	add_str(&a2, program)
+	add_str(&a2, "--core")
+	add_str(&a2, core)
+	run_to_stderr(compiler, a2)
+	ret
+
+F add_str(v: *Vec[Str], s: Str):
+	vec_push(v, &s)
+	ret
+
+# run_to_stderr runs a command with its standard output and error going to standard error.
+F run_to_stderr(program: Str, rest: Vec[Str]):
+	let argv: Vec[Str] = vec_new(cvt(isize, sizeof(Str)))
+	add_str(&argv, program)
+	let i: isize = 0
+	while i < rest.len:
+		let a = rest.data[i]
+		add_str(&argv, a)
+		i = i + 1
+	let pid = fork()
+	if pid == 0:
+		dup2(2, 1)
+		let argvc = alloc_bytes(cvt(u64, 8 * (argv.len + 1)))
+		let k: isize = 0
+		while k < argv.len:
+			*ptrcast(**u8, offset(argvc, k * 8)) = c_str(argv.data[k])
+			k = k + 1
+		*ptrcast(**u8, offset(argvc, argv.len * 8)) = null
+		execv(c_str(program), ptrcast(**u8, argvc))
+		exit(127)
+	if pid < 0:
+		ret
+	let ws: i32 = 0
+	waitpid(pid, &ws, 0)
+	if (cvt(i64, ws) & 127) == 0 && ((cvt(i64, ws) >> 8) & 255) != 0:
+		eline(str_cat3("scarp-run: ", program, " debug exited with an error"))
+	ret
+
+# ---------------------------------------------------------------- main
+
+F main(argc: i32, argv: **u8) -> i32 export "main":
+	let all: Vec[Str] = vec_new(cvt(isize, sizeof(Str)))
+	let i: isize = 1
+	while i < cvt(isize, argc):
+		let a = text_of_c(*offset(argv, i))
+		vec_push(&all, &a)
+		i = i + 1
+	let parsed = zero(Args)
+	if parse_args(all, &parsed) != 0:
+		eline("usage: scarp-run --entry path [--core file] [--frames n] program [args...]")
+		exit(2)
+	if parsed.rest.len == 0:
+		eline("usage: scarp-run --entry path [--core file] [--frames n] program [args...]")
+		exit(2)
+	let first = parsed.rest.data[0]
+	let program = first
+	if str_index_byte(first, 47) < 0:
+		let found = find_in_path(first)
+		if slen(found) == 0:
+			eline(str_cat(str_cat("scarp-run: exec: ", first), ": executable file not found in $PATH"))
+			exit(127)
+		program = found
+	if slen(program) == 0 || program[0] != 47:
+		program = str_cat3(getwd_text(), "/", program)
+	let status: i64 = 0
+	let signal: i64 = 0
+	let core = str_empty()
+	if !run_traced(program, parsed.rest, parsed.core, &status, &signal, &core):
+		eline("scarp-run: fork failed")
+		exit(125)
+	if signal == 0:
+		exit(cvt(i32, status))
+	eline(str_cat3("scarp-run: ", first, str_cat3(" killed by ", signal_name(signal), str_cat("; core in ", core))))
+	report(program, core, parsed.entry, parsed.frames)
+	exit(cvt(i32, 128 + signal))
+
+# find_in_path looks a command name up in PATH (exec.LookPath); empty when it is not found.
+F find_in_path(name: Str) -> Str:
+	let p = getenv_c(c_str("PATH"))
+	if p == null:
+		ret str_empty()
+	let path = text_of_c(p)
+	let start: isize = 0
+	while true:
+		let colon = str_index_byte(str_from(path, start), 58)
+		let dir = ""
+		if colon < 0:
+			dir = str_from(path, start)
+		else:
+			dir = str_sub(path, start, start + colon)
+		let candidate = str_cat3(dir, "/", name)
+		if slen(dir) == 0:
+			candidate = str_cat("./", name)
+		if access(c_str(candidate), 1) == 0:
+			ret candidate
+		if colon < 0:
+			break
+		start = start + colon + 1
+	ret str_empty()
+
+# getwd_text is the working directory (os.Getwd).
+F getwd_text() -> Str:
+	let cwd = zero([4096]u8)
+	let link_size = readlink(c_str("/proc/self/cwd"), &cwd[0], 4095)
+	if link_size <= 0:
+		ret "."
+	let made = []const char{len: cvt(usize, link_size), data: ptrcast(*const char, &cwd[0])}
+	ret made

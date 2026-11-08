@@ -1,0 +1,40 @@
+# Recursive (Great Computer Language Shootout): Ackermann, Fibonacci on integers and floats, Tak on integers and
+# floats; mostly calls.
+unit recursive
+
+F ack(m: i64, n: i64) -> i64:
+	if m == 0:
+		ret n + 1
+	if n == 0:
+		ret ack(m - 1, 1)
+	ret ack(m - 1, ack(m, n - 1))
+
+F fib(n: i64) -> i64:
+	if n < 2:
+		ret 1
+	ret fib(n - 2) + fib(n - 1)
+
+F fibfp(n: f64) -> f64:
+	if n < 2.0:
+		ret 1.0
+	ret fibfp(n - 2.0) + fibfp(n - 1.0)
+
+F tak(x: i64, y: i64, z: i64) -> i64:
+	if y < x:
+		ret tak(tak(x - 1, y, z), tak(y - 1, z, x), tak(z - 1, x, y))
+	ret z
+
+F takfp(x: f64, y: f64, z: f64) -> f64:
+	if y < x:
+		ret takfp(takfp(x - 1.0, y, z), takfp(y - 1.0, z, x), takfp(z - 1.0, x, y))
+	ret z
+
+F main() -> i32 export "main":
+	printf("Ack(3,10): %lld\n\0".data, ack(3, 10))
+	printf("Fib(32): %lld\n\0".data, fib(32))
+	printf("Fib(30.0): %.1f\n\0".data, fibfp(30.0))
+	printf("Tak(24,16,8): %lld\n\0".data, tak(24, 16, 8))
+	printf("Tak(12.0,8.0,4.0): %.1f\n\0".data, takfp(12.0, 8.0, 4.0))
+	ret 0
+
+F printf(format: *const char, ...) -> i32 extern "printf"

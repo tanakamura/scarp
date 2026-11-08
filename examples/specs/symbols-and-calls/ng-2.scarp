@@ -1,0 +1,15 @@
+# Spec: SPEC-call-variadic
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: call, extern, variadic, conversion
+# Focus: A further argument of a type that C would promote (u8 here) is invalid; convert it with cvt.
+# Pair: ok-3.scarp
+unit spec_example
+
+F printf(format: *const char, ...) -> i32 extern "printf"
+
+F main() -> i32 export "main":
+	let c: u8 = 1
+	printf("%d\n\0".data, c)
+	ret 0

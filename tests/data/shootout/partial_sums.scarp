@@ -1,0 +1,27 @@
+# Partial-sums (Great Computer Language Shootout), the series that need no libm: sums of reciprocals.
+unit partial_sums
+
+C N: i64 = 25000000
+
+F main() -> i32 export "main":
+	let a3: f64 = 0.0
+	let a5: f64 = 0.0
+	let a6: f64 = 0.0
+	let a7: f64 = 0.0
+	let a8: f64 = 0.0
+	let alt: f64 = -1.0
+	let k: i64 = 1
+	while k <= N:
+		let d: f64 = cvt(f64, k)
+		let d2: f64 = d * d
+		alt = -alt
+		a3 = a3 + 1.0 / (d * (d + 1.0))
+		a5 = a5 + 1.0 / d
+		a6 = a6 + 1.0 / d2
+		a7 = a7 + alt / d
+		a8 = a8 + alt / (2.0 * d - 1.0)
+		k = k + 1
+	printf("%.9f\t1/k(k+1)\n%.9f\tHarmonic\n%.9f\tRiemann Zeta\n%.9f\tAlternating Harmonic\n%.9f\tGregory\n\0".data, a3, a5, a6, a7, a8)
+	ret 0
+
+F printf(format: *const char, ...) -> i32 extern "printf"

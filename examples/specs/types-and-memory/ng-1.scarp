@@ -1,0 +1,10 @@
+# Spec: SPEC-types-generics
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: generic, layout
+# Focus: A type parameter has no size, so sizeof cannot measure it.
+unit spec_example
+
+F size[T]() -> usize:
+	ret sizeof(T)

@@ -1,0 +1,13 @@
+# Spec: SPEC-types-generics
+# Kind: fragment
+# Expect: check
+# Syntax: accept
+# Tags: generic, recursion, layout
+# Focus: Behind a pointer, a view or a slice a record may name itself with a new argument at each level.
+# Pair: ng-8.scarp
+unit spec_example
+
+R Box[T]:
+	next: *Box[*T]
+	seen: []Box[*T]
+	last: ^Box[*T]

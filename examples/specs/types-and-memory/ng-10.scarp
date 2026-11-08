@@ -1,0 +1,12 @@
+# Spec: SPEC-types-enums
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: enum, recursion
+# Focus: An enum held by value in itself has no layout.
+# Pair: ok-5.scarp
+unit spec_example
+
+E Tree:
+	LEAF
+	NODE(Tree)

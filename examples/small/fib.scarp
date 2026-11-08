@@ -1,0 +1,5 @@
+# The task bench/feature-development/small-001 writes this program; it only fails for now.
+unit fib
+
+F main() -> i32 export "main":
+	ret 1

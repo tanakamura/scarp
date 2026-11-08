@@ -1,0 +1,167 @@
+# Inline expansions of one generic F checked on several threads at once (SPEC-attribute-inline,
+# SPEC-types-generics): each expansion types its parameters by its own call, whatever another thread reads
+# of the callee's types meanwhile. scarpc v1 gave an expansion the view of the callee's *T now and then.
+unit inline_generic_threads
+
+R Vec[T]:
+	data: *T
+	len: isize
+
+F put[T](v: *Vec[*T], x: *T) attr(inline):
+	v.data[v.len] = x
+	v.len = v.len + 1
+	ret
+
+F keep0[T](v: *Vec[*T], x: *T):
+	inline put(v, x)
+	inline put(v, x)
+	ret
+
+F keep1[T](v: *Vec[*T], x: *T):
+	inline put(v, x)
+	inline put(v, x)
+	ret
+
+F keep2[T](v: *Vec[*T], x: *T):
+	inline put(v, x)
+	inline put(v, x)
+	ret
+
+F keep3[T](v: *Vec[*T], x: *T):
+	inline put(v, x)
+	inline put(v, x)
+	ret
+
+F keep4[T](v: *Vec[*T], x: *T):
+	inline put(v, x)
+	inline put(v, x)
+	ret
+
+F keep5[T](v: *Vec[*T], x: *T):
+	inline put(v, x)
+	inline put(v, x)
+	ret
+
+F keep6[T](v: *Vec[*T], x: *T):
+	inline put(v, x)
+	inline put(v, x)
+	ret
+
+F keep7[T](v: *Vec[*T], x: *T):
+	inline put(v, x)
+	inline put(v, x)
+	ret
+
+F keep8[T](v: *Vec[*T], x: *T):
+	inline put(v, x)
+	inline put(v, x)
+	ret
+
+F keep9[T](v: *Vec[*T], x: *T):
+	inline put(v, x)
+	inline put(v, x)
+	ret
+
+F keep10[T](v: *Vec[*T], x: *T):
+	inline put(v, x)
+	inline put(v, x)
+	ret
+
+F keep11[T](v: *Vec[*T], x: *T):
+	inline put(v, x)
+	inline put(v, x)
+	ret
+
+F keep12[T](v: *Vec[*T], x: *T):
+	inline put(v, x)
+	inline put(v, x)
+	ret
+
+F keep13[T](v: *Vec[*T], x: *T):
+	inline put(v, x)
+	inline put(v, x)
+	ret
+
+F keep14[T](v: *Vec[*T], x: *T):
+	inline put(v, x)
+	inline put(v, x)
+	ret
+
+F keep15[T](v: *Vec[*T], x: *T):
+	inline put(v, x)
+	inline put(v, x)
+	ret
+
+F keep16[T](v: *Vec[*T], x: *T):
+	inline put(v, x)
+	inline put(v, x)
+	ret
+
+F keep17[T](v: *Vec[*T], x: *T):
+	inline put(v, x)
+	inline put(v, x)
+	ret
+
+F keep18[T](v: *Vec[*T], x: *T):
+	inline put(v, x)
+	inline put(v, x)
+	ret
+
+F keep19[T](v: *Vec[*T], x: *T):
+	inline put(v, x)
+	inline put(v, x)
+	ret
+
+F keep20[T](v: *Vec[*T], x: *T):
+	inline put(v, x)
+	inline put(v, x)
+	ret
+
+F keep21[T](v: *Vec[*T], x: *T):
+	inline put(v, x)
+	inline put(v, x)
+	ret
+
+F keep22[T](v: *Vec[*T], x: *T):
+	inline put(v, x)
+	inline put(v, x)
+	ret
+
+F keep23[T](v: *Vec[*T], x: *T):
+	inline put(v, x)
+	inline put(v, x)
+	ret
+
+F main() -> i32 export "main":
+	let slots = zero([50]*i64)
+	let v: Vec[*i64] = Vec{data: &slots[0], len: 0}
+	let n: i64 = 7
+	inline put(&v, &n)
+	keep0(&v, &n)
+	keep1(&v, &n)
+	keep2(&v, &n)
+	keep3(&v, &n)
+	keep4(&v, &n)
+	keep5(&v, &n)
+	keep6(&v, &n)
+	keep7(&v, &n)
+	keep8(&v, &n)
+	keep9(&v, &n)
+	keep10(&v, &n)
+	keep11(&v, &n)
+	keep12(&v, &n)
+	keep13(&v, &n)
+	keep14(&v, &n)
+	keep15(&v, &n)
+	keep16(&v, &n)
+	keep17(&v, &n)
+	keep18(&v, &n)
+	keep19(&v, &n)
+	keep20(&v, &n)
+	keep21(&v, &n)
+	keep22(&v, &n)
+	keep23(&v, &n)
+	inline put(&v, &n)
+	if v.len != 50 || *slots[49] != 7:
+		ret 1
+	ret 0

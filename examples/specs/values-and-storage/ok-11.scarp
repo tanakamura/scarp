@@ -1,0 +1,31 @@
+# Spec: SPEC-values-copy
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: copy, record, assignment
+# Focus: A record literal reads its fields before it is stored, even when they come from the target.
+unit spec_example
+
+R Pair:
+	x: f64
+	y: f64
+
+R Two:
+	first: Pair
+	second: Pair
+	count: u64
+	flag: bool
+
+F swap(t: *Two):
+	*t = Two{first: t.second, second: t.first, count: t.count + 1, flag: !t.flag}
+	ret
+
+F main() -> i32 export "main":
+	let t: Two = Two{first: Pair{x: 1.0, y: 2.0}, second: Pair{x: 3.0, y: 4.0}, count: 7, flag: false}
+	swap(&t)
+	if t.first.x != 3.0 || t.first.y != 4.0 || t.second.x != 1.0 || t.second.y != 2.0 || t.count != 8 || !t.flag:
+		ret 1
+	t = Two{first: t.second, second: t.first, count: t.count * 2, flag: false}
+	if t.first.x != 1.0 || t.second.y != 4.0 || t.count != 16 || t.flag:
+		ret 2
+	ret 0

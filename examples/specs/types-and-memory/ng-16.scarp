@@ -1,0 +1,16 @@
+# Spec: SPEC-types-enums
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: enum, cvt
+# Focus: No integer converts to an enum.
+# Pair: ok-4.scarp
+unit spec_example
+
+E Color:
+	RED
+	GREEN
+	BLUE
+
+F f(n: usize) -> Color:
+	ret cvt(Color, n)

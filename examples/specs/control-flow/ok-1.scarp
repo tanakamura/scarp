@@ -1,0 +1,27 @@
+# Spec: SPEC-flow-defer
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: defer, while, break, continue
+# Focus: break and continue run the bodies given in that iteration; a defer that control did not reach gives nothing.
+# Pair: ng-1.scarp
+unit spec_example
+
+V trace: i64
+
+F note(digit: i64):
+	trace = trace * 10 + digit
+
+F main() -> i32 export "main":
+	let i: i64 = 0
+	while i < 5:
+		i = i + 1
+		defer note(i)
+		if i == 2:
+			continue
+		if i == 4:
+			break
+		defer note(0)
+	if trace != 12034:
+		ret 1
+	ret 0

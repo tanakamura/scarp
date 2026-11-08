@@ -1,0 +1,92 @@
+# Lists (Great Computer Language Shootout), singly linked: build, copy, reverse twice, compare, release.
+unit lists
+
+C SIZE: i64 = 10000
+C ROUNDS: i64 = 300
+
+R Node:
+	value: i64
+	next: *Node
+
+F new_node(value: i64, next: *Node) -> *Node:
+	let x: *Node = ptrcast(*Node, malloc(sizeof(Node)))
+	x.value = value
+	x.next = next
+	ret x
+
+F build(n: i64) -> *Node:
+	let head: *Node = null
+	let i: i64 = n
+	while i >= 1:
+		head = new_node(i, head)
+		i = i - 1
+	ret head
+
+F copy(list: *Node) -> *Node:
+	let head: Node = Node{value: 0, next: null}
+	let tail: *Node = &head
+	let l: *Node = list
+	while l != null:
+		let x: *Node = new_node(l.value, null)
+		tail.next = x
+		tail = x
+		l = l.next
+	ret head.next
+
+F reverse(list: *Node) -> *Node:
+	let r: *Node = null
+	let l: *Node = list
+	while l != null:
+		let next: *Node = l.next
+		l.next = r
+		r = l
+		l = next
+	ret r
+
+F sum(list: *Node) -> i64:
+	let total: i64 = 0
+	let l: *Node = list
+	while l != null:
+		total = total + l.value
+		l = l.next
+	ret total
+
+F equal(first: *Node, second: *Node) -> i64:
+	let a: *Node = first
+	let b: *Node = second
+	while a != null && b != null:
+		if a.value != b.value:
+			ret 0
+		a = a.next
+		b = b.next
+	if a == null && b == null:
+		ret 1
+	ret 0
+
+F release(list: *Node):
+	let l: *Node = list
+	while l != null:
+		let next: *Node = l.next
+		free(ptrcast(*void, l))
+		l = next
+	ret
+
+F main() -> i32 export "main":
+	let total: i64 = 0
+	let round: i64 = 0
+	while round < ROUNDS:
+		let l1: *Node = build(SIZE)
+		let l2: *Node = reverse(reverse(copy(l1)))
+		let l3: *Node = copy(l2)
+		l1 = reverse(l1)
+		total = total + l1.value + sum(l3) + equal(l2, l3)
+		release(l1)
+		release(l2)
+		release(l3)
+		round = round + 1
+	printf("%lld\n\0".data, total)
+	ret 0
+
+F printf(format: *const char, ...) -> i32 extern "printf"
+F malloc(bytes: usize) -> *void extern "malloc"
+F free(memory: *void) extern "free"

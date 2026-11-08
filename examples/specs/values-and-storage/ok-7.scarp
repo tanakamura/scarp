@@ -1,0 +1,14 @@
+# Spec: SPEC-values-results
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: view, prefix
+# Focus: Repeated caret suppresses the same outer automatic view, not nested targets.
+unit spec_example
+
+F main() -> i32 export "main":
+	let n: i32 = 42
+	let v: ^i32 = $@n
+	if ^v != ^^v:
+		ret 1
+	ret 0

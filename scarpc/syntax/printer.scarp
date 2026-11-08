@@ -1,0 +1,716 @@
+unit
+
+# Port of bootstrap/go/frontend/printer.go: AST -> source (scarpc fmt). Items at column 0 after the unit
+# line, blocks one tab deeper than the line ending in ':' that opens them, expressions infix with the
+# parentheses that precedence needs. Go's reflection (the Pub field) is the printer_pub check.
+
+pub C PREC_PREFIX: isize = 6
+pub C PREC_POSTFIX: isize = 7
+
+# raw returns a token as written in its source (parser.go raw).
+pub F raw_text(t: *Token) -> Str:
+	if t.source != null && t.end <= cvt(isize, t.source.data.len) && t.offset < t.end:
+		ret str_sub(t.source.data, t.offset, t.end)
+	ret t.data
+
+# infix_comment prints text as '#' lines at indent.
+pub F infix_comment(mem: *Arena, indent: Str, text: Str) -> Vec[Str]:
+	let out: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+	let parts = str_split(mem, text, "\n")
+	let i: isize = 0
+	while i < parts.len:
+		let line = parts.data[i]
+		i = i + 1
+		let l = str_cat(mem, indent, "#")
+		if slen(line) > 0:
+			l = str_cat3(mem, indent, "# ", line)
+		vec_push(&out, &l)
+	ret out
+
+# op_symbol is the spelling of a binary operator (opSymbols).
+pub F op_symbol(op: isize) -> Str:
+	if op == OP_ADD:
+		ret "+"
+	if op == OP_SUB:
+		ret "-"
+	if op == OP_MUL:
+		ret "*"
+	if op == OP_DIV:
+		ret "/"
+	if op == OP_REM:
+		ret "%"
+	if op == OP_AND:
+		ret "&"
+	if op == OP_OR:
+		ret "|"
+	if op == OP_XOR:
+		ret "^"
+	if op == OP_SHL:
+		ret "<<"
+	if op == OP_SHR:
+		ret ">>"
+	if op == OP_LAND:
+		ret "&&"
+	if op == OP_LOR:
+		ret "||"
+	if op == OP_EQ:
+		ret "=="
+	if op == OP_NE:
+		ret "!="
+	if op == OP_LT:
+		ret "<"
+	if op == OP_LE:
+		ret "<="
+	if op == OP_GT:
+		ret ">"
+	if op == OP_GE:
+		ret ">="
+	ret ""
+
+# rounding_name is the spelling of a rounding mode (roundingNames).
+pub F rounding_name(r: isize) -> Str:
+	if r == 1:
+		ret "rne"
+	if r == 2:
+		ret "rtz"
+	if r == 3:
+		ret "rdn"
+	if r == 4:
+		ret "rup"
+	ret ""
+
+# infix_unary is the spelling of a unary operator (infixUnary).
+pub F infix_unary(op: isize) -> Str:
+	if op == UNOP_NEG:
+		ret "-"
+	if op == UNOP_BITNOT:
+		ret "~"
+	if op == UNOP_NOT:
+		ret "!"
+	ret ""
+
+# Types.
+
+pub F printer_type(mem: *Arena, t: AstType) -> Str:
+	match t:
+		case AstType::NIL:
+			fatal("unknown type node")
+		case AstType::PRIM(x):
+			ret x.token.data
+		case AstType::NAMED(x):
+			if x.args.data == null:
+				ret x.token.data
+			let parts: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+			let i: isize = 0
+			while i < x.args.len:
+				let a = printer_type(mem, x.args.data[i])
+				vec_push(&parts, &a)
+				i = i + 1
+			ret str_cat3(mem, x.token.data, "[", str_cat(mem, str_join(mem, &parts, ", "), "]"))
+		case AstType::PTR(x):
+			ret str_cat(mem, "*", printer_type(mem, x.target))
+		case AstType::VIEW(x):
+			ret str_cat(mem, "^", printer_type(mem, x.target))
+		case AstType::STORAGE(x):
+			ret str_cat(mem, "storage ", printer_type(mem, x.target))
+		case AstType::CONST_OF(x):
+			ret str_cat(mem, "const ", printer_type(mem, x.target))
+		case AstType::SLICE(x):
+			ret str_cat(mem, "[]", printer_type(mem, x.elem))
+		case AstType::ARRAY(x):
+			ret str_cat3(mem, "[", x.count.data, str_cat(mem, "]", printer_type(mem, x.elem)))
+		case AstType::FN(x):
+			let params: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+			let i2: isize = 0
+			while i2 < x.params.len:
+				let pt = printer_type(mem, x.params.data[i2])
+				vec_push(&params, &pt)
+				i2 = i2 + 1
+			if x.variadic:
+				let dots = "..."
+				vec_push(&params, &dots)
+			let head = str_cat3(mem, "fn(", str_join(mem, &params, ", "), ")")
+			ret str_cat3(mem, head, printer_returns(mem, x.ret), printer_attrs(mem, &x.attrs))
+		case AstType::TUPLE(x):
+			let elems: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+			let j: isize = 0
+			while j < x.elems.len:
+				let et = printer_type(mem, x.elems.data[j])
+				vec_push(&elems, &et)
+				j = j + 1
+			ret str_cat3(mem, "(", str_join(mem, &elems, ", "), ")")
+	fatal("unknown type node")
+	ret ""
+
+# printer_returns is " -> R", or nothing for void. A function type as R is parenthesized.
+pub F printer_returns(mem: *Arena, t: AstType) -> Str:
+	match t:
+		case AstType::PRIM(x):
+			if x.kind == 0:
+				ret ""
+		case AstType::FN(x):
+			ret str_cat3(mem, " -> (", printer_type(mem, t), ")")
+		else:
+			ret str_cat(mem, " -> ", printer_type(mem, t))
+	ret str_cat(mem, " -> ", printer_type(mem, t))
+
+pub F printer_attrs(mem: *Arena, attrs: *Vec[*AstAttr]) -> Str:
+	if attrs.len == 0:
+		ret ""
+	let parts: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+	let i: isize = 0
+	while i < attrs.len:
+		let a = attrs.data[i]
+		i = i + 1
+		if a.kind == ATTR_NORETURN:
+			let s1 = "noreturn"
+			vec_push(&parts, &s1)
+		elif a.kind == ATTR_RETURNS_TWICE:
+			let s2 = "returns_twice"
+			vec_push(&parts, &s2)
+		elif a.kind == ATTR_INLINE:
+			let s4 = "inline"
+			vec_push(&parts, &s4)
+		else:
+			let s3 = str_cat3(mem, "align(", itoa(mem, a.bytes), ")")
+			vec_push(&parts, &s3)
+	ret str_cat3(mem, " attr(", str_join(mem, &parts, ", "), ")")
+
+# Expressions.
+
+# expr_prec is the binding strength of e as written.
+pub F expr_prec(e: AstExpr) -> isize:
+	match e:
+		case AstExpr::BINARY(x):
+			ret binary_prec(x.op)
+		case AstExpr::UNARY(x):
+			ret PREC_PREFIX
+		case AstExpr::ADDR_OF(x):
+			ret PREC_PREFIX
+		case AstExpr::DEREF(x):
+			ret PREC_PREFIX
+		case AstExpr::VIEW_OF(x):
+			ret PREC_PREFIX
+		case AstExpr::NO_VIEW(x):
+			ret PREC_PREFIX
+		case AstExpr::GET(x):
+			ret PREC_PREFIX
+		case AstExpr::LIT(x):
+			if str_has_prefix(raw_text(x.token), "-"):
+				ret PREC_PREFIX
+		else:
+			ret PREC_POSTFIX
+	ret PREC_POSTFIX
+
+# printer_at prints e where at least strength prec is needed, in parentheses when it binds looser.
+pub F printer_at(mem: *Arena, e: AstExpr, prec: isize) -> Str:
+	let text = printer_expr(mem, e)
+	if expr_prec(e) < prec:
+		ret str_cat3(mem, "(", text, ")")
+	ret text
+
+# printer_args joins the expressions of a list.
+pub F printer_args(mem: *Arena, items: *Vec[AstExpr]) -> Str:
+	let parts: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+	let i: isize = 0
+	while i < items.len:
+		let s = printer_expr(mem, items.data[i])
+		vec_push(&parts, &s)
+		i = i + 1
+	ret str_join(mem, &parts, ", ")
+
+pub F args_of2(mem: *Arena, a: AstExpr, b: AstExpr) -> Vec[AstExpr]:
+	let v: Vec[AstExpr] = vec_new(mem, cvt(isize, sizeof(AstExpr)))
+	vec_push(&v, &a)
+	vec_push(&v, &b)
+	ret v
+
+pub F args_of3(mem: *Arena, a: AstExpr, b: AstExpr, c: AstExpr) -> Vec[AstExpr]:
+	let v: Vec[AstExpr] = vec_new(mem, cvt(isize, sizeof(AstExpr)))
+	vec_push(&v, &a)
+	vec_push(&v, &b)
+	vec_push(&v, &c)
+	ret v
+
+pub F is_number_expr(e: AstExpr) -> bool:
+	match e:
+		case AstExpr::LIT(x):
+			ret x.kind == LIT_INT || x.kind == LIT_FLOAT
+		else:
+			ret false
+	ret false
+
+# printer_expr prints an expression.
+pub F printer_expr(mem: *Arena, e: AstExpr) -> Str:
+	match e:
+		case AstExpr::NIL:
+			fatal("unknown expression node")
+		case AstExpr::LIT(x):
+			ret raw_text(x.token)
+		case AstExpr::NAME(x):
+			ret x.token.data
+		case AstExpr::ADDR_OF(x):
+			let operand = printer_at(mem, x.operand, PREC_PREFIX)
+			if str_has_prefix(operand, "&"):
+				ret str_cat(mem, "& ", operand)
+			ret str_cat(mem, "&", operand)
+		case AstExpr::DEREF(x):
+			ret str_cat(mem, "*", printer_at(mem, x.operand, PREC_PREFIX))
+		case AstExpr::VIEW_OF(x):
+			ret str_cat(mem, "$", printer_at(mem, x.operand, PREC_PREFIX))
+		case AstExpr::NO_VIEW(x):
+			ret str_cat(mem, "^", printer_at(mem, x.operand, PREC_PREFIX))
+		case AstExpr::GET(x):
+			ret str_cat(mem, "@", printer_at(mem, x.operand, PREC_PREFIX))
+		case AstExpr::UNARY(x):
+			if x.op == UNOP_NEG && is_number_expr(x.operand):
+				ret str_cat3(mem, "-(", printer_expr(mem, x.operand), ")")
+			ret str_cat(mem, infix_unary(x.op), printer_at(mem, x.operand, PREC_PREFIX))
+		case AstExpr::BINARY(x):
+			let prec = binary_prec(x.op)
+			let right = prec + 1
+			let left = prec
+			if prec == PREC_COMPARE:
+				left = right
+			let lhs = printer_at(mem, x.lhs, left)
+			let rhs = printer_at(mem, x.rhs, right)
+			ret str_cat3(mem, lhs, str_cat3(mem, " ", op_symbol(x.op), " "), rhs)
+		case AstExpr::FIELD(x):
+			let names: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+			let i: isize = 0
+			while i < x.path.len:
+				let nm = (x.path.data[i]).data
+				vec_push(&names, &nm)
+				i = i + 1
+			let base = printer_at(mem, x.base, PREC_POSTFIX)
+			match x.base:
+				case AstExpr::FIELD(y):
+					base = str_cat3(mem, "(", base, ")")
+				else:
+			ret str_cat3(mem, base, ".", str_join(mem, &names, "."))
+		case AstExpr::INDEX(x):
+			ret str_cat3(mem, printer_at(mem, x.base, PREC_POSTFIX), "[", str_cat(mem, printer_expr(mem, x.index), "]"))
+		case AstExpr::CALL(x):
+			if x.inline:
+				ret str_cat3(mem, "inline ", printer_at(mem, x.callee, PREC_POSTFIX), str_cat3(mem, "(", printer_args(mem, &x.args), ")"))
+			ret str_cat3(mem, printer_at(mem, x.callee, PREC_POSTFIX), "(", str_cat(mem, printer_args(mem, &x.args), ")"))
+		case AstExpr::OFFSET(x):
+			let oargs = args_of2(mem, x.pointer, x.count)
+			ret str_cat3(mem, "offset(", printer_args(mem, &oargs), ")")
+		case AstExpr::SUBSLICE(x):
+			let sargs = args_of3(mem, x.base, x.start, x.end)
+			ret str_cat3(mem, "subslice(", printer_args(mem, &sargs), ")")
+		case AstExpr::PTR_CAST(x):
+			ret str_cat3(mem, "ptrcast(", printer_type(mem, x.target), str_cat(mem, ", ", str_cat(mem, printer_expr(mem, x.operand), ")")))
+		case AstExpr::SIZE_OF(x):
+			ret str_cat3(mem, "sizeof(", printer_type(mem, x.type_ref), ")")
+		case AstExpr::ALIGN_OF(x):
+			ret str_cat3(mem, "alignof(", printer_type(mem, x.type_ref), ")")
+		case AstExpr::ZERO(x):
+			ret str_cat3(mem, "zero(", printer_type(mem, x.type_ref), ")")
+		case AstExpr::CVT(x):
+			let text = str_cat3(mem, "cvt(", printer_type(mem, x.target), str_cat(mem, ", ", printer_expr(mem, x.operand)))
+			if x.rounding != 0:
+				text = str_cat3(mem, text, ", ", rounding_name(x.rounding))
+			ret str_cat(mem, text, ")")
+		case AstExpr::RECORD_LIT(x):
+			let inits: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+			let k: isize = 0
+			while k < x.inits.len:
+				let fi = x.inits.data[k]
+				k = k + 1
+				let item = str_cat3(mem, fi.name.data, ": ", printer_expr(mem, fi.value))
+				vec_push(&inits, &item)
+			ret str_cat3(mem, printer_type(mem, x.type_ref), "{", str_cat(mem, str_join(mem, &inits, ", "), "}"))
+		case AstExpr::SLICE_LIT(x):
+			ret str_cat3(mem, "[]", printer_type(mem, x.elem), str_cat(mem, "{", str_cat(mem, printer_args(mem, &x.elems), "}")))
+		case AstExpr::TUPLE_LIT(x):
+			ret str_cat3(mem, "(", printer_args(mem, &x.elems), ")")
+	fatal("unknown expression node")
+	ret ""
+
+# Statements.
+
+# printer_block prints statements one tab deeper than indent; consecutive comments keep a blank line
+# between them so that they read back as separate comments.
+pub F printer_block(mem: *Arena, block: *AstBlock, indent: Str) -> Vec[Str]:
+	let lines: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+	if block == null:
+		ret lines
+	let inner = str_cat(mem, indent, "\t")
+	let i: isize = 0
+	while i < block.stmts.len:
+		let s = block.stmts.data[i]
+		if stmt_is_comment(s) && i > 0:
+			if stmt_is_comment(block.stmts.data[i - 1]):
+				let blank = ""
+				vec_push(&lines, &blank)
+		let part = printer_stmt(mem, s, inner)
+		append_lines(&lines, &part)
+		i = i + 1
+	ret lines
+
+# append_lines appends every line of src to dst.
+pub F append_lines(dst: *Vec[Str], src: *Vec[Str]):
+	let i: isize = 0
+	while i < src.len:
+		let line = src.data[i]
+		vec_push(dst, &line)
+		i = i + 1
+	ret
+
+# one_line makes a list with one line.
+pub F one_line(mem: *Arena, line: Str) -> Vec[Str]:
+	let v: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+	vec_push(&v, &line)
+	ret v
+
+pub F printer_binding(mem: *Arena, name: *Token, ty: AstType, init: AstExpr) -> Str:
+	let text = str_cat(mem, "let ", name.data)
+	if !ast_type_is_nil(ty):
+		text = str_cat3(mem, text, ": ", printer_type(mem, ty))
+	ret str_cat3(mem, text, " = ", printer_expr(mem, init))
+
+# printer_static_stmt prints a static_if statement at indent, with its elif and else as an if does.
+pub F printer_static_stmt(mem: *Arena, x: *StaticIf, indent: Str) -> Vec[Str]:
+	let slines = one_line(mem, str_cat3(mem, indent, "static_if ", str_cat(mem, printer_expr(mem, x.cond), ":")))
+	let cur = x
+	while true:
+		let tb = printer_block(mem, cur.then_block, indent)
+		append_lines(&slines, &tb)
+		if !cur.has_else || cur.orelse == null:
+			ret slines
+		if cur.orelse.stmts.len == 1:
+			let only = cur.orelse.stmts.data[0]
+			let next: *StaticIf = null
+			match only:
+				case AstStmt::STATIC_IF(nx):
+					next = nx
+				else:
+					next = null
+			if next != null:
+				let el = str_cat3(mem, indent, "elif ", str_cat(mem, printer_expr(mem, next.cond), ":"))
+				vec_push(&slines, &el)
+				cur = next
+				continue
+		let els2 = str_cat(mem, indent, "else:")
+		vec_push(&slines, &els2)
+		let eb2 = printer_block(mem, cur.orelse, indent)
+		append_lines(&slines, &eb2)
+		ret slines
+	ret slines
+
+# printer_stmt prints one statement at indent.
+pub F printer_stmt(mem: *Arena, s: AstStmt, indent: Str) -> Vec[Str]:
+	match s:
+		case AstStmt::NIL:
+			fatal("unknown statement node")
+		case AstStmt::TRAP(x):
+			fatal("unknown statement node")
+		case AstStmt::COMMENT(x):
+			ret infix_comment(mem, indent, x.text)
+		case AstStmt::LET(x):
+			ret one_line(mem, str_cat(mem, indent, printer_binding(mem, x.name, x.type_ref, x.init)))
+		case AstStmt::SET(x):
+			ret one_line(mem, str_cat3(mem, indent, printer_expr(mem, x.place), str_cat(mem, " = ", printer_expr(mem, x.value))))
+		case AstStmt::RET(x):
+			if !x.has_value:
+				ret one_line(mem, str_cat(mem, indent, "ret"))
+			ret one_line(mem, str_cat3(mem, indent, "ret ", printer_expr(mem, x.value)))
+		case AstStmt::BREAK(x):
+			ret one_line(mem, str_cat(mem, indent, "break"))
+		case AstStmt::FENCE(x):
+			if x.kind == FENCE_READ:
+				ret one_line(mem, str_cat(mem, indent, "rmb"))
+			if x.kind == FENCE_WRITE:
+				ret one_line(mem, str_cat(mem, indent, "wmb"))
+			ret one_line(mem, str_cat(mem, indent, "mb"))
+		case AstStmt::CONTINUE(x):
+			ret one_line(mem, str_cat(mem, indent, "continue"))
+		case AstStmt::DEFER(x):
+			# The one-line form prints its one statement after defer; the block form prints defer: and the body.
+			if x.oneline:
+				let deferred = printer_stmt(mem, x.body.stmts.data[0], "")
+				ret one_line(mem, str_cat3(mem, indent, "defer ", deferred.data[0]))
+			let dhead = one_line(mem, str_cat(mem, indent, "defer:"))
+			let dbody = printer_block(mem, x.body, indent)
+			append_lines(&dhead, &dbody)
+			ret dhead
+		case AstStmt::DISCARD(x):
+			ret one_line(mem, str_cat(mem, indent, printer_expr(mem, x.call)))
+		case AstStmt::NESTED(x):
+			let head = one_line(mem, str_cat(mem, indent, "do:"))
+			let body = printer_block(mem, x.body, indent)
+			append_lines(&head, &body)
+			ret head
+		case AstStmt::WHILE(x):
+			let whead = one_line(mem, str_cat3(mem, indent, "while ", str_cat(mem, printer_expr(mem, x.cond), ":")))
+			let wbody = printer_block(mem, x.body, indent)
+			append_lines(&whead, &wbody)
+			ret whead
+		case AstStmt::MATCH(x):
+			let lines = one_line(mem, str_cat3(mem, indent, "match ", str_cat(mem, printer_expr(mem, x.value), ":")))
+			let ci: isize = 0
+			while ci < x.cases.len:
+				let c = x.cases.data[ci]
+				ci = ci + 1
+				let head = str_cat3(mem, indent, "\tcase ", c.variant.data)
+				if c.binding != null:
+					head = str_cat3(mem, head, "(", str_cat(mem, c.binding.data, ")"))
+				let colon = str_cat(mem, head, ":")
+				vec_push(&lines, &colon)
+				let cb = printer_block(mem, c.body, str_cat(mem, indent, "\t"))
+				append_lines(&lines, &cb)
+			if x.orelse != null:
+				let els = str_cat(mem, indent, "\telse:")
+				vec_push(&lines, &els)
+				let eb = printer_block(mem, x.orelse, str_cat(mem, indent, "\t"))
+				append_lines(&lines, &eb)
+			ret lines
+		case AstStmt::STATIC_IF(x):
+			ret printer_static_stmt(mem, x, indent)
+		case AstStmt::IF(x):
+			let ilines = one_line(mem, str_cat3(mem, indent, "if ", str_cat(mem, printer_expr(mem, x.cond), ":")))
+			let cur = x
+			while true:
+				let tb = printer_block(mem, cur.then_block, indent)
+				append_lines(&ilines, &tb)
+				if cur.orelse == null:
+					ret ilines
+				if cur.orelse.stmts.len == 1:
+					let only = cur.orelse.stmts.data[0]
+					let next: *If = null
+					match only:
+						case AstStmt::IF(nx):
+							next = nx
+						else:
+							next = null
+					if next != null:
+						let el = str_cat3(mem, indent, "elif ", str_cat(mem, printer_expr(mem, next.cond), ":"))
+						vec_push(&ilines, &el)
+						cur = next
+						continue
+				let els2 = str_cat(mem, indent, "else:")
+				vec_push(&ilines, &els2)
+				let eb2 = printer_block(mem, cur.orelse, indent)
+				append_lines(&ilines, &eb2)
+				ret ilines
+	fatal("unknown statement node")
+	ret vec_new(mem, cvt(isize, sizeof(Str)))
+
+# Declarations.
+
+pub F printer_params(mem: *Arena, params: *Vec[*AstParam]) -> Str:
+	ret printer_params_dots(mem, params, false)
+
+# printer_params_dots prints a parameter list; variadic adds the ... after the parameters.
+pub F printer_params_dots(mem: *Arena, params: *Vec[*AstParam], variadic: bool) -> Str:
+	let parts: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+	let i: isize = 0
+	while i < params.len:
+		let p = params.data[i]
+		i = i + 1
+		let item = str_cat3(mem, p.name.data, ": ", printer_type(mem, p.type_ref))
+		vec_push(&parts, &item)
+	if variadic:
+		let dots = "..."
+		vec_push(&parts, &dots)
+	ret str_cat3(mem, "(", str_join(mem, &parts, ", "), ")")
+
+# printer_pub reports the Pub field of a declaration (the Go reflection on Pub, including mod).
+pub F printer_pub(decl: AstDecl) -> bool:
+	match decl:
+		case AstDecl::MOD(x):
+			ret x.pub_flag
+		else:
+			ret decl_pub(decl)
+	ret false
+
+# printer_word is the keyword of a declaration, with pub before it when the declaration is public.
+pub F printer_word(mem: *Arena, decl: AstDecl, w: Str) -> Str:
+	if printer_pub(decl):
+		ret str_cat3(mem, "pub ", w, " ")
+	ret str_cat(mem, w, " ")
+
+# type_params_text is typeParams: "" for no parameters, else [A, B].
+pub F type_params_text(mem: *Arena, params: *Vec[*Token]) -> Str:
+	if params.data == null:
+		ret ""
+	let names: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+	let i: isize = 0
+	while i < params.len:
+		let t = params.data[i]
+		i = i + 1
+		vec_push(&names, &t.data)
+	ret str_cat3(mem, "[", str_join(mem, &names, ", "), "]")
+
+# printer_decl prints one declaration.
+pub F printer_decl(mem: *Arena, decl: AstDecl) -> Vec[Str]:
+	match decl:
+		case AstDecl::TOP_COMMENT(x):
+			ret infix_comment(mem, "", x.text)
+		case AstDecl::MOD(x):
+			ret one_line(mem, str_cat(mem, printer_word(mem, decl, "mod"), x.name.data))
+		case AstDecl::FRAGMENT(x):
+			ret one_line(mem, str_cat(mem, "source ", x.name.data))
+		case AstDecl::USE(x):
+			let text = str_cat(mem, "use ", x.path.data)
+			if x.alias != null:
+				text = str_cat3(mem, text, " as ", x.alias.data)
+			ret one_line(mem, text)
+		case AstDecl::ALIAS(x):
+			ret one_line(mem, str_cat3(mem, printer_word(mem, decl, "T"), x.name.data, str_cat(mem, " = ", printer_type(mem, x.target))))
+		case AstDecl::ENUM(x):
+			let lines = one_line(mem, str_cat3(mem, printer_word(mem, decl, "E"), x.name.data, str_cat(mem, type_params_text(mem, &x.type_params), ":")))
+			let vi: isize = 0
+			while vi < x.variants.len:
+				let v = x.variants.data[vi]
+				vi = vi + 1
+				let line = str_cat(mem, "\t", v.name.data)
+				if v.has_payload:
+					line = str_cat3(mem, line, "(", str_cat(mem, printer_type(mem, v.payload), ")"))
+				vec_push(&lines, &line)
+			ret lines
+		case AstDecl::OPAQUE(x):
+			ret one_line(mem, str_cat(mem, printer_word(mem, decl, "R"), x.name.data))
+		case AstDecl::RECORD(x):
+			let keyword = "R"
+			if x.union:
+				keyword = "U"
+			let rlines = one_line(mem, str_cat3(mem, printer_word(mem, decl, keyword), x.name.data,
+				str_cat3(mem, type_params_text(mem, &x.type_params), printer_attrs(mem, &x.attrs), ":")))
+			let fi: isize = 0
+			while fi < x.fields.len:
+				let f = x.fields.data[fi]
+				fi = fi + 1
+				let fl = str_cat3(mem, "\t", f.name.data, str_cat(mem, ": ", printer_type(mem, f.type_ref)))
+				vec_push(&rlines, &fl)
+			ret rlines
+		case AstDecl::STATIC_IF(x):
+			ret printer_static_items(mem, x, "static_if")
+		case AstDecl::CONST(x):
+			if ast_type_is_nil(x.type_ref):
+				ret one_line(mem, str_cat3(mem, printer_word(mem, decl, "C"), x.name.data, str_cat(mem, " = ", raw_text(x.value.token))))
+			ret one_line(mem, str_cat3(mem, printer_word(mem, decl, "C"), x.name.data, str_cat3(mem, ": ", printer_type(mem, x.type_ref), str_cat(mem, " = ", raw_text(x.value.token)))))
+		case AstDecl::EXTERN_DATA(x):
+			if !x.defined:
+				ret one_line(mem, str_cat3(mem, printer_word(mem, decl, "V"), x.name.data, str_cat3(mem, ": ", printer_type(mem, x.type_ref), str_cat(mem, " extern ", raw_text(x.symbol)))))
+			let dhead = str_cat3(mem, printer_word(mem, decl, "V"), x.name.data, str_cat(mem, ": ", printer_type(mem, x.type_ref)))
+			if x.initializer != null:
+				dhead = str_cat(mem, dhead, str_cat(mem, " = ", raw_text(x.initializer)))
+			if x.symbol != null:
+				dhead = str_cat(mem, dhead, str_cat(mem, " export ", raw_text(x.symbol)))
+			ret one_line(mem, dhead)
+		case AstDecl::EXTERN_FUNC(x):
+			let ehead = str_cat3(mem, printer_word(mem, decl, "F"), x.name.data, printer_params_dots(mem, &x.params, x.variadic))
+			ehead = str_cat3(mem, ehead, printer_returns(mem, x.ret), printer_attrs(mem, &x.attrs))
+			ret one_line(mem, str_cat(mem, ehead, str_cat(mem, " extern ", raw_text(x.symbol))))
+		case AstDecl::FUNC(x):
+			let head = str_cat3(mem, printer_word(mem, decl, "F"), x.name.data, type_params_text(mem, &x.type_params))
+			head = str_cat3(mem, head, printer_params(mem, &x.params), printer_returns(mem, x.ret))
+			head = str_cat(mem, head, printer_attrs(mem, &x.attrs))
+			if x.export != null:
+				head = str_cat(mem, head, str_cat(mem, " export ", raw_text(x.export)))
+			let flines = one_line(mem, str_cat(mem, head, ":"))
+			let fb = printer_block(mem, x.body, "")
+			append_lines(&flines, &fb)
+			ret flines
+	fatal("unknown declaration node")
+	ret vec_new(mem, cvt(isize, sizeof(Str)))
+
+# printer_items prints items one after another with a blank line around functions, records, static_if
+# and comment blocks. start is the previous kind: 3 for the unit line, 4 for the first item of a branch
+# (which has no blank line before it).
+pub F printer_items(mem: *Arena, decls: *Vec[AstDecl], start: isize) -> Vec[Str]:
+	let lines: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+	let previous = start
+	let di: isize = 0
+	while di < decls.len:
+		let decl = decls.data[di]
+		di = di + 1
+		let kind: isize = 0
+		match decl:
+			case AstDecl::FUNC(x):
+				kind = 1
+			case AstDecl::RECORD(x):
+				kind = 1
+			case AstDecl::ENUM(x):
+				kind = 1
+			case AstDecl::STATIC_IF(x):
+				kind = 1
+			case AstDecl::TOP_COMMENT(x):
+				kind = 2
+			else:
+				kind = 0
+		# previous: 0 other, 1 body, 2 comment, 3 unit, 4 first of a branch
+		if previous != 4 && ((previous == 2 && kind == 2) || (previous != 2 && (kind == 1 || kind == 2 || previous == 1 || previous == 3))):
+			let blank2 = ""
+			vec_push(&lines, &blank2)
+		let dl = printer_decl(mem, decl)
+		append_lines(&lines, &dl)
+		previous = kind
+	ret lines
+
+# printer_branch prints the items of a static_if branch, one tab deeper.
+pub F printer_branch(mem: *Arena, decls: *Vec[AstDecl]) -> Vec[Str]:
+	let body = printer_items(mem, decls, 4)
+	let lines: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+	let i: isize = 0
+	while i < body.len:
+		let line = body.data[i]
+		i = i + 1
+		if slen(line) > 0:
+			line = str_cat(mem, "\t", line)
+		vec_push(&lines, &line)
+	ret lines
+
+# printer_static_items prints a static_if (or elif, word) at item position: its branches, with an elif
+# when the else holds one static_if only, as printer_static_stmt does.
+pub F printer_static_items(mem: *Arena, x: *StaticIfItems, word: Str) -> Vec[Str]:
+	let lines = one_line(mem, str_cat3(mem, word, " ", str_cat(mem, printer_expr(mem, x.cond), ":")))
+	let body = printer_branch(mem, &x.then_items)
+	append_lines(&lines, &body)
+	if !x.has_else:
+		ret lines
+	if x.else_items.len == 1:
+		let only = x.else_items.data[0]
+		let next: *StaticIfItems = null
+		match only:
+			case AstDecl::STATIC_IF(nx):
+				next = nx
+			else:
+				next = null
+		if next != null:
+			let nested = printer_static_items(mem, next, "elif")
+			append_lines(&lines, &nested)
+			ret lines
+	let els = "else:"
+	vec_push(&lines, &els)
+	let eb = printer_branch(mem, &x.else_items)
+	append_lines(&lines, &eb)
+	ret lines
+
+# printer_unit prints a file: its header comments, the unit line, then the items.
+pub F printer_unit(mem: *Arena, unit: *CompilationUnit) -> Vec[Str]:
+	let lines: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+	let hi: isize = 0
+	while hi < unit.header.len:
+		if hi > 0:
+			let blank = ""
+			vec_push(&lines, &blank)
+		let hc = unit.header.data[hi]
+		hi = hi + 1
+		let hl = printer_decl(mem, hc)
+		append_lines(&lines, &hl)
+	let head = "unit"
+	if unit.name != null:
+		head = str_cat(mem, head, str_cat(mem, " ", unit.name.data))
+	vec_push(&lines, &head)
+	let body = printer_items(mem, &unit.decls, 3)
+	append_lines(&lines, &body)
+	ret lines
+
+# printer_source prints a whole file.
+pub F printer_source(mem: *Arena, unit: *CompilationUnit) -> Str:
+	let lines = printer_unit(mem, unit)
+	ret str_cat(mem, str_join(mem, &lines, "\n"), "\n")

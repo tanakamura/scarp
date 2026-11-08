@@ -1,0 +1,13 @@
+# Spec: SPEC-flow-defer
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: defer, ret
+# Focus: A defer body cannot ret.
+# Pair: ok-0.scarp
+unit spec_example
+
+F main() -> i32 export "main":
+	defer:
+		ret 1
+	ret 0

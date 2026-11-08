@@ -1,0 +1,13 @@
+# Spec: SPEC-types-tuples
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: tuple, generic, inference
+# Focus: A tuple argument checked before its parameter's type is known takes the types of its own elements.
+unit spec_example
+
+F pointer[T](t: (*T, i64)) -> *T:
+	ret t.0
+
+F at(p: *u8):
+	let q = pointer((p, 3))

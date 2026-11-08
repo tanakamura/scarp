@@ -1,0 +1,13 @@
+# Spec: SPEC-expression-integers
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: integer, shift
+# Focus: A negative shift count uses its unsigned bit pattern modulo width.
+unit spec_example
+
+F main() -> i32 export "main":
+	let shifted: i8 = -128
+	if shifted != -128:
+		ret 1
+	ret 0

@@ -1,0 +1,17 @@
+# Spec: SPEC-expression-bool
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: bool, short-circuit, evaluation-order
+# Focus: land and lor skip an unnecessary right-hand call.
+unit spec_example
+
+F bump(count: *i32) -> bool:
+	*count = cvt(i32, *count + 1)
+	ret true
+
+F main() -> i32 export "main":
+	let count: i32 = 0
+	let both: bool = false && bump(&count)
+	let either: bool = true || bump(&count)
+	ret count

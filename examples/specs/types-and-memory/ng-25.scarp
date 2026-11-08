@@ -1,0 +1,16 @@
+# Spec: SPEC-types-unions
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: union, bool
+# Focus: A union field is a type whose every bit pattern is a value; bool is not.
+# Pair: ok-12.scarp
+unit spec_example
+
+U Flag:
+	set: bool
+	byte: u8
+
+F read() -> u8:
+	let f = zero(Flag)
+	ret f.byte

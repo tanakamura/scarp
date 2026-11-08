@@ -1,0 +1,767 @@
+unit
+
+# SSA construction for the optimizing backend (iter1/optimization-001-go/ssa.go): reachability, reverse postorder,
+# dominators, and the promotion of the frame slots whose address does not escape into SSA values with phis. A load
+# of a promoted slot becomes a copy of the value it reads; a copy that carries the results of nodes stays, without
+# code, as the debugger's mark of where those values are (isel's LP_DEBUG).
+
+# PVar is one variable of a promoted slot: the bytes off .. off + width, held as values of kind.
+pub R PVar:
+	slot: *IrSlot
+	off: isize
+	width: isize
+	kind: isize
+	index: isize
+	loaded: bool
+
+# ssa_optimize is the SSA work on f before instruction selection (opt.scarp has the passes after promotion).
+pub F ssa_optimize(f: *IrFunc):
+	let p = f.program
+	let t = clock_ns()
+	ssa_note_calls(f)
+	ssa_reachable(f)
+	ssa_rpo(f)
+	t = span_mark(p, "opt.rpo", t)
+	# A round's promotion can free another slot: one whose address was stored in a promoted slot (the copy that a
+	# ^ binding or an inline argument makes) is, after the copies are propagated, only loaded and stored.
+	while ssa_promote(f):
+		ssa_copy_prop(f)
+		ssa_dce(f)
+	t = span_mark(p, "opt.promote", t)
+	opt_load_kinds(f)
+	opt_simplify(f)
+	if opt_forward_memory(f):
+		opt_simplify(f)
+	opt_merge(f)
+	t = span_mark(p, "opt.simplify", t)
+	if opt_cse(f):
+		opt_simplify(f)
+	t = span_mark(p, "opt.cse", t)
+	if opt_checks(f):
+		opt_simplify(f)
+	# After the checks, which read the bounds of x % d.
+	if opt_divide(f):
+		opt_simplify(f)
+	t = span_mark(p, "opt.checks", t)
+	if opt_licm(f):
+		opt_cse(f)
+		opt_simplify(f)
+	t = span_mark(p, "opt.licm", t)
+	if opt_ivopt(f):
+		opt_simplify(f)
+		opt_cse(f)
+	t = span_mark(p, "opt.ivopt", t)
+	ssa_dce(f)
+	opt_merge(f)
+	ssa_split_edges(f)
+	ssa_rpo(f)
+	ssa_phis_first(f)
+	span_mark(p, "opt.finish", t)
+	ret
+
+# ssa_phis_first puts each block's phis before its other values (a phi is the value on entry: where it stands among
+# the values does not change it), as isel takes them.
+pub F ssa_phis_first(f: *IrFunc):
+	let k: isize = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		let out: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+		vec_reserve(&out, b.values.len)
+		let i: isize = 0
+		while i < b.values.len:
+			if (b.values.data[i]).op == IR_PHI:
+				vec_push(&out, &b.values.data[i])
+			i = i + 1
+		i = 0
+		while i < b.values.len:
+			if (b.values.data[i]).op != IR_PHI:
+				vec_push(&out, &b.values.data[i])
+			i = i + 1
+		b.values = out
+	ret
+
+pub F ssa_note_calls(f: *IrFunc):
+	let k: isize = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		let i: isize = 0
+		while i < b.values.len:
+			if (b.values.data[i]).op == IR_CALL:
+				f.has_call = true
+			i = i + 1
+	ret
+
+# ssa_reachable drops the blocks control cannot reach from the entry, and their edges.
+pub F ssa_reachable(f: *IrFunc):
+	ssa_unsee(f)
+	let stack: Vec[*IrBlock] = vec_new(f.arena, cvt(isize, sizeof(*IrBlock)))
+	f.entry.seen = true
+	vec_push(&stack, &f.entry)
+	while stack.len > 0:
+		let b = stack.data[stack.len - 1]
+		stack.len = stack.len - 1
+		let i: isize = 0
+		while i < b.succs.len:
+			let s = b.succs.data[i]
+			i = i + 1
+			if !s.seen:
+				s.seen = true
+				vec_push(&stack, &s)
+	let kept: Vec[*IrBlock] = vec_new(f.arena, cvt(isize, sizeof(*IrBlock)))
+	let k: isize = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		if !b.seen:
+			continue
+		vec_push(&kept, &b)
+		let p: isize = 0
+		while p < b.preds.len:
+			let pred = b.preds.data[p]
+			if pred.seen:
+				p = p + 1
+			else:
+				ssa_remove_pred(b, pred)
+	f.blocks = kept
+	ret
+
+pub F ssa_pred_index(b: *IrBlock, p: *IrBlock) -> isize:
+	let i: isize = 0
+	while i < b.preds.len:
+		if b.preds.data[i] == p:
+			ret i
+		i = i + 1
+	ret -1
+
+# ssa_remove_pred removes the edge from p to b from b's side: the predecessor, and its argument of each phi.
+pub F ssa_remove_pred(b: *IrBlock, p: *IrBlock):
+	let at: isize = 0
+	while at < b.preds.len && b.preds.data[at] != p:
+		at = at + 1
+	if at == b.preds.len:
+		ret
+	let i = at
+	while i + 1 < b.preds.len:
+		b.preds.data[i] = b.preds.data[i + 1]
+		i = i + 1
+	b.preds.len = b.preds.len - 1
+	let k: isize = 0
+	while k < b.values.len && (b.values.data[k]).op == IR_PHI:
+		let phi = b.values.data[k]
+		k = k + 1
+		i = at
+		while i + 1 < phi.args.len:
+			phi.args.data[i] = phi.args.data[i + 1]
+			i = i + 1
+		phi.args.len = phi.args.len - 1
+	ret
+
+pub F ssa_unsee(f: *IrFunc):
+	let k: isize = 0
+	while k < f.blocks.len:
+		(f.blocks.data[k]).seen = false
+		k = k + 1
+	ret
+
+# ssa_rpo puts the blocks in reverse postorder from the entry and numbers them so (id and rpo). The successors are
+# walked last first, so that the first one (a branch's taken side, a loop's body) comes right after its block.
+pub F ssa_rpo(f: *IrFunc):
+	ssa_unsee(f)
+	let post: Vec[*IrBlock] = vec_new(f.arena, cvt(isize, sizeof(*IrBlock)))
+	let stack: Vec[*IrBlock] = vec_new(f.arena, cvt(isize, sizeof(*IrBlock)))
+	let at: Vec[isize] = vec_new(f.arena, cvt(isize, sizeof(isize)))
+	f.entry.seen = true
+	vec_push(&stack, &f.entry)
+	inline vec_push_isize(&at, 0)
+	while stack.len > 0:
+		let top = stack.data[stack.len - 1]
+		let next = &at.data[at.len - 1]
+		if *next < top.succs.len:
+			let s = top.succs.data[top.succs.len - 1 - *next]
+			*next = *next + 1
+			if !s.seen:
+				s.seen = true
+				vec_push(&stack, &s)
+				inline vec_push_isize(&at, 0)
+			continue
+		vec_push(&post, &top)
+		stack.len = stack.len - 1
+		at.len = at.len - 1
+	let order: Vec[*IrBlock] = vec_new(f.arena, cvt(isize, sizeof(*IrBlock)))
+	let i = post.len - 1
+	while i >= 0:
+		let b = post.data[i]
+		b.rpo = order.len
+		b.id = order.len
+		vec_push(&order, &b)
+		i = i - 1
+	f.blocks = order
+	ret
+
+# Dominators (Cooper, Harvey and Kennedy), the dominator tree with its depth-first numbers, and the frontiers.
+
+pub F ssa_intersect(a0: *IrBlock, b0: *IrBlock) -> *IrBlock:
+	let a = a0
+	let b = b0
+	while a != b:
+		while a.rpo > b.rpo:
+			a = a.idom
+		while b.rpo > a.rpo:
+			b = b.idom
+	ret a
+
+pub F ssa_dominators(f: *IrFunc):
+	ssa_rpo(f)
+	let k: isize = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		b.idom = null
+		b.kids.len = 0
+		b.frontier.len = 0
+	f.entry.idom = f.entry
+	let changed = true
+	while changed:
+		changed = false
+		k = 1
+		while k < f.blocks.len:
+			let b = f.blocks.data[k]
+			k = k + 1
+			let nd: *IrBlock = null
+			let p: isize = 0
+			while p < b.preds.len:
+				let pred = b.preds.data[p]
+				p = p + 1
+				if pred.idom == null:
+					continue
+				if nd == null:
+					nd = pred
+				else:
+					nd = ssa_intersect(pred, nd)
+			if b.idom != nd:
+				b.idom = nd
+				changed = true
+	k = 1
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		vec_push(&b.idom.kids, &b)
+	let counter: isize = 0
+	ssa_number(f.entry, &counter)
+	k = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		if b.preds.len < 2:
+			continue
+		let p: isize = 0
+		while p < b.preds.len:
+			let runner = b.preds.data[p]
+			p = p + 1
+			while runner != b.idom && runner != null:
+				if runner.frontier.len == 0 || runner.frontier.data[runner.frontier.len - 1] != b:
+					vec_push(&runner.frontier, &b)
+				if runner == runner.idom:
+					break
+				runner = runner.idom
+	ret
+
+pub F ssa_number(b: *IrBlock, counter: *isize):
+	*counter = *counter + 1
+	b.dfs_in = *counter
+	let k: isize = 0
+	while k < b.kids.len:
+		ssa_number(b.kids.data[k], counter)
+		k = k + 1
+	*counter = *counter + 1
+	b.dfs_out = *counter
+	ret
+
+pub F ssa_dominates(a: *IrBlock, b: *IrBlock) -> bool:
+	ret a.dfs_in <= b.dfs_in && b.dfs_out <= a.dfs_out
+
+# Promotion.
+
+# ssa_promote makes SSA values of the slots that are only loaded and stored, at fixed offsets that do not overlap,
+# and reports whether it promoted any; a slot promoted by an earlier call stays so. A copy of a slot's address is
+# the address (a debugger's copy of it goes with the slot). It promotes nothing in a function with a call that
+# returns twice (SPEC-attribute-returns-twice): a later return resumes with what the frame holds.
+pub F ssa_promote(f: *IrFunc) -> bool:
+	let k: isize = 0
+	while k < f.slots.len:
+		let s = f.slots.data[k]
+		k = k + 1
+		if s.promoted:
+			continue
+		s.escaped = false
+		s.promoted = false
+		s.accesses = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+		s.vars = vec_new(f.arena, cvt(isize, sizeof(*PVar)))
+	# The addresses of slots: a slot's address, or one at a constant offset from one.
+	k = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		let i: isize = 0
+		while i < b.values.len:
+			let v = b.values.data[i]
+			i = i + 1
+			v.pslot = null
+			if v.op == IR_SLOT_ADDR:
+				if !v.slot.promoted:
+					v.pslot = v.slot
+					v.poff = 0
+			elif v.op == IR_OFF_PTR && inline ir_arg(v, 0).pslot != null:
+				v.pslot = inline ir_arg(v, 0).pslot
+				v.poff = inline ir_arg(v, 0).poff + cvt(isize, v.aux)
+			elif v.op == IR_COPY && v.args.len == 1 && inline ir_arg(v, 0).pslot != null:
+				v.pslot = inline ir_arg(v, 0).pslot
+				v.poff = inline ir_arg(v, 0).poff
+			elif v.op == IR_CALL && v.call.twice:
+				ret false
+	# What reads and writes each slot; any other use of its address lets it escape.
+	k = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		let i: isize = 0
+		while i < b.values.len:
+			let v = b.values.data[i]
+			i = i + 1
+			let a: isize = 0
+			while a < v.args.len:
+				let arg = inline ir_arg(v, a)
+				if arg.pslot != null:
+					if (v.op == IR_LOAD || v.op == IR_STORE) && a == 0:
+						vec_push(&arg.pslot.accesses, &v)
+					elif (v.op != IR_OFF_PTR && v.op != IR_COPY) || a != 0:
+						arg.pslot.escaped = true
+				a = a + 1
+		if b.control != null && b.control.pslot != null:
+			b.control.pslot.escaped = true
+		let r: isize = 0
+		while r < b.rets.len:
+			let rv = b.rets.data[r]
+			r = r + 1
+			if rv.pslot != null:
+				rv.pslot.escaped = true
+	# The variables of each slot.
+	let order: Vec[*PVar] = vec_new(f.arena, cvt(isize, sizeof(*PVar)))
+	k = 0
+	while k < f.slots.len:
+		let s = f.slots.data[k]
+		k = k + 1
+		if s.promoted || s.escaped || s.accesses.len == 0:
+			continue
+		if ssa_slot_vars(f, s):
+			s.promoted = true
+			let j: isize = 0
+			while j < s.vars.len:
+				let pv = s.vars.data[j]
+				j = j + 1
+				if !pv.loaded:
+					pv.kind = ig_piece_kind(pv.width)
+				pv.index = order.len
+				vec_push(&order, &pv)
+		else:
+			s.vars.len = 0
+	if order.len == 0:
+		ret false
+	ssa_dominators(f)
+	# The phis of this round are the values made from here; an earlier round's phis stay as they are.
+	let first = f.next_id
+	ssa_place_phis(f, &order)
+	let r = Renamer{f: f, first: first, cur: vec_new(f.arena, cvt(isize, sizeof(*IrValue))),
+		log_index: vec_new(f.arena, cvt(isize, sizeof(isize))), log_old: vec_new(f.arena, cvt(isize, sizeof(*IrValue))),
+		undef: vec_new(f.arena, cvt(isize, sizeof(*IrValue))), order: &order}
+	k = 0
+	while k < order.len:
+		let none: *IrValue = null
+		vec_push(&r.cur, &none)
+		vec_push(&r.undef, &none)
+		k = k + 1
+	ssa_rename(&r, f.entry)
+	# What is left of a promoted slot's address goes: the copies that marked it for the debugger.
+	k = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		let i: isize = 0
+		while i < b.values.len:
+			let v = b.values.data[i]
+			i = i + 1
+			if v.op == IR_COPY && v.pslot != null && v.pslot.promoted:
+				v.results.len = 0
+	ret true
+
+# ssa_slot_vars gives s its variables, one per offset accessed, or reports that the accesses do not fit: one offset
+# taken at two widths, bytes outside the slot, or two variables that overlap.
+pub F ssa_slot_vars(f: *IrFunc, s: *IrSlot) -> bool:
+	let i: isize = 0
+	while i < s.accesses.len:
+		let a = s.accesses.data[i]
+		i = i + 1
+		let off = inline ir_arg(a, 0).poff + cvt(isize, a.aux)
+		let width = a.aux2
+		if a.op == IR_LOAD:
+			width = ik_width(a.kind)
+		if off < 0 || width == 0 || off + width > s.size:
+			ret false
+		let pv = ssa_var_at(s, off)
+		if pv == null:
+			pv = ptrcast(*PVar, arena_alloc(f.arena, sizeof(PVar)))
+			pv.slot = s
+			pv.off = off
+			pv.width = width
+			# In offset order (insertion sort).
+			vec_push(&s.vars, &pv)
+			let t = s.vars.len - 1
+			while t > 0 && (s.vars.data[t - 1]).off > off:
+				s.vars.data[t] = s.vars.data[t - 1]
+				t = t - 1
+			s.vars.data[t] = pv
+		elif pv.width != width:
+			ret false
+		if a.op == IR_LOAD && !pv.loaded:
+			pv.kind = a.kind
+			pv.loaded = true
+	i = 1
+	while i < s.vars.len:
+		let before = s.vars.data[i - 1]
+		if before.off + before.width > (s.vars.data[i]).off:
+			ret false
+		i = i + 1
+	ret true
+
+pub F ssa_var_at(s: *IrSlot, off: isize) -> *PVar:
+	let i: isize = 0
+	while i < s.vars.len:
+		let pv = s.vars.data[i]
+		if pv.off == off:
+			ret pv
+		i = i + 1
+	ret null
+
+# ssa_var_of is the promoted variable a load or a store accesses, or null.
+pub F ssa_var_of(v: *IrValue) -> *PVar:
+	let p = inline ir_arg(v, 0)
+	if p.pslot == null || !p.pslot.promoted:
+		ret null
+	ret ssa_var_at(p.pslot, p.poff + cvt(isize, v.aux))
+
+# ssa_place_phis puts a phi of each variable on the iterated dominance frontier of the blocks that store it, at the
+# start of the block, in the order of the variables.
+pub F ssa_place_phis(f: *IrFunc, order: *Vec[*PVar]):
+	let k: isize = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		b.def_mark = 0
+		b.phi_mark = 0
+		b.phis = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	let work: Vec[*IrBlock] = vec_new(f.arena, cvt(isize, sizeof(*IrBlock)))
+	let vi: isize = 0
+	while vi < order.len:
+		let pv = order.data[vi]
+		vi = vi + 1
+		let mark = pv.index + 1
+		let a: isize = 0
+		while a < pv.slot.accesses.len:
+			let access = pv.slot.accesses.data[a]
+			a = a + 1
+			if access.op == IR_STORE && ssa_var_of(access) == pv && access.block.def_mark != mark:
+				access.block.def_mark = mark
+				vec_push(&work, &access.block)
+		while work.len > 0:
+			let b = work.data[work.len - 1]
+			work.len = work.len - 1
+			let d: isize = 0
+			while d < b.frontier.len:
+				let join = b.frontier.data[d]
+				d = d + 1
+				if join.phi_mark == mark:
+					continue
+				join.phi_mark = mark
+				let phi = ir_value_new(f, IR_PHI, pv.kind)
+				phi.block = join
+				phi.aux = cvt(i64, pv.index)
+				phi.ctx = join.ctx
+				let p: isize = 0
+				while p < join.preds.len:
+					let none: *IrValue = null
+					vec_push(&phi.args, &none)
+					p = p + 1
+				vec_push(&join.phis, &phi)
+				if join.def_mark != mark:
+					join.def_mark = mark
+					vec_push(&work, &join)
+	k = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		if b.phis.len == 0:
+			continue
+		let values: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+		let i: isize = 0
+		while i < b.phis.len:
+			vec_push(&values, &b.phis.data[i])
+			i = i + 1
+		i = 0
+		while i < b.values.len:
+			vec_push(&values, &b.values.data[i])
+			i = i + 1
+		b.values = values
+	ret
+
+# Renamer is the walk over the dominator tree that replaces the loads and the stores of the variables: first is the
+# first value of this round (its phis are from there), cur is each variable's value where the walk is, log the changes
+# to undo when the walk leaves a block, undef the value of a variable read before any store (0).
+pub R Renamer:
+	f: *IrFunc
+	first: isize
+	cur: Vec[*IrValue]
+	log_index: Vec[isize]
+	log_old: Vec[*IrValue]
+	undef: Vec[*IrValue]
+	order: *Vec[*PVar]
+
+pub F ssa_set(r: *Renamer, index: isize, v: *IrValue):
+	inline vec_push_isize(&r.log_index, index)
+	vec_push(&r.log_old, &r.cur.data[index])
+	r.cur.data[index] = v
+	ret
+
+pub F ssa_current(r: *Renamer, index: isize) -> *IrValue:
+	let v = r.cur.data[index]
+	if v != null:
+		ret v
+	let u = r.undef.data[index]
+	if u == null:
+		# A constant is made at each use: it stands in no block.
+		u = ir_value_new(r.f, IR_CONST, (r.order.data[index]).kind)
+		u.block = r.f.entry
+		r.undef.data[index] = u
+	ret u
+
+pub F ssa_rename(r: *Renamer, b: *IrBlock):
+	let mark = r.log_index.len
+	let out: Vec[*IrValue] = vec_new(r.f.arena, cvt(isize, sizeof(*IrValue)))
+	vec_reserve(&out, b.values.len)
+	let i: isize = 0
+	while i < b.values.len:
+		let v = b.values.data[i]
+		i = i + 1
+		if v.op == IR_PHI && v.id >= r.first:
+			ssa_set(r, cvt(isize, v.aux), v)
+			vec_push(&out, &v)
+			continue
+		if v.op == IR_LOAD || v.op == IR_STORE:
+			let pv = ssa_var_of(v)
+			if pv != null:
+				if v.op == IR_STORE:
+					# The store goes; the variable holds its value from here.
+					ssa_set(r, pv.index, ssa_convert(r.f, v, inline ir_arg(v, 1), pv.kind, &out))
+					continue
+				let value = ssa_convert(r.f, v, ssa_current(r, pv.index), v.kind, &out)
+				v.op = IR_COPY
+				v.args.len = 0
+				vec_push(&v.args, &value)
+				v.aux = 0
+				vec_push(&out, &v)
+				continue
+		vec_push(&out, &v)
+	b.values = out
+	let s: isize = 0
+	while s < b.succs.len:
+		let succ = b.succs.data[s]
+		s = s + 1
+		let p: isize = 0
+		while p < succ.preds.len:
+			if succ.preds.data[p] == b:
+				let q: isize = 0
+				while q < succ.phis.len:
+					let phi = succ.phis.data[q]
+					q = q + 1
+					phi.args.data[p] = ssa_current(r, cvt(isize, phi.aux))
+			p = p + 1
+	let k: isize = 0
+	while k < b.kids.len:
+		ssa_rename(r, b.kids.data[k])
+		k = k + 1
+	while r.log_index.len > mark:
+		let at = r.log_index.len - 1
+		r.cur.data[r.log_index.data[at]] = r.log_old.data[at]
+		r.log_index.len = at
+		r.log_old.len = at
+	ret
+
+# ssa_convert is x as a value of kind, of the same width (the bits of one variable): x itself, its bits in the
+# other register file, or x made canonical for kind. New values go to out, made from model's node.
+pub F ssa_convert(f: *IrFunc, model: *IrValue, x0: *IrValue, kind: isize, out: *Vec[*IrValue]) -> *IrValue:
+	let x = x0
+	if x.kind == kind:
+		ret x
+	if ik_float(x.kind) != ik_float(kind):
+		if ik_float(kind):
+			ret ssa_new1(f, model, IR_BITCAST, kind, x, out)
+		let bits = IK_U64
+		if ik_width(x.kind) == 4:
+			bits = IK_U32
+		x = ssa_new1(f, model, IR_BITCAST, bits, x, out)
+		if bits == kind:
+			ret x
+	ret ssa_new1(f, model, IR_EXT, kind, x, out)
+
+pub F ssa_new1(f: *IrFunc, model: *IrValue, op: isize, kind: isize, a: *IrValue, out: *Vec[*IrValue]) -> *IrValue:
+	let v = ir_value_new(f, op, kind)
+	v.block = model.block
+	v.node = model.node
+	v.role = ORIGIN_CODE
+	v.ctx = model.ctx
+	vec_push(&v.args, &a)
+	vec_push(out, &v)
+	ret v
+
+# Copies and dead values.
+
+pub F ssa_resolve(v0: *IrValue) -> *IrValue:
+	let v = v0
+	while v != null && v.op == IR_COPY && v.args.len == 1:
+		v = inline ir_arg(v, 0)
+	ret v
+
+# ssa_copy_prop makes every use of a copy use what it copies. A copy that marks the results of nodes stays for the
+# debugger; the others go.
+pub F ssa_copy_prop(f: *IrFunc):
+	let k: isize = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		let out: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+		vec_reserve(&out, b.values.len)
+		let i: isize = 0
+		while i < b.values.len:
+			let v = b.values.data[i]
+			i = i + 1
+			let a: isize = 0
+			while a < v.args.len:
+				let arg = &v.args.data[a]
+				*arg = ssa_resolve(*arg)
+				a = a + 1
+			if v.op != IR_COPY || v.results.len > 0:
+				vec_push(&out, &v)
+		b.values = out
+		if b.control != null:
+			b.control = ssa_resolve(b.control)
+		let r: isize = 0
+		while r < b.rets.len:
+			let rv = &b.rets.data[r]
+			*rv = ssa_resolve(*rv)
+			r = r + 1
+	ret
+
+# ssa_dce removes the values nothing needs: without an effect, a trap, or a use by what is needed. A debugger's
+# copy stays only while what it copies does.
+pub F ssa_dce(f: *IrFunc):
+	let work: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	let k: isize = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		let i: isize = 0
+		while i < b.values.len:
+			(b.values.data[i]).live = false
+			i = i + 1
+	k = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		let i: isize = 0
+		while i < b.values.len:
+			let v = b.values.data[i]
+			i = i + 1
+			if ssa_needed(v):
+				ssa_mark(&work, v)
+		if b.control != null:
+			ssa_mark(&work, b.control)
+		let r: isize = 0
+		while r < b.rets.len:
+			ssa_mark(&work, b.rets.data[r])
+			r = r + 1
+	while work.len > 0:
+		let v = work.data[work.len - 1]
+		work.len = work.len - 1
+		let a: isize = 0
+		while a < v.args.len:
+			ssa_mark(&work, inline ir_arg(v, a))
+			a = a + 1
+	k = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		let out: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+		vec_reserve(&out, b.values.len)
+		let i: isize = 0
+		while i < b.values.len:
+			let v = b.values.data[i]
+			i = i + 1
+			if v.live || (v.op == IR_COPY && inline ir_arg(v, 0).live):
+				vec_push(&out, &v)
+		b.values = out
+	ret
+
+pub F ssa_mark(work: *Vec[*IrValue], v: *IrValue):
+	if v != null && !v.live:
+		v.live = true
+		vec_push(work, &v)
+	ret
+
+# ssa_needed reports a value kept for itself: one with an effect, or one that may trap.
+pub F ssa_needed(v: *IrValue) -> bool:
+	let op = v.op
+	if (op == IR_STORE || op == IR_CALL || op == IR_TRAP_IF || op == IR_TRAP || op == IR_FENCE || op == IR_MEMCPY ||
+			op == IR_MEMZERO || op == IR_FCONV || op == IR_ARG):
+		ret true
+	if (op == IR_DIV || op == IR_REM) && !ik_float(v.kind):
+		ret !ssa_divisor_safe(v)
+	ret false
+
+# ssa_divisor_safe reports a division by a constant that cannot trap: not 0, and not -1 for a signed one.
+pub F ssa_divisor_safe(v: *IrValue) -> bool:
+	let d = inline ir_arg(v, 1)
+	if d.op != IR_CONST || d.aux == 0:
+		ret false
+	if ik_signed(v.kind) && d.aux == -1:
+		ret false
+	ret true
+
+# ssa_split_edges puts a block of its own on each edge from a block with several successors to a block with phis:
+# the copies to the phis go at the end of that block.
+pub F ssa_split_edges(f: *IrFunc):
+	let n = f.blocks.len
+	let k: isize = 0
+	while k < n:
+		let b = f.blocks.data[k]
+		k = k + 1
+		if b.succs.len < 2:
+			continue
+		let s: isize = 0
+		while s < b.succs.len:
+			let succ = b.succs.data[s]
+			if succ.values.len > 0 && (succ.values.data[0]).op == IR_PHI:
+				let mid = ir_block_new(f)
+				mid.kind = BK_PLAIN
+				mid.ctx = b.ctx
+				vec_push(&mid.succs, &succ)
+				vec_push(&mid.preds, &b)
+				b.succs.data[s] = mid
+				let p: isize = 0
+				while p < succ.preds.len:
+					if succ.preds.data[p] == b:
+						succ.preds.data[p] = mid
+						p = succ.preds.len
+					p = p + 1
+			s = s + 1
+	ret

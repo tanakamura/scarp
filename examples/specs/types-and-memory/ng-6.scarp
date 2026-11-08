@@ -1,0 +1,13 @@
+# Spec: SPEC-types-generics
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: generic, inference
+# Focus: Arguments of one type parameter must agree.
+unit spec_example
+
+F both[T](a: *T, b: *T):
+	ret
+
+F caller(x: *i32, y: *i64):
+	both(x, y)

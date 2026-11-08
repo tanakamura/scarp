@@ -1,0 +1,12 @@
+# Spec: SPEC-values-constants
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: constant, literal, storage, address
+# Focus: A C without a type has no storage, so its name has no address.
+unit spec_example
+
+C N = 4
+
+F where() -> *u64:
+	ret &N

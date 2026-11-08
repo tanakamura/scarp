@@ -1,0 +1,12 @@
+# Spec: SPEC-aggregate-aref
+# Kind: program
+# Expect: trap
+# Syntax: accept
+# Tags: array, aref, bounds, trap
+# Focus: An out-of-bounds fixed-array index requires a runtime trap.
+unit spec_example
+
+F main() -> i32 export "main":
+	let values: [1]i32 = zero([1]i32)
+	let invalid: i32 = values[1]
+	ret 0

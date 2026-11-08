@@ -1,0 +1,6 @@
+unit
+
+F next(n: i32) -> i32:
+	if n == 0:
+		ret super::base()
+	ret cvt(i32, n + 2)

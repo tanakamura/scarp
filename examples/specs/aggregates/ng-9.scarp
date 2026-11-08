@@ -1,0 +1,15 @@
+# Spec: SPEC-aggregate-aref
+# Kind: program
+# Expect: trap
+# Syntax: accept
+# Tags: array, aref, bounds, trap, mask
+# Focus: A masked index the array does not cover stays checked: i & 3 reaches 3 in an array of 3.
+unit spec_example
+
+F main() -> i32 export "main":
+	let values: [3]u64 = zero([3]u64)
+	let i: u64 = 0
+	while i < 8:
+		values[i & 3] = i
+		i = i + 1
+	ret 0

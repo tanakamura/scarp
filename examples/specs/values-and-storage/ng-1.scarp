@@ -1,0 +1,14 @@
+# Spec: SPEC-values-bindings
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: let, value, get
+# Focus: get cannot read a generated value.
+# Pair: ok-1.scarp
+unit spec_example
+
+F six() -> i32:
+	ret 6
+
+F read() -> i32:
+	ret @six()

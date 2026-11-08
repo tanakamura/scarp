@@ -1,0 +1,15 @@
+# Spec: SPEC-types-unions
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: union, view, slice
+# Focus: A view or a slice is not a union field.
+# Pair: ok-12.scarp
+unit spec_example
+
+U Text:
+	chars: []u8
+	address: *u8
+
+F length(t: Text) -> usize:
+	ret t.chars.len

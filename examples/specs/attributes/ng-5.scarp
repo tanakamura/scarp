@@ -1,0 +1,12 @@
+# Spec: SPEC-attribute-inline
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: inline, call, extern
+# Focus: An extern function cannot be expanded: an inline call names an F with a body and attr(inline).
+unit spec_example
+
+F spec_abs(v: i32) -> i32 extern "abs"
+
+F main() -> i32 export "main":
+	ret inline spec_abs(0)

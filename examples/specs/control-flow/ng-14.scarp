@@ -1,0 +1,24 @@
+# Spec: SPEC-flow-match
+# Kind: program
+# Expect: trap
+# Syntax: accept
+# Tags: match, tag, trap
+# Focus: A tag that is no variant traps in a match without else.
+# Pair: ok-9.scarp
+unit spec_example
+
+E Color:
+	RED
+	GREEN
+	BLUE
+
+F main() -> i32 export "main":
+	let tag: usize = 7
+	let c: Color = *ptrcast(*Color, &tag)
+	match c:
+		case Color::RED:
+			ret 1
+		case Color::GREEN:
+			ret 2
+		case Color::BLUE:
+			ret 3

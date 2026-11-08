@@ -1,0 +1,13 @@
+# Spec: SPEC-expression-integers
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: cvt, integer, rounding
+# Focus: Integer-to-integer cvt rejects a rounding suffix.
+# Pair: ok-2.scarp
+unit spec_example
+
+F main() -> i32 export "main":
+	let n: u16 = 511
+	let low: u8 = cvt(u8, n, rtz)
+	ret 0

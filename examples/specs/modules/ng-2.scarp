@@ -1,0 +1,15 @@
+# Spec: SPEC-module-composition
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: module, source, fragment, duplicate
+# Focus: Declarations in different fragments of one module may not duplicate a name.
+unit spec_example
+
+source helper
+
+F fragment_value() -> i32:
+	ret 42
+
+F main() -> i32 export "main":
+	ret 0

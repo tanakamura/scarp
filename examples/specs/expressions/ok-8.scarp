@@ -1,0 +1,20 @@
+# Spec: SPEC-expression-evaluation
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: evaluation-order, set, pointer
+# Focus: Fix the selected set target before the right-hand side redirects its source pointer.
+unit spec_example
+
+F redirect(slot: **i32, next: *i32) -> i32:
+	*slot = next
+	ret 42
+
+F main() -> i32 export "main":
+	let left: i32 = 0
+	let right: i32 = 0
+	let pointer: *i32 = &left
+	*pointer = redirect(&pointer, &right)
+	if left != 42:
+		ret 1
+	ret right

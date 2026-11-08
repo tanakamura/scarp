@@ -1,0 +1,1127 @@
+unit
+
+# The task scheduler of the compile (docs/implementation_note/scarpc_v1_fastcompile_design.md, "scheduler").
+# A task names the tasks it needs when it is made and runs once they are done; it never waits for another,
+# so no worker blocks on a task and the graph cannot deadlock. A task may make tasks while it runs.
+# Workers are --jobs threads, the calling one included; one mutex guards the ready list and the counts.
+# Every task records which worker ran it and when: --task-log writes the record as text, --trace adds one
+# event per task to the Chrome trace (Perfetto), on the worker's track.
+
+F getrlimit(resource: i32, limits: *u64) -> i32 extern "getrlimit"
+F pthread_attr_init(attr: *void) -> i32 extern "pthread_attr_init"
+F pthread_attr_setstacksize(attr: *void, size: usize) -> i32 extern "pthread_attr_setstacksize"
+
+# Task is what one task does; the worker runs it with match (no table of function pointers).
+pub E Task:
+	JOIN
+	PARSE(*ParseJob)
+	STRUCTURE(*BuildJob)
+	RESOLVE(*BuildJob)
+	SIGNATURES(*SigJob)
+	LINKAGE(*BuildJob)
+	PLAN(*BuildJob)
+	BODY(*BodyJob)
+	MERGE(*BuildJob)
+	SOURCES(*BuildJob)
+	GRAPH(*BuildJob)
+	SAVE(*BuildJob)
+
+# TaskNode is one task in the graph. remaining counts the needed tasks not done yet; dependents are the
+# tasks that need this one. worker, start and end record its run (worker -1 until it runs).
+pub R TaskNode:
+	id: isize
+	task: Task
+	kind: Str
+	key: Str
+	estimate: isize
+	remaining: isize
+	needs: Vec[isize]
+	dependents: Vec[isize]
+	done: bool
+	worker: isize
+	start: u64
+	end: u64
+	note: Str
+	spans: Vec[TaskSpan]
+
+# Worker is one thread's context: every task gets it first. program is the worker's copy of the
+# program context (vafragment_context): its diagnostics, tables and code lists are its own. current is
+# the task it runs, for a core read with scarpc debug. lasting is its arena of what lasts the build, made by its
+# thread; the program frees it at the end of the build.
+pub R Worker:
+	id: isize
+	lasting: *Arena
+	scheduler: *Scheduler
+	program: *VProgram
+	parse_program: *VProgram
+	memo: Table
+	current: isize
+	node: *TaskNode
+
+# Scheduler: arena holds the tasks and the workers; it is used under lock. idle counts the workers waiting for a task.
+pub R Scheduler:
+	arena: *Arena
+	nodes: Vec[*TaskNode]
+	ready: Vec[isize]
+	finished: isize
+	idle: isize
+	lock: Mutex
+	wake: Cond
+	jobs: isize
+	seed: u64
+	workers: Vec[*Worker]
+	start: u64
+
+# sched_new makes a scheduler of jobs threads. A seed other than 0 takes the ready tasks in an order it
+# draws (--schedule-seed); 0 takes the one with the largest estimate, the earliest made among equals.
+pub F sched_new(mem: *Arena, jobs: isize, seed: u64) -> *Scheduler:
+	let s = ptrcast(*Scheduler, arena_alloc(mem, sizeof(Scheduler)))
+	s.arena = arena_new(MEM_SHARED)
+	s.nodes = vec_new(s.arena, cvt(isize, sizeof(*TaskNode)))
+	s.ready = vec_new(s.arena, cvt(isize, sizeof(isize)))
+	s.finished = 0
+	mutex_init(&s.lock)
+	pthread_cond_init(ptrcast(*void, &s.wake), null)
+	s.jobs = jobs
+	s.seed = seed
+	s.workers = vec_new(s.arena, cvt(isize, sizeof(*Worker)))
+	s.start = clock_ns()
+	ret s
+
+# sched_add makes a task that runs once the tasks of needs are done, and returns its id.
+pub F sched_add(s: *Scheduler, task: Task, kind: Str, key: Str, estimate: isize, needs: *Vec[isize]) -> isize:
+	mutex_lock(&s.lock)
+	let node = ptrcast(*TaskNode, arena_alloc(s.arena, sizeof(TaskNode)))
+	node.id = s.nodes.len
+	node.task = task
+	node.kind = kind
+	node.key = key
+	node.estimate = estimate
+	node.remaining = 0
+	node.needs = vec_new(s.arena, cvt(isize, sizeof(isize)))
+	node.dependents = vec_new(s.arena, cvt(isize, sizeof(isize)))
+	node.done = false
+	node.worker = -1
+	node.note = str_empty()
+	node.spans = zero(Vec[TaskSpan])
+	vec_push(&s.nodes, &node)
+	let i: isize = 0
+	while needs != null && i < needs.len:
+		let need = needs.data[i]
+		i = i + 1
+		inline vec_push_isize(&node.needs, need)
+		let other = s.nodes.data[need]
+		if !other.done:
+			node.remaining = node.remaining + 1
+			inline vec_push_isize(&other.dependents, node.id)
+	if node.remaining == 0:
+		sched_ready(s, node.id)
+	let id = node.id
+	mutex_unlock(&s.lock)
+	ret id
+
+# sched_add_need makes task id also need task need, which must not be done or ready yet: a task that
+# runs adds what a join it is needed by waits for.
+pub F sched_add_need(s: *Scheduler, id: isize, need: isize):
+	mutex_lock(&s.lock)
+	let node = s.nodes.data[id]
+	let other = s.nodes.data[need]
+	inline vec_push_isize(&node.needs, need)
+	if !other.done:
+		node.remaining = node.remaining + 1
+		inline vec_push_isize(&other.dependents, id)
+	mutex_unlock(&s.lock)
+	ret
+
+# sched_before reports whether task a goes before task b: the larger estimate, then the one made first.
+pub F sched_before(s: *Scheduler, a: isize, b: isize) -> bool:
+	let x = s.nodes.data[a]
+	let y = s.nodes.data[b]
+	ret x.estimate > y.estimate || (x.estimate == y.estimate && x.id < y.id)
+
+# sched_ready adds task id to the ready ones and wakes one waiting worker for it (waking all of them, each
+# would take the lock for one task). Without a seed they are a heap whose top goes first (sched_before); with
+# one, a list drawn from. The lock is held.
+pub F sched_ready(s: *Scheduler, id: isize):
+	inline vec_push_isize(&s.ready, id)
+	if s.idle > 0:
+		pthread_cond_signal(ptrcast(*void, &s.wake))
+	if s.seed != 0:
+		ret
+	let k = s.ready.len - 1
+	while k > 0:
+		let parent = (k - 1) / 2
+		if !sched_before(s, s.ready.data[k], s.ready.data[parent]):
+			break
+		let t = s.ready.data[k]
+		s.ready.data[k] = s.ready.data[parent]
+		s.ready.data[parent] = t
+		k = parent
+	ret
+
+# sched_pick takes a ready task, or null when none is ready. The lock is held.
+pub F sched_pick(s: *Scheduler) -> *TaskNode:
+	if s.ready.len == 0:
+		ret null
+	if s.seed != 0:
+		# xorshift64
+		let x = s.seed
+		x = x ^ (x << 13)
+		x = x ^ (x >> 7)
+		x = x ^ (x << 17)
+		s.seed = x
+		let at = cvt(isize, x % cvt(u64, s.ready.len))
+		let drawn = s.ready.data[at]
+		s.ready.data[at] = s.ready.data[s.ready.len - 1]
+		s.ready.len = s.ready.len - 1
+		ret s.nodes.data[drawn]
+	let id = s.ready.data[0]
+	s.ready.len = s.ready.len - 1
+	let n = s.ready.len
+	if n > 0:
+		s.ready.data[0] = s.ready.data[n]
+		let k: isize = 0
+		while true:
+			let first = k
+			let l = 2 * k + 1
+			if l < n && sched_before(s, s.ready.data[l], s.ready.data[first]):
+				first = l
+			if l + 1 < n && sched_before(s, s.ready.data[l + 1], s.ready.data[first]):
+				first = l + 1
+			if first == k:
+				break
+			let t = s.ready.data[k]
+			s.ready.data[k] = s.ready.data[first]
+			s.ready.data[first] = t
+			k = first
+	ret s.nodes.data[id]
+
+# sched_done marks a task done and readies the tasks that waited only for it. The lock is held.
+pub F sched_done(s: *Scheduler, node: *TaskNode):
+	node.done = true
+	s.finished = s.finished + 1
+	let i: isize = 0
+	while i < node.dependents.len:
+		let other = s.nodes.data[node.dependents.data[i]]
+		i = i + 1
+		other.remaining = other.remaining - 1
+		if other.remaining == 0:
+			sched_ready(s, other.id)
+	# The last task done lets every worker end.
+	if s.finished == s.nodes.len:
+		pthread_cond_broadcast(ptrcast(*void, &s.wake))
+	ret
+
+# sched_execute runs one task on worker w.
+pub F sched_execute(w: *Worker, node: *TaskNode):
+	match node.task:
+		case Task::JOIN:
+			ret
+		case Task::PARSE(job):
+			parse_task(w, job)
+		case Task::STRUCTURE(job):
+			structure_task(w, job)
+		case Task::RESOLVE(job):
+			resolve_task(w, job)
+		case Task::SIGNATURES(job):
+			signatures_task(w, job)
+		case Task::LINKAGE(job):
+			linkage_task(w, job)
+		case Task::PLAN(job):
+			plan_task(w, job)
+		case Task::BODY(job):
+			body_task(w, job)
+		case Task::MERGE(job):
+			merge_task(w, job)
+		case Task::SOURCES(job):
+			sources_task(w, job)
+		case Task::GRAPH(job):
+			graph_task(w, job)
+		case Task::SAVE(job):
+			save_task(w, job)
+	ret
+
+# worker_loop runs ready tasks until every task is done.
+pub F worker_loop(w: *Worker):
+	let s = w.scheduler
+	w.lasting = arena_new(MEM_PROGRAM)
+	mutex_lock(&s.lock)
+	while true:
+		let node = sched_pick(s)
+		if node != null:
+			mutex_unlock(&s.lock)
+			w.current = node.id
+			w.node = node
+			node.worker = w.id
+			node.start = clock_ns()
+			sched_execute(w, node)
+			node.end = clock_ns()
+			w.current = -1
+			mutex_lock(&s.lock)
+			sched_done(s, node)
+			continue
+		if s.finished == s.nodes.len:
+			break
+		# An idle worker gives back the arena of its functions' code (made again if a Body comes): at the end
+		# of the build the workers do it beside the Merge, not the process's exit after it.
+		if w.program != null && w.program.arena != null:
+			let arena = w.program.arena
+			w.program.arena = null
+			mutex_unlock(&s.lock)
+			arena_free(arena)
+			mutex_lock(&s.lock)
+			continue
+		s.idle = s.idle + 1
+		pthread_cond_wait(ptrcast(*void, &s.wake), ptrcast(*void, &s.lock))
+		s.idle = s.idle - 1
+	mutex_unlock(&s.lock)
+	ret
+
+pub F worker_main(arg: *void) -> *void:
+	worker_loop(ptrcast(*Worker, arg))
+	ret null
+
+# sched_run runs the tasks made so far, and those they make, on s.jobs threads; the calling thread is
+# worker 0. Joining the threads orders what they wrote before what follows (SPEC-memory-sharing).
+pub F sched_run(s: *Scheduler):
+	let k: isize = 0
+	while k < s.jobs:
+		let w = ptrcast(*Worker, arena_alloc(s.arena, sizeof(Worker)))
+		w.id = k
+		w.scheduler = s
+		w.program = null
+		w.parse_program = null
+		w.current = -1
+		vec_push(&s.workers, &w)
+		k = k + 1
+	# A worker's stack is as large as the main thread's (RLIMIT_STACK, which main raises): the parse and
+	# the check recurse as deep as the program nests.
+	let attr = zero([8]u64)
+	pthread_attr_init(ptrcast(*void, &attr))
+	let lim = zero([2]u64)
+	if getrlimit(3, &lim[0]) == 0 && lim[0] != 18446744073709551615 && lim[0] > 8388608:
+		pthread_attr_setstacksize(ptrcast(*void, &attr), cvt(usize, lim[0]))
+	let threads = zero([64]u64)
+	let started: isize = 1
+	while started < s.jobs && started <= 64:
+		if pthread_create(&threads[cvt(usize, started - 1)], ptrcast(*void, &attr), &worker_main, ptrcast(*void, s.workers.data[started])) != 0:
+			break
+		started = started + 1
+	worker_loop(s.workers.data[0])
+	let t: isize = 1
+	while t < started:
+		pthread_join(threads[cvt(usize, t - 1)], null)
+		t = t + 1
+	ret
+
+# sched_jobs is the number of worker threads: jobs, else the processors, from 1 to 64.
+pub F sched_jobs(jobs: isize) -> isize:
+	let n = jobs
+	if n <= 0:
+		# _SC_NPROCESSORS_ONLN
+		n = cvt(isize, sysconf(84))
+	if n < 1:
+		n = 1
+	if n > 64:
+		n = 64
+	ret n
+
+# sched_log is the record of the run, one line per task in the order they were made: id, kind, key,
+# worker, start and duration in microseconds from the scheduler's start, and the tasks it needed.
+pub F sched_log(mem: *Arena, s: *Scheduler) -> Str:
+	let b = buf_new(mem)
+	let i: isize = 0
+	while i < s.nodes.len:
+		let node = s.nodes.data[i]
+		i = i + 1
+		buf_str(&b, itoa(mem, node.id))
+		buf_str(&b, " ")
+		buf_str(&b, node.kind)
+		buf_str(&b, " ")
+		buf_str(&b, node.key)
+		buf_str(&b, " worker=")
+		buf_str(&b, itoa(mem, node.worker))
+		buf_str(&b, " start_us=")
+		buf_str(&b, itoa(mem, cvt(isize, (node.start - s.start) / 1000)))
+		buf_str(&b, " dur_us=")
+		buf_str(&b, itoa(mem, cvt(isize, (node.end - node.start) / 1000)))
+		if slen(node.note) > 0:
+			buf_str(&b, " ")
+			buf_str(&b, node.note)
+		buf_str(&b, " needs=")
+		let k: isize = 0
+		while k < node.needs.len:
+			if k > 0:
+				buf_str(&b, ",")
+			buf_str(&b, itoa(mem, node.needs.data[k]))
+			k = k + 1
+		buf_str(&b, "\n")
+	ret buf_text(&b)
+
+# sched_trace_events appends one Chrome trace event per task, on track tid = worker + 1 (the phases are on
+# track 0), with its id and the tasks it needed as arguments.
+# buf_micros writes ns nanoseconds as microseconds with three decimals.
+pub F buf_micros(b: *Buf, ns: u64):
+	buf_uint(b, ns / 1000)
+	let frac = ns % 1000
+	buf_str(b, ".")
+	if frac < 100:
+		buf_str(b, "0")
+	if frac < 10:
+		buf_str(b, "0")
+	buf_uint(b, frac)
+	ret
+
+pub F sched_trace_events(mem: *Arena, s: *Scheduler, b: *Buf):
+	let i: isize = 0
+	while i < s.nodes.len:
+		let node = s.nodes.data[i]
+		i = i + 1
+		buf_str(b, ",{\"name\":\"")
+		buf_str(b, node.kind)
+		buf_str(b, " ")
+		buf_str(b, node.key)
+		buf_str(b, "\",\"cat\":\"task\",\"ph\":\"X\",\"pid\":1,\"tid\":")
+		buf_str(b, itoa(mem, node.worker + 1))
+		buf_str(b, ",\"ts\":")
+		buf_uint(b, node.start / 1000)
+		buf_str(b, ",\"dur\":")
+		buf_uint(b, (node.end - node.start) / 1000)
+		buf_str(b, ",\"args\":{\"id\":")
+		buf_str(b, itoa(mem, node.id))
+		buf_str(b, ",\"note\":\"")
+		buf_str(b, node.note)
+		buf_str(b, "\"")
+		buf_str(b, ",\"needs\":[")
+		let k: isize = 0
+		while k < node.needs.len:
+			if k > 0:
+				buf_str(b, ",")
+			buf_str(b, itoa(mem, node.needs.data[k]))
+			k = k + 1
+		buf_str(b, "]}}")
+		let k2: isize = 0
+		while k2 < node.spans.len:
+			let span = &node.spans.data[k2]
+			k2 = k2 + 1
+			buf_str(b, ",{\"name\":\"")
+			buf_str(b, span.name)
+			buf_str(b, "\",\"cat\":\"phase\",\"ph\":\"X\",\"pid\":1,\"tid\":")
+			buf_str(b, itoa(mem, node.worker + 1))
+			buf_str(b, ",\"ts\":")
+			buf_micros(b, span.start)
+			buf_str(b, ",\"dur\":")
+			buf_micros(b, span.end - span.start)
+			buf_str(b, "}")
+	let w: isize = 0
+	while w < s.workers.len:
+		buf_str(b, ",{\"name\":\"thread_name\",\"ph\":\"M\",\"pid\":1,\"tid\":")
+		buf_str(b, itoa(mem, w + 1))
+		buf_str(b, ",\"args\":{\"name\":\"worker ")
+		buf_str(b, itoa(mem, w))
+		buf_str(b, "\"}}")
+		w = w + 1
+	ret
+
+# The build of a checked-for-names program: Plan makes a Body per function and the Merge that needs them
+# all (in this step every Body runs; the cache, step 4 of the design, will keep the green ones).
+
+# BuildJob is the whole build: what Plan, the Bodies and Merge share.
+pub R BuildJob:
+	program: *VProgram
+	scheduler: *Scheduler
+	entry: Str
+	parsed: Table
+	parsed_lock: Mutex
+	parse_arena: *Arena
+	parsed_join: isize
+	check_only: bool
+	assembly_only: bool
+	verify_debug: bool
+	cache_dir: Str
+	verify_cache: bool
+	cache: *CacheState
+	bodies: *BodyJob
+	fragments: *CodeFragment
+	object: Buf
+	assembly: Str
+	error: Err
+	sources_checked: bool
+	sources_changed: bool
+	signatures: *SigJob
+	signature_count: isize
+	graph_path: Str
+	graph: Table
+
+# SigJob resolves the signatures of the functions from up to to, with its own diagnostics and tables, which
+# Linkage merges in the order of the functions (merge_part).
+pub R SigJob:
+	build: *BuildJob
+	from: isize
+	to: isize
+	error: Err
+	diagnostics: Vec[Diagnostic]
+	unknown: Table
+	references: Table
+	silent: isize
+
+# SIGNATURES_PER_TASK is how many functions' signatures one Signatures task resolves.
+pub C SIGNATURES_PER_TASK: isize = 64
+
+# BodyJob is the check and the code of one function: its diagnostics, its parts of the lookup tables and
+# its inline expansions, merged in the order of the functions by Merge.
+pub R BodyJob:
+	build: *BuildJob
+	function: *VFunction
+	index: isize
+	checked: bool
+	generated: bool
+	error: Err
+	diagnostics: Vec[Diagnostic]
+	silent: isize
+	unknown: Table
+	references: Table
+	expansions: Vec[*VFunction]
+	deps: Table
+	cached: bool
+	cached_bytes: Str
+	blob: Str
+	record: *CacheRecord
+
+# function_key names a function in the task record: its module path and name.
+pub F function_key(mem: *Arena, f: *VFunction) -> Str:
+	ret str_cat3(mem, vmodule_path(mem, f.owner), "::", f.name)
+
+# ParseJob is the reading and parsing of one file, by a Parse task ahead of the load (structure_task).
+# directory is its module's directory, from which its mod and source directives name their files.
+pub R ParseJob:
+	build: *BuildJob
+	path: Str
+	directory: Str
+	source: *VSource
+	tree: *CompilationUnit
+	error: Err
+	diagnostics: Vec[Diagnostic]
+	broken: Table
+	taken: bool
+
+# parse_request makes a Parse task for the file at path, unless one was made for it, and makes the
+# join of the parses wait for it. It runs in a Parse task, so the join is not ready yet.
+pub F parse_request(build: *BuildJob, path: Str, directory: Str):
+	let id = parse_add(build, path, directory)
+	if id >= 0:
+		sched_add_need(build.scheduler, build.parsed_join, id)
+	ret
+
+# parse_add makes a Parse task for the file at path and returns its id, or -1 when one was made for it.
+pub F parse_add(build: *BuildJob, path: Str, directory: Str) -> isize:
+	mutex_lock(&build.parsed_lock)
+	if table_get_str(&build.parsed, path) != null:
+		mutex_unlock(&build.parsed_lock)
+		ret -1
+	let job = ptrcast(*ParseJob, arena_alloc(build.parse_arena, sizeof(ParseJob)))
+	job.build = build
+	job.path = path
+	job.directory = directory
+	job.error = err_none()
+	job.taken = false
+	table_put_str(&build.parsed, path, ptrcast(*u8, &job))
+	# The larger files first, so that the last parses to end are short ones; every Parse before any Body.
+	let estimate = 1000000000 + file_size(build.parse_arena, path)
+	mutex_unlock(&build.parsed_lock)
+	ret sched_add(build.scheduler, Task::PARSE(job), "parse", path, estimate, null)
+
+# parse_take gives the load the parse of path, once: a file read twice is parsed again the second time,
+# as the load without Parse tasks reads it each time. null when no Parse task read it.
+pub F parse_take(build: *BuildJob, path: Str) -> *ParseJob:
+	mutex_lock(&build.parsed_lock)
+	let found = table_get_str(&build.parsed, path)
+	let job: *ParseJob = null
+	if found != null:
+		job = *ptrcast(**ParseJob, found)
+		if job.taken:
+			job = null
+		else:
+			job.taken = true
+	mutex_unlock(&build.parsed_lock)
+	ret job
+
+# parse_task reads and parses one file, and asks for the files that its mod and source directives outside
+# every static_if name: those are read whatever any condition gives (SPEC-static-if). The files of a
+# static_if branch are read by the load when it chooses the branch.
+pub F parse_task(w: *Worker, job: *ParseJob):
+	if w.parse_program == null:
+		w.parse_program = vafragment_context(w.lasting, job.build.program)
+	let p = w.parse_program
+	p.diagnostics = vec_new(w.lasting, cvt(isize, sizeof(Diagnostic)))
+	p.silent = 0
+	p.diagnostic_expected = str_empty()
+	p.diagnostic_actual = str_empty()
+	p.broken = table_new(w.lasting, 1, 16, 1)
+	job.error = load_file(p, job.path, &job.source, &job.tree)
+	job.diagnostics = p.diagnostics
+	job.broken = p.broken
+	if job.tree == null:
+		ret
+	let k: isize = 0
+	while k < job.tree.decls.len:
+		let decl = job.tree.decls.data[k]
+		k = k + 1
+		match decl:
+			case AstDecl::MOD(d):
+				let child = path_join(w.lasting, job.directory, d.name.data)
+				parse_request(job.build, path_join(w.lasting, child, "lib.scarp"), child)
+			case AstDecl::FRAGMENT(d):
+				parse_request(job.build, path_join(w.lasting, job.directory, str_cat(w.lasting, d.name.data, ".scarp")), job.directory)
+			else:
+				k = k + 0
+	ret
+
+# parsed_load gives a file a Parse task has read (parse_take), its diagnostics now, in the order of the load;
+# another file is read from disk (Loader).
+pub F parsed_load(loader: *Loader, path: Str, source_out: **VSource, tree_out: **CompilationUnit) -> Err:
+	let job = parse_take(ptrcast(*BuildJob, loader.data), path)
+	if job == null:
+		ret load_file(loader.context, path, source_out, tree_out)
+	let k: isize = 0
+	while k < job.diagnostics.len:
+		let dg = job.diagnostics.data[k]
+		k = k + 1
+		loader.context.diagnostic_expected = dg.expected
+		loader.context.diagnostic_actual = dg.actual
+		vd_add(loader.context, dg.token, dg.code, dg.message)
+	# The names of the declarations its parse could not read (vbroken).
+	let b: isize = 0
+	while b < job.broken.count:
+		vbroken(loader.context, *ptrcast(*Str, offset(job.broken.keys, b * job.broken.keysize)))
+		b = b + 1
+	*source_out = job.source
+	*tree_out = job.tree
+	ret job.error
+
+# structure_task loads the program from its entry (vload_program), taking the files the Parse tasks read;
+# then the Resolve task follows.
+pub F structure_task(w: *Worker, job: *BuildJob):
+	arena_adopt(job.program.lasting)
+	let loader = Loader{context: job.program, load: &parsed_load, data: ptrcast(*u8, job)}
+	let e = vload_program(job.program, job.entry, &loader)
+	if err_is(e) && !is_diag(e):
+		job.error = e
+		ret
+	sched_add(job.scheduler, Task::RESOLVE(job), "resolve", "program", 0, null)
+	ret
+
+# resolve_task gives the program its names, types and layouts (vprogram_resolve); then the Plan follows.
+pub F resolve_task(w: *Worker, job: *BuildJob):
+	arena_adopt(job.program.lasting)
+	let p = job.program
+	let e = vprogram_resolve_declarations(p)
+	if err_is(e):
+		if !is_diag(e):
+			job.error = e
+			ret
+		sched_add(job.scheduler, Task::PLAN(job), "plan", "program", 0, null)
+		ret
+	# The Signatures tasks look names up on several threads: the name indexes are complete before.
+	vprogram_index_names(p)
+	let n = p.functions.len
+	job.signature_count = (n + SIGNATURES_PER_TASK - 1) / SIGNATURES_PER_TASK
+	job.signatures = ptrcast(*SigJob, arena_alloc(w.lasting, cvt(usize, job.signature_count) * sizeof(SigJob)))
+	let needs: Vec[isize] = vec_new(w.lasting, cvt(isize, sizeof(isize)))
+	let k: isize = 0
+	while k < job.signature_count:
+		let sj = offset(job.signatures, k)
+		sj.build = job
+		sj.from = k * SIGNATURES_PER_TASK
+		sj.to = imin(n, sj.from + SIGNATURES_PER_TASK)
+		sj.error = err_none()
+		k = k + 1
+		inline vec_push_isize(&needs, sched_add(job.scheduler, Task::SIGNATURES(sj), "signatures", itoa(w.lasting, sj.from), sj.to - sj.from, null))
+	sched_add(job.scheduler, Task::LINKAGE(job), "linkage", "program", 0, &needs)
+	ret
+
+# signatures_task resolves the signatures of a range of functions (vresolve_functions) in a context of its own.
+pub F signatures_task(w: *Worker, job: *SigJob):
+	let p = vafragment_context(w.lasting, job.build.program)
+	p.diagnostics = vec_new(w.lasting, cvt(isize, sizeof(Diagnostic)))
+	p.silent = 0
+	p.unknown = table_new(w.lasting, 1, 16, cvt(isize, sizeof(Pair)))
+	p.references = table_new(w.lasting, 0, 8, 8)
+	p.diagnostic_expected = str_empty()
+	p.diagnostic_actual = str_empty()
+	p.spans = null
+	job.error = vresolve_functions(p, job.from, job.to)
+	# With the cache, each function's body fingerprint once, here (a Body's record and the comparisons read it).
+	if slen(job.build.cache_dir) > 0 && !err_is(job.error):
+		let i = job.from
+		while i < job.to:
+			let f = p.functions.data[i]
+			i = i + 1
+			f.body_fp = function_body_fp(w.lasting, f)
+	job.diagnostics = p.diagnostics
+	job.unknown = p.unknown
+	job.references = p.references
+	job.silent = p.silent
+	ret
+
+# linkage_task merges what the Signatures tasks recorded, in the order of the functions, as one resolution of
+# them all would have recorded it; then it checks the C names (vprogram_resolve_linkage).
+pub F linkage_task(w: *Worker, job: *BuildJob):
+	arena_adopt(job.program.lasting)
+	let p = job.program
+	let stopped = false
+	let k: isize = 0
+	while k < job.signature_count:
+		let sj = offset(job.signatures, k)
+		k = k + 1
+		merge_part(p, &sj.diagnostics, &sj.unknown, &sj.references, sj.silent)
+		if err_is(sj.error):
+			if !is_diag(sj.error):
+				job.error = sj.error
+				ret
+			stopped = true
+			break
+	merge_unknown_counts(p)
+	if !stopped:
+		let e = vprogram_resolve_linkage(p)
+		if err_is(e) && !is_diag(e):
+			job.error = e
+			ret
+	sched_add(job.scheduler, Task::PLAN(job), "plan", "program", 0, null)
+	ret
+
+# plan_task makes the Body of every function with a body and the Merge that needs them.
+pub F plan_task(w: *Worker, job: *BuildJob):
+	arena_adopt(job.program.lasting)
+	let p = job.program
+	# What the Bodies share and only read, made before any of them runs.
+	vprogram_index_names(p)
+	vm_reg_init()
+	p.defined = vdefined_symbols(p)
+	let n = p.functions.len
+	job.bodies = ptrcast(*BodyJob, arena_alloc(w.lasting, cvt(usize, n) * sizeof(BodyJob)))
+	job.fragments = ptrcast(*CodeFragment, arena_alloc(w.lasting, cvt(usize, n) * sizeof(CodeFragment)))
+	if slen(job.cache_dir) > 0:
+		job.cache = cache_open(job)
+	let bodies: Vec[isize] = vec_new(w.lasting, cvt(isize, sizeof(isize)))
+	let i: isize = 0
+	while i < n:
+		let function = p.functions.data[i]
+		let body = offset(job.bodies, i)
+		body.build = job
+		body.function = function
+		body.index = i
+		body.error = err_none()
+		body.blob = str_empty()
+		body.cached_bytes = str_empty()
+		if slen(function.extern_symbol) == 0 && function.signature.kind != TYPE_NAT:
+			# The first estimate of a Body is its size: the statements at the top of its body.
+			let estimate: isize = 0
+			if function.body != null:
+				estimate = function.body.stmts.len
+			elif function.decl != null:
+				# A body not read yet: its size, about a statement for 40 bytes.
+				estimate = (function.decl.body_next - function.decl.body_start) / 40
+			let id = sched_add(job.scheduler, Task::BODY(body), "body", function_key(w.lasting, function), estimate, null)
+			inline vec_push_isize(&bodies, id)
+		i = i + 1
+	sched_add(job.scheduler, Task::MERGE(job), "merge", "program", 0, &bodies)
+	# The sources are compared with the text read once every Body has ended, beside the Merge; so is the cache's
+	# graph written.
+	sched_add(job.scheduler, Task::SOURCES(job), "sources", "program", 0, &bodies)
+	if job.cache != null:
+		sched_add(job.scheduler, Task::SAVE(job), "save", "cache", 0, &bodies)
+	ret
+
+# graph_task reads the cache's graph of the program (cache_read_graph) beside the Parse tasks; Structure waits for
+# it, and Plan's cache_open takes it.
+pub F graph_task(w: *Worker, job: *BuildJob):
+	let dir = job.cache_dir
+	cache_mkdir(w.lasting, path_join(w.lasting, dir, "objects"))
+	cache_mkdir(w.lasting, path_join(w.lasting, dir, "graphs"))
+	job.graph_path = cache_graph_path(w.lasting, dir, job.entry)
+	job.graph = cache_read_graph(w.lasting, job.graph_path)
+	ret
+
+# save_task writes the cache's graph once every Body has ended, unless the build failed.
+pub F save_task(w: *Worker, job: *BuildJob):
+	if err_is(job.error):
+		ret
+	let i: isize = 0
+	while i < job.program.functions.len:
+		let body = offset(job.bodies, i)
+		i = i + 1
+		if body.checked && err_is(body.error):
+			ret
+	cache_save_graph(w.lasting, job)
+	ret
+
+# vsources_unchanged reports whether every source is still the text the program was built from (read into mem).
+pub F vsources_unchanged(mem: *Arena, program: *VProgram) -> bool:
+	let i: isize = 0
+	while i < program.sources.len:
+		let source = program.sources.data[i]
+		i = i + 1
+		let current = str_empty()
+		if err_is(read_file(mem, source.path, &current)) || !str_eq(current, source.data):
+			ret false
+	ret true
+
+# sources_task compares every source with the text the program was built from (vsources_unchanged).
+pub F sources_task(w: *Worker, job: *BuildJob):
+	job.sources_changed = !vsources_unchanged(w.lasting, job.program)
+	job.sources_checked = true
+	ret
+
+# frontend_sources_checked reports whether the build compared the sources (sources_task); then
+# frontend_build's result is SourceChanged when one changed.
+pub F frontend_sources_checked(p: *VProgram) -> bool:
+	ret p.build != null && p.build.sources_checked
+
+# cache_open reads the saved records and makes the fingerprints of the program now (CacheState).
+pub F cache_open(job: *BuildJob) -> *CacheState:
+	let p = job.program
+	let c = ptrcast(*CacheState, arena_alloc(job.program.lasting, sizeof(CacheState)))
+	c.dir = job.cache_dir
+	c.graph_path = job.graph_path
+	c.types_fp = cache_types_fp(p)
+	c.functions = table_new(job.program.lasting, 1, 16, 8)
+	let i: isize = 0
+	while i < p.functions.len:
+		let f = p.functions.data[i]
+		i = i + 1
+		table_put_str(&c.functions, function_key(job.program.lasting, f), ptrcast(*u8, &f))
+	c.modules = table_new(job.program.lasting, 1, 16, 8)
+	i = 0
+	while i < p.modules.len:
+		let m = p.modules.data[i]
+		i = i + 1
+		table_put_str(&c.modules, vmodule_path(job.program.lasting, m), ptrcast(*u8, &m))
+	c.records = job.graph
+	ret c
+
+# body_cached reports whether a function is green: its record holds and its saved fragment reads. The
+# Body asks it first (the comparisons of the functions run on the workers); w keeps the fingerprints it
+# has made, and its context does the lookups again.
+pub F body_cached(w: *Worker, job: *BuildJob, body: *BodyJob) -> bool:
+	let c = job.cache
+	let found = table_get_str(&c.records, function_key(w.lasting, body.function))
+	if found == null:
+		ret false
+	let r = *ptrcast(**CacheRecord, found)
+	if w.memo.keysize == 0:
+		w.memo = table_new(w.lasting, 1, 16, cvt(isize, sizeof(Fp)))
+	if !cache_green(c, r, &w.memo, w.program):
+		ret false
+	let bytes = cache_get_blob(w.lasting, c.dir, r.blob)
+	if slen(bytes) == 0:
+		ret false
+	if !cache_decode(w.lasting, bytes, offset(job.fragments, body.index)):
+		ret false
+	# The functions' indices are this build's: the saved fragment names its targets.
+	fragment_targets(offset(job.fragments, body.index), &w.program.defined)
+	body.cached = true
+	body.cached_bytes = bytes
+	body.blob = r.blob
+	body.record = r
+	ret true
+
+# body_task checks one function and, when its check reports nothing, generates its fragment.
+pub F body_task(w: *Worker, job: *BodyJob):
+	let build = job.build
+	if w.program == null:
+		w.program = vafragment_context(w.lasting, build.program)
+	let p = w.program
+	p.diagnostics = vec_new(w.lasting, cvt(isize, sizeof(Diagnostic)))
+	p.silent = 0
+	p.unknown = table_new(w.lasting, 1, 16, cvt(isize, sizeof(Pair)))
+	p.references = table_new(w.lasting, 0, 8, 8)
+	p.inline_expansions = vec_new(w.lasting, cvt(isize, sizeof(*VFunction)))
+	p.diagnostic_expected = str_empty()
+	p.diagnostic_actual = str_empty()
+	# The marks of the function's nodes go to its fragment, which Merge gives back; without a fragment, they go
+	# when the Body ends.
+	p.visited = heap_table_new(0, 8, 1)
+	p.fates = heap_table_new(0, 8, 16)
+	let function = job.function
+	p.deps = null
+	# A green function takes its saved fragment instead of its check and code (--verify-cache does both
+	# and compares them).
+	if build.cache != null && body_cached(w, build, job):
+		p.diagnostics = vec_new(w.lasting, cvt(isize, sizeof(Diagnostic)))
+		w.node.note = "green"
+		if !build.verify_cache:
+			job.diagnostics = p.diagnostics
+			table_free(&p.visited)
+			table_free(&p.fates)
+			ret
+	# What the Body reads, for the cache: its function, the types, and what the check records.
+	if build.cache != null && !job.cached:
+		w.node.note = "red"
+	if build.cache != null:
+		job.deps = table_new(w.lasting, 1, 16, cvt(isize, sizeof(Fp)))
+		p.deps = &job.deps
+		cache_note(p, "types", build.cache.types_fp)
+		cache_note(p, str_cat(w.lasting, "self|", function_key(w.lasting, function)), function.body_fp)
+	if w.node.spans.arena == null:
+		w.node.spans = vec_new(w.lasting, cvt(isize, sizeof(TaskSpan)))
+	p.spans = &w.node.spans
+	let e = vd_check_function(p, function)
+	span_mark(p, "check", w.node.start)
+	job.checked = true
+	job.error = e
+	if !build.check_only && !err_is(e) && p.diagnostics.len == 0 && p.silent == 0:
+		# --verify-cache: the saved fragment was read into the same place; its bytes are compared, it goes.
+		fragment_free(offset(build.fragments, job.index))
+		vafragment(p, function, offset(build.fragments, job.index))
+		job.generated = true
+	p.spans = null
+	if job.generated:
+		if build.cache != null:
+			let bytes = cache_encode(w.lasting, offset(build.fragments, job.index))
+			if job.cached && !str_eq(bytes, job.cached_bytes):
+				job.error = str_cat3(w.lasting, "the cache record of ", function_key(w.lasting, function), " misses a dependency: its saved fragment differs (--verify-cache)")
+			job.blob = cache_put_blob(w.lasting, build.cache.dir, bytes, w.id)
+	p.deps = null
+	job.diagnostics = p.diagnostics
+	job.silent = p.silent
+	job.unknown = p.unknown
+	job.references = p.references
+	job.expansions = p.inline_expansions
+	if !job.generated:
+		table_free(&p.visited)
+		table_free(&p.fates)
+	ret
+
+# merge_diagnostics appends the diagnostics of the Bodies in the order of the functions, as one check of
+# every function in that order would have recorded them (merge_part).
+pub F merge_diagnostics(job: *BuildJob):
+	let p = job.program
+	let i: isize = 0
+	while i < p.functions.len:
+		let body = offset(job.bodies, i)
+		i = i + 1
+		if body.checked:
+			merge_part(p, &body.diagnostics, &body.unknown, &body.references, body.silent)
+	merge_unknown_counts(p)
+	ret
+
+# merge_part appends to p the diagnostics a part of the work (a Body, or a range of signatures) recorded with its own
+# tables, as if p had recorded them: a diagnostic already recorded at the same token with the same code and message
+# is not repeated, and the uses of one unknown name make one diagnostic that counts them (vunknown; their count is
+# written by merge_unknown_counts).
+pub F merge_part(p: *VProgram, diagnostics: *Vec[Diagnostic], unknown: *Table, references: *Table, silent: isize):
+	p.silent = p.silent + silent
+	if unknown.count == 0 && diagnostics.len == 0 && references.count == 0:
+		ret
+	# The local diagnostics that repeat an unknown name already recorded, and where the others go.
+	let dropped = table_new(p.lasting, 0, 8, 1)
+	let k: isize = 0
+	while k < unknown.count:
+		let key = *ptrcast(*Str, offset(unknown.keys, k * unknown.keysize))
+		let pair = ptrcast(*Pair, offset(unknown.vals, k * unknown.valsize))
+		k = k + 1
+		let seen = table_get_str(&p.unknown, key)
+		if seen != null:
+			let s = ptrcast(*Pair, seen)
+			s.b = s.b + pair.b
+			let local = pair.a
+			flag_set_of(&dropped, &local, true)
+	let placed = table_new(p.lasting, 0, 8, 8)
+	let d: isize = 0
+	while d < diagnostics.len:
+		let local = d
+		let dg = diagnostics.data[d]
+		d = d + 1
+		if flag_get_of(&dropped, &local):
+			continue
+		let at = p.diagnostics.len
+		p.diagnostic_expected = dg.expected
+		p.diagnostic_actual = dg.actual
+		vd_add(p, dg.token, dg.code, dg.message)
+		if p.diagnostics.len > at:
+			tab_put_of(&placed, &local, ptrcast(*u8, &at))
+	k = 0
+	while k < unknown.count:
+		let key = *ptrcast(*Str, offset(unknown.keys, k * unknown.keysize))
+		let pair = ptrcast(*Pair, offset(unknown.vals, k * unknown.valsize))
+		k = k + 1
+		if table_get_str(&p.unknown, key) == null:
+			let local = pair.a
+			let at = tab_get_of(&placed, &local)
+			if at != null:
+				let fresh = Pair{a: *ptrcast(*isize, at), b: pair.b}
+				table_put_str(&p.unknown, key, ptrcast(*u8, &fresh))
+	table_merge(&p.references, references)
+	ret
+
+# merge_unknown_counts writes vunknown's count of the uses of each unknown name.
+pub F merge_unknown_counts(p: *VProgram):
+	let u: isize = 0
+	while u < p.unknown.count:
+		let key = *ptrcast(*Str, offset(p.unknown.keys, u * p.unknown.keysize))
+		let pair = ptrcast(*Pair, offset(p.unknown.vals, u * p.unknown.valsize))
+		u = u + 1
+		if pair.b > 1 && pair.a < p.diagnostics.len:
+			let dg = &p.diagnostics.data[pair.a]
+			dg.message = str_cat3(p.lasting, key, ", used ", str_cat(p.lasting, itoa(p.lasting, pair.b), " times [SPEC-symbol-namespaces]"))
+	ret
+
+# cache_save_graph writes the records of the build: a green function keeps its saved one; a function whose
+# Body generated its fragment without a diagnostic gets what its Body read. The others get none.
+pub F cache_save_graph(mem: *Arena, job: *BuildJob):
+	let p = job.program
+	let b = buf_new(mem)
+	buf_str(&b, "scarpc-cache-graph 2\n")
+	let i: isize = 0
+	while i < p.functions.len:
+		let body = offset(job.bodies, i)
+		i = i + 1
+		if body.checked && body.generated && body.diagnostics.len == 0 && body.silent == 0 && slen(body.blob) > 0:
+			cache_record_text(mem, &b, function_key(mem, body.function), body.blob, &body.deps)
+		elif body.cached && body.record != null:
+			# A record that still holds is written as it was read.
+			buf_str(&b, body.record.text)
+	write_file_atomic(mem, job.cache.graph_path, buf_text(&b), 0)
+	ret
+
+# merge_task merges the diagnostics; without any, it lays out the fragments and writes the output.
+pub F merge_task(w: *Worker, job: *BuildJob):
+	arena_adopt(job.program.lasting)
+	let p = job.program
+	if w.node.spans.arena == null:
+		w.node.spans = vec_new(w.lasting, cvt(isize, sizeof(TaskSpan)))
+	p.spans = &w.node.spans
+	merge_steps(w, job)
+	p.spans = null
+	ret
+
+pub F merge_steps(w: *Worker, job: *BuildJob):
+	let p = job.program
+	let i: isize = 0
+	while i < p.functions.len:
+		let body = offset(job.bodies, i)
+		i = i + 1
+		if body.checked && err_is(body.error) && !err_is(job.error):
+			job.error = body.error
+	merge_diagnostics(job)
+	let t = span_mark(p, "merge.diagnostics", w.node.start)
+	if err_is(job.error) || p.diagnostics.len != 0 || job.check_only:
+		ret
+	# The expansions of each Body after those of the earlier ones (vamerge renumbers their origins).
+	i = 0
+	while i < p.functions.len:
+		let body = offset(job.bodies, i)
+		let fragment = offset(job.fragments, i)
+		i = i + 1
+		if body.cached && !body.checked:
+			continue
+		if !body.generated:
+			continue
+		let base = p.inline_expansions.len
+		fragment.inline_base = base
+		let k: isize = 0
+		while k < body.expansions.len:
+			let expansion = body.expansions.data[k]
+			k = k + 1
+			expansion.inline_id = expansion.inline_id + base
+			vec_push(&p.inline_expansions, &expansion)
+	vamerge_program(p, job.fragments)
+	t = clock_ns()
+	if job.assembly_only:
+		let text = buf_new(w.lasting)
+		job.error = frontend_emit_assembly(p, job.verify_debug, &text)
+		job.assembly = buf_text(&text)
+	else:
+		job.error = frontend_emit_object(p, job.verify_debug, &job.object)
+	span_mark(p, "merge.object", t)
+	ret
+
+# frontend_build compiles the program whose entry file is entry on the scheduler: the Parse tasks read the
+# files, Structure loads the program, Resolve gives it names, types and layouts, Plan makes the Body of each
+# function (its check, and its code unless check_only) and the Merge, on jobs threads (0: the processors).
+# With cache_dir, a function whose saved record holds takes its saved fragment (cache.scarp); verify_cache
+# runs its Body too and fails when the fragments differ. An error other than a diagnostic stops the build and is the result. Diagnostics are in p.diagnostics;
+# without any, out_object or out_assembly holds the output, unless check_only. seed orders the ready tasks
+# (--schedule-seed, 0: by estimate).
+pub F frontend_build(p: *VProgram, entry: Str, jobs: isize, seed: u64, check_only: bool, assembly_only: bool, verify_debug: bool, cache_dir: Str, verify_cache: bool, out_object: *Buf, out_assembly: *Str) -> Err:
+	# Only --verify-debug reads the debug view of a build (scarpc debug makes its own, codegen_debug).
+	p.no_debug_view = !verify_debug
+	p.no_text_view = !verify_debug && !assembly_only
+	p.no_references = true
+	let s = sched_new(p.lasting, sched_jobs(jobs), seed)
+	p.scheduler = s
+	let job = ptrcast(*BuildJob, arena_alloc(p.lasting, sizeof(BuildJob)))
+	job.program = p
+	job.scheduler = s
+	job.entry = entry
+	# The table of the files asked for, and their Parse jobs, are used under parsed_lock.
+	job.parse_arena = arena_new(MEM_SHARED)
+	job.parsed = table_new(job.parse_arena, 1, 16, 8)
+	mutex_init(&job.parsed_lock)
+	p.build = job
+	job.check_only = check_only
+	job.assembly_only = assembly_only
+	job.verify_debug = verify_debug
+	# The cache keeps code only: no cache for a check, -S (its text needs what a fragment does not keep) or
+	# a check of the debug information (which needs the origins).
+	job.cache_dir = cache_dir
+	if check_only || assembly_only || verify_debug:
+		job.cache_dir = str_empty()
+	job.verify_cache = verify_cache
+	job.cache = null
+	if slen(job.cache_dir) > 0:
+		p.parsed_dir = path_join(p.lasting, job.cache_dir, "parsed")
+		cache_mkdir(p.lasting, job.cache_dir)
+		cache_mkdir(p.lasting, p.parsed_dir)
+	# The object is the caller's, which gives it back (buf_free).
+	job.object = heap_buf_new()
+	job.assembly = str_empty()
+	job.error = err_none()
+	# The join of the parses needs the entry's; each Parse task adds the ones it asks for before it ends.
+	let first: Vec[isize] = vec_new(p.lasting, cvt(isize, sizeof(isize)))
+	inline vec_push_isize(&first, parse_add(job, entry, path_dir(p.lasting, entry)))
+	job.parsed_join = sched_add(s, Task::JOIN, "join", "parsed", 0, &first)
+	let needs: Vec[isize] = vec_new(p.lasting, cvt(isize, sizeof(isize)))
+	inline vec_push_isize(&needs, job.parsed_join)
+	if slen(job.cache_dir) > 0:
+		inline vec_push_isize(&needs, sched_add(s, Task::GRAPH(job), "graph", "cache", 0, null))
+	sched_add(s, Task::STRUCTURE(job), "structure", "program", 0, &needs)
+	sched_run(s)
+	# The tasks of the program took its arena on their threads; the caller's thread has it again.
+	arena_adopt(p.lasting)
+	*out_object = job.object
+	*out_assembly = job.assembly
+	if job.sources_changed:
+		ret "SourceChanged"
+	ret job.error
+
+# frontend_free gives back what the build of p (frontend_build) holds beyond p's own arena: the arenas of its
+# workers, of their programs' code and of the scheduler. The caller does it once it has used the diagnostics and
+# the output, which point into them.
+pub F frontend_free(p: *VProgram):
+	let s = p.scheduler
+	if s == null:
+		ret
+	# The fragments first: their list is in the arena of the worker that ran the Plan.
+	let build = p.build
+	if build != null && build.fragments != null:
+		let f: isize = 0
+		while f < p.functions.len:
+			fragment_free(offset(build.fragments, f))
+			f = f + 1
+	let i: isize = 0
+	while i < s.workers.len:
+		let w = s.workers.data[i]
+		i = i + 1
+		if w.program != null:
+			arena_free(w.program.arena)
+		if w.parse_program != null:
+			arena_free(w.parse_program.arena)
+		arena_free(w.lasting)
+	if build != null:
+		arena_free(build.parse_arena)
+	arena_free(s.arena)
+	p.scheduler = null
+	p.build = null
+	ret

@@ -1,0 +1,17 @@
+# Spec: SPEC-types-generics
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: generic, identity
+# Focus: Instances for different arguments are different records.
+# Pair: ok-1.scarp
+unit spec_example
+
+R Vec[T]:
+	data: *T
+	len: isize
+	cap: isize
+	size: isize
+
+F same(a: *Vec[i32]) -> *Vec[i64]:
+	ret a

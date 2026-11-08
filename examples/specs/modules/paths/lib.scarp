@@ -1,0 +1,9 @@
+# Spec: SPEC-module-paths
+# Kind: fixture-entry
+# Syntax: accept
+# Tags: module, fixture
+# Focus: Supporting declarations for the numbered path/use cases.
+unit paths
+
+pub F read_parent() -> i32:
+	ret super::secret()

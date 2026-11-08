@@ -1,0 +1,131 @@
+# Prototype v4 module example. Build: make aobench; render: make aobench-run.
+# The renderer and scene use the same nominal math::Vec3 type.
+unit aobench
+
+mod math
+mod scene
+mod ppm
+use self::math::Vec3
+
+R Random:
+	state: u32
+
+T BytePtr = *u8
+T Memory = *void
+C WIDTH: u64 = 256
+C HEIGHT: u64 = 256
+C CHANNELS: u64 = 3
+C SUBPIXEL_SIDE: u64 = 2
+C AO_SIDE: u64 = 8
+C RANDOM_SEED: u32 = 0x12345678
+C SURFACE_BIAS: f64 = 0.0001
+C PI: f64 = 3.1415926535897932384626433832795
+
+# main — 2×2 primary sample、各 hit に 8×8 AO ray。動的確保は画像だけ。
+F main() -> i32 export "main":
+	let image_bytes: u64 = WIDTH * HEIGHT * CHANNELS
+	let image: BytePtr = allocate(image_bytes)
+	let spheres: scene::SceneSpheres = zero(scene::SceneSpheres)
+	spheres[0] = scene::Sphere{center: inline math::vec3(-2.0, 0.0, -3.5), radius: 0.5}
+	spheres[1] = scene::Sphere{center: inline math::vec3(-0.5, 0.0, -3.0), radius: 0.5}
+	spheres[2] = scene::Sphere{center: inline math::vec3(1.0, 0.0, -2.2), radius: 0.5}
+	let plane: scene::Plane = scene::Plane{point: inline math::vec3(0.0, -0.5, 0.0), normal: inline math::vec3(0.0, 1.0, 0.0)}
+	let ray: scene::Ray = zero(scene::Ray)
+	let hit: scene::Hit = zero(scene::Hit)
+	let random: Random = Random{state: RANDOM_SEED}
+	let row: u64 = 0
+	while row < HEIGHT:
+		let column: u64 = 0
+		while column < WIDTH:
+			let accumulated: f64 = 0.0
+			let sub_y: u64 = 0
+			while sub_y < SUBPIXEL_SIDE:
+				let sub_x: u64 = 0
+				while sub_x < SUBPIXEL_SIDE:
+					let sample_x: f64 = cvt(f64, column) + (cvt(f64, sub_x) + 0.5) / cvt(f64, SUBPIXEL_SIDE)
+					let sample_y: f64 = cvt(f64, row) + (cvt(f64, sub_y) + 0.5) / cvt(f64, SUBPIXEL_SIDE)
+					let camera_x: f64 = (2.0 * sample_x / cvt(f64, WIDTH) - 1.0) * (cvt(f64, WIDTH) / cvt(f64, HEIGHT))
+					let camera_y: f64 = 1.0 - 2.0 * sample_y / cvt(f64, HEIGHT)
+					ray.direction = inline math::normalize($inline math::vec3(camera_x, camera_y, -1.0))
+					inline scene::intersect(&spheres, &plane, &ray, &hit)
+					if hit.found:
+						accumulated = accumulated + ambient_occlusion(&spheres, &plane, &hit, &random)
+					sub_x = sub_x + 1
+				sub_y = sub_y + 1
+			let pixel: u8 = gray_byte(accumulated / cvt(f64, SUBPIXEL_SIDE * SUBPIXEL_SIDE))
+			let pixel_offset: u64 = (row * WIDTH + column) * CHANNELS
+			*offset(image, cvt(i64, pixel_offset)) = pixel
+			*offset(image, cvt(i64, pixel_offset + 1)) = pixel
+			*offset(image, cvt(i64, pixel_offset + 2)) = pixel
+			column = column + 1
+		row = row + 1
+	ppm::write_rgb("aobench.ppm\0".data, image, WIDTH, HEIGHT)
+	free(ptrcast(Memory, image))
+	ret 0
+
+# ambient_occlusion — 基底は Vec3 値、scratch はローカル領域。malloc と手動解放は不要。
+F ambient_occlusion(spheres: *scene::SceneSpheres, plane: *scene::Plane, hit: *scene::Hit, random: *Random) -> f64:
+	let normal: ^Vec3 = $@hit.normal
+	let axis: Vec3 = inline math::vec3(0.0, 0.0, 1.0)
+	if (^normal).x * (^normal).x < 0.36:
+		axis = inline math::vec3(1.0, 0.0, 0.0)
+	elif (^normal).y * (^normal).y < 0.36:
+		axis = inline math::vec3(0.0, 1.0, 0.0)
+	let tangent: ^Vec3 = $inline math::normalize($inline math::cross($@axis, normal))
+	let bitangent: ^Vec3 = $inline math::cross(normal, tangent)
+	let origin: ^Vec3 = $inline math::vec_add($@hit.point, $inline math::vec_scale(normal, SURFACE_BIAS))
+	let shadow_ray: scene::Ray = scene::Ray{origin: ^origin, direction: zero(Vec3)}
+	let shadow_hit: scene::Hit = zero(scene::Hit)
+	let blocked: u64 = 0
+	let sample_row: u64 = 0
+	while sample_row < AO_SIDE:
+		let sample_column: u64 = 0
+		while sample_column < AO_SIDE:
+			let radial_sample: f64 = inline random_unit(random)
+			let angular_sample: f64 = inline random_unit(random)
+			let radius: f64 = math::sqrt(radial_sample)
+			let angle: f64 = 2.0 * PI * angular_sample
+			let sine: f64 = 0.0
+			let cosine: f64 = 0.0
+			math::sincos(angle, &sine, &cosine)
+			let local_x: f64 = cosine * radius
+			let local_y: f64 = sine * radius
+			let local_z: f64 = math::sqrt(1.0 - radial_sample)
+			shadow_ray.direction = inline math::vec_add($inline math::vec_add($inline math::vec_scale(tangent, local_x), $inline math::vec_scale(bitangent, local_y)), $inline math::vec_scale(normal, local_z))
+			inline scene::intersect(spheres, plane, &shadow_ray, &shadow_hit)
+			if shadow_hit.found:
+				blocked = blocked + 1
+			sample_column = sample_column + 1
+		sample_row = sample_row + 1
+	ret 1.0 - cvt(f64, blocked) / cvt(f64, AO_SIDE * AO_SIDE)
+
+# random_unit — 非ゼロ seed の xorshift32。参照先の Random だけを更新する。
+F random_unit(random: *Random) -> f64 attr(inline):
+	let state: u32 = random.state
+	state = cvt(u32, state ^ state << 13)
+	state = cvt(u32, state ^ state >> 17)
+	state = cvt(u32, state ^ state << 5)
+	random.state = state
+	ret cvt(f64, state) / 4294967296.0
+
+# allocate — 外部の *void は明示的に型を付ける。cast 自体は確保量を検査しない。
+F allocate(bytes: u64) -> BytePtr:
+	let memory: Memory = malloc(bytes)
+	if memory == null:
+		abort()
+	ret ptrcast(BytePtr, memory)
+
+# gray_byte — NaN は黒、範囲外は clamp、その後ゼロ方向へ丸める。
+F gray_byte(value: f64) -> u8:
+	let bounded: f64 = value
+	if bounded != bounded:
+		bounded = 0.0
+	if bounded < 0.0:
+		bounded = 0.0
+	if bounded > 1.0:
+		bounded = 1.0
+	ret cvt(u8, bounded * 255.0, rtz)
+
+F malloc(bytes: usize) -> Memory extern "malloc"
+F free(allocation: Memory) extern "free"
+F abort() attr(noreturn) extern "abort"

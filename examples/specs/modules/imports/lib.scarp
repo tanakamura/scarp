@@ -1,0 +1,11 @@
+# Spec: SPEC-module-use
+# Kind: fixture-entry
+# Syntax: accept
+# Tags: module, fixture
+# Focus: Supporting declarations for the numbered path/use cases.
+unit imports
+
+use super::child::public_value as hidden
+
+pub F value() -> i32:
+	ret hidden()

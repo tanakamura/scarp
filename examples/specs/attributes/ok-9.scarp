@@ -1,0 +1,24 @@
+# Spec: SPEC-attribute-inline
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: attribute, inline, generic, call, operand
+# Focus: A generic F can be inline; its expansion takes the type arguments a call would, and is an operand like a call, under * on both sides of an assignment.
+unit spec_example
+
+R Cells[T]:
+	data: *T
+	size: isize
+
+F at[T](cells: *Cells[T], i: isize) -> *T attr(inline):
+	ret ptrcast(*T, offset(ptrcast(*u8, cells.data), i * cells.size))
+
+F main() -> i32 export "main":
+	let values: [4]i64 = zero([4]i64)
+	values[2] = 7
+	let cells: Cells[i64] = Cells{data: &values[0], size: 8}
+	*inline at(&cells, 1) = 5
+	let sum = *inline at(&cells, 1) + *inline at(&cells, 2)
+	if sum != 12 || values[1] != 5:
+		ret 1
+	ret 0

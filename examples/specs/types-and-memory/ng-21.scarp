@@ -1,0 +1,11 @@
+# Spec: SPEC-types-tuples
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: tuple, identity
+# Focus: Tuples of different element counts are different types.
+unit spec_example
+
+F pair() -> (i64, i64):
+	let a: i64 = 1
+	ret (a, a, a)

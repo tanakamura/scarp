@@ -1,0 +1,15 @@
+# Spec: SPEC-types-unions
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: union, literal
+# Focus: A union literal names exactly one field.
+# Pair: ok-12.scarp
+unit spec_example
+
+U Word:
+	bits: u64
+	value: f64
+
+F make() -> Word:
+	ret Word{bits: 1, value: 2.0}

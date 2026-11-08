@@ -1,0 +1,15 @@
+# Spec: SPEC-expression-integers
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: cvt, integer, truncation
+# Focus: Narrow integer conversion truncates modulo the destination width.
+# Pair: ng-0.scarp
+unit spec_example
+
+F main() -> i32 export "main":
+	let n: u16 = 511
+	let low: u8 = cvt(u8, n)
+	if low != 255:
+		ret 1
+	ret 0

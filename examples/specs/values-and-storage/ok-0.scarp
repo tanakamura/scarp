@@ -1,0 +1,12 @@
+# Spec: SPEC-values-access
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: storage, get, integer
+# Focus: Arithmetic reads storage.
+# Pair: ng-0.scarp
+unit spec_example
+
+F main() -> i32 export "main":
+	let n: i32 = 41
+	ret cvt(i32, n + 1 - 42)

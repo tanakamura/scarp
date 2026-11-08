@@ -1,0 +1,13 @@
+# Spec: SPEC-aggregate-subslice
+# Kind: program
+# Expect: trap
+# Syntax: accept
+# Tags: slice, subslice, bounds, trap
+# Focus: A subslice end beyond the source len requires a runtime trap.
+# Pair: ok-8.scarp
+unit spec_example
+
+F main() -> i32 export "main":
+	let values: []i32 = []i32{10}
+	let invalid: []i32 = subslice(values, 0, 2)
+	ret 0

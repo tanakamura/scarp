@@ -1,0 +1,12 @@
+# Spec: SPEC-aggregate-aref
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: array, aref, value, get
+# Focus: Indexing a fixed-array value already yields an element value view.
+# Pair: ng-1.scarp
+unit spec_example
+
+F main() -> i32 export "main":
+	let values: [1]i32 = zero([1]i32)
+	ret values[0]

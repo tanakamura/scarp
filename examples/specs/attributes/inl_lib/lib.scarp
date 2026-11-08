@@ -1,0 +1,15 @@
+# Spec: SPEC-attribute-inline
+# Kind: fixture-entry
+# Syntax: accept
+# Tags: module, fixture
+# Focus: Supporting declarations; load only through the numbered entry that needs them.
+unit inl_lib
+
+C FACTOR: i64 = 3
+
+F offset_() -> i64:
+	ret 10
+
+pub F scaled(v: i64) -> i64 attr(inline):
+	let base: i64 = offset_()
+	ret v * FACTOR + base

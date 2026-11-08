@@ -1,0 +1,17 @@
+# Spec: SPEC-flow-structured
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: while, break, continue
+# Focus: continue rechecks the innermost while condition and break leaves that loop.
+# Pair: ng-4.scarp
+unit spec_example
+
+F main() -> i32 export "main":
+	let count: i32 = 0
+	while true:
+		count = cvt(i32, count + 1)
+		if count == 1:
+			continue
+		break
+	ret cvt(i32, count - 2)

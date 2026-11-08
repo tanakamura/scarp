@@ -1,0 +1,13 @@
+# Spec: SPEC-values-access
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: storage, view
+# Focus: A view of storage is not converted to a view of its value.
+# Pair: ok-0.scarp
+unit spec_example
+
+F main() -> i32 export "main":
+	let n: i32 = 41
+	let v: ^i32 = $n
+	ret 0

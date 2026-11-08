@@ -1,0 +1,9 @@
+# Spec: SPEC-module-visibility
+# Kind: fixture-entry
+# Syntax: accept
+# Tags: module, fixture
+# Focus: Supporting declarations; load only through the numbered entry that needs them.
+unit ancestor
+
+pub F read_root() -> i32:
+	ret root::secret()

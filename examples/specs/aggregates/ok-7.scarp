@@ -1,0 +1,19 @@
+# Spec: SPEC-aggregate-fields
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: field, pointer, dereference
+# Focus: A field selected through a pointer follows the pointer, and a stored pointer is read first.
+# Pair: ng-6.scarp
+unit spec_example
+
+R Pair:
+	f: i32
+
+F read(p: *Pair) -> i32:
+	p.f = cvt(i32, p.f + 1)
+	ret p.f
+
+F main() -> i32 export "main":
+	let value: Pair = Pair{f: 42}
+	ret cvt(i32, read(&value) - 43)

@@ -1,0 +1,483 @@
+unit
+
+# Port of bootstrap/go/frontend/object.go: the ELF64 relocatable that -o writes (docs/implementation_note/
+# object-format.md). It is written from the same image as the assembly text, so it has no encoding of its own.
+
+pub C ELF_TYPE_REL: isize = 1
+pub C ELF_MACHINE_X8664: isize = 62
+pub C ELF_HEADER_SIZE: isize = 64
+pub C ELF_SECTION_SIZE: isize = 64
+pub C ELF_SYMBOL_SIZE: isize = 24
+pub C ELF_RELA_SIZE: isize = 24
+
+pub C SHT_PROGBITS: isize = 1
+pub C SHT_SYMTAB: isize = 2
+pub C SHT_STRTAB: isize = 3
+pub C SHT_RELA: isize = 4
+pub C SHT_NOBITS: isize = 8
+
+pub C SHF_WRITE: u64 = 1
+pub C SHF_ALLOC: u64 = 2
+pub C SHF_EXECINSTR: u64 = 4
+pub C SHF_INFO_LINK: u64 = 64
+
+pub C STB_LOCAL: isize = 0
+pub C STB_GLOBAL: isize = 1
+pub C STT_NOTYPE: isize = 0
+pub C STT_OBJECT: isize = 1
+pub C STT_FUNC: isize = 2
+pub C STT_SECTION: isize = 3
+
+pub C R_X86_64_PC32: isize = 2
+pub C R_X86_64_PLT32: isize = 4
+
+pub C SECTION_TEXT: isize = 1
+pub C SECTION_RODATA: isize = 2
+# .data and .bss follow .rodata when the program has them: .data is SECTION_DATA, and .bss the one after it
+# when there is a .data (object_file works the indices out).
+pub C SECTION_DATA: isize = 3
+
+# Little-endian appends.
+pub F buf_u16(b: *Buf, v: u64):
+	buf_byte(b, cvt(u8, v))
+	buf_byte(b, cvt(u8, v >> 8))
+	ret
+
+pub F buf_u32(b: *Buf, v: u64):
+	let k: u64 = 0
+	while k < 4:
+		buf_byte(b, cvt(u8, v >> (8 * k)))
+		k = k + 1
+	ret
+
+pub F buf_u64(b: *Buf, v: u64):
+	let k: u64 = 0
+	while k < 8:
+		buf_byte(b, cvt(u8, v >> (8 * k)))
+		k = k + 1
+	ret
+
+# ElfSection is one section of the file. link and info are section indices, set once every section is placed.
+pub R ElfSection:
+	name: Str
+	kind: u64
+	flags: u64
+	data: Buf
+	align: u64
+	entsize: u64
+	link: isize
+	info: u64
+
+# ElfSymbol is one entry of .symtab.
+pub R ElfSymbol:
+	name: Str
+	bind: u64
+	kind: u64
+	shndx: u64
+	value: u64
+	size: u64
+
+# ObjectReloc is one entry of .rela.text before its symbol index is known. section is the section whose label
+# the target is (its section symbol is used), or 0 for a symbol by name.
+pub R ObjectReloc:
+	offset: u64
+	kind: u64
+	target: Str
+	addend: i64
+	section: u64
+
+# StrPair is a pair of names (the function name of a FUNCTION_NAME instruction).
+pub R StrPair:
+	a: Str
+	b: Str
+
+# SymbolNames is the result of symbol_names.
+pub R SymbolNames:
+	globals: Vec[Str]
+	functions: Table
+	labels: Vec[Str]
+	names: Vec[StrPair]
+
+# symbol_names lists the labels that are symbols, in order: the .globl names, the names that are
+# .type @function among them, and the other labels that do not start with .L (the fragments' symbols).
+pub F symbol_names(mem: *Arena, symbols: *Vec[TextSymbol]) -> SymbolNames:
+	let result = SymbolNames{globals: vec_new(mem, cvt(isize, sizeof(Str))), functions: table_new(mem, 1, 16, 1),
+		labels: vec_new(mem, cvt(isize, sizeof(Str))), names: vec_new(mem, cvt(isize, sizeof(StrPair)))}
+	let seen = table_new(mem, 1, 16, 1)
+	let candidates: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+	let i: isize = 0
+	while i < symbols.len:
+		let symbol = &symbols.data[i]
+		i = i + 1
+		if symbol.kind == VM_GLOBAL:
+			if !flag_get_str(&seen, symbol.a):
+				flag_set_str(&seen, symbol.a, true)
+				vec_push(&result.globals, &symbol.a)
+		elif symbol.kind == VM_FUNCTION_TYPE:
+			flag_set_str(&result.functions, symbol.a, true)
+		elif symbol.kind == VM_FUNCTION_NAME:
+			let pair = StrPair{a: symbol.a, b: symbol.b}
+			vec_push(&result.names, &pair)
+		else:
+			vec_push(&candidates, &symbol.a)
+	let k: isize = 0
+	while k < candidates.len:
+		let name = candidates.data[k]
+		k = k + 1
+		if !flag_get_str(&seen, name):
+			flag_set_str(&seen, name, true)
+			vec_push(&result.labels, &name)
+	ret result
+
+# object_file writes the ELF64 relocatable of a placed program (place_program).
+pub F object_file(mem: *Arena, img: *Image) -> Buf:
+	let syms = symbol_names(mem, &img.symbols)
+
+	# The sections after .rodata: .data when the program has a V with a literal, then .bss when it has a zero one.
+	let has_data = image_has_items(img, false)
+	let has_bss = image_has_items(img, true)
+	let data_index = cvt(u64, SECTION_DATA)
+	let bss_index = data_index
+	if has_data:
+		bss_index = bss_index + 1
+
+	let relocs: Vec[ObjectReloc] = vec_new(mem, cvt(isize, sizeof(ObjectReloc)))
+	let ri: isize = 0
+	while ri < img.relocs.len:
+		let r = img.relocs.data[ri]
+		ri = ri + 1
+		let kind = cvt(u64, R_X86_64_PC32)
+		if r.plt:
+			kind = cvt(u64, R_X86_64_PLT32)
+		let reloc = ObjectReloc{offset: cvt(u64, r.at), kind: kind, target: r.target, addend: cvt(i64, 0 - cvt(i64, r.distance)), section: 0}
+		if r.rodata != 0:
+			reloc.section = cvt(u64, SECTION_RODATA)
+			reloc.addend = reloc.addend + cvt(i64, r.rodata - 1)
+			vec_push(&relocs, &reloc)
+			continue
+		let at_p = table_get_str(&img.rodata_labels, r.target)
+		if at_p != null:
+			reloc.section = cvt(u64, SECTION_RODATA)
+			reloc.addend = reloc.addend + cvt(i64, *ptrcast(*isize, at_p))
+		elif str_has_prefix(r.target, ".L"):
+			let at_d = table_get_str(&img.data_labels, r.target)
+			let at_b = table_get_str(&img.bss_labels, r.target)
+			if at_d != null:
+				reloc.section = data_index
+				reloc.addend = reloc.addend + cvt(i64, *ptrcast(*isize, at_d))
+			elif at_b != null:
+				reloc.section = bss_index
+				reloc.addend = reloc.addend + cvt(i64, *ptrcast(*isize, at_b))
+		vec_push(&relocs, &reloc)
+	# A stable insertion sort by offset (sort.SliceStable).
+	let si: isize = 1
+	while si < relocs.len:
+		let cur = relocs.data[si]
+		let sj = si
+		while sj > 0 && (relocs.data[sj - 1]).offset > cur.offset:
+			relocs.data[sj] = relocs.data[sj - 1]
+			sj = sj - 1
+		relocs.data[sj] = cur
+		si = si + 1
+
+	# Symbols: the null symbol, then the locals, then the globals. The section symbol of each section a
+	# relocation uses is local and comes first.
+	let symbols: Vec[ElfSymbol] = vec_new(mem, cvt(isize, sizeof(ElfSymbol)))
+	let null_sym = zero(ElfSymbol)
+	vec_push(&symbols, &null_sym)
+	let index = table_new(mem, 1, 16, 8)
+	let section_symbol = zero([8]isize)
+	let section_used = zero([8]isize)
+	let ri2: isize = 0
+	while ri2 < relocs.len:
+		let used = (relocs.data[ri2]).section
+		ri2 = ri2 + 1
+		if used != 0:
+			section_used[cvt(usize, used)] = 1
+	let us: u64 = 1
+	while us < 8:
+		if section_used[cvt(usize, us)] != 0:
+			section_symbol[cvt(usize, us)] = symbols.len
+			let rsym = ElfSymbol{name: str_empty(), bind: cvt(u64, STB_LOCAL), kind: cvt(u64, STT_SECTION), shndx: us, value: 0, size: 0}
+			vec_push(&symbols, &rsym)
+		us = us + 1
+	let li2: isize = 0
+	while li2 < syms.labels.len:
+		let name = syms.labels.data[li2]
+		li2 = li2 + 1
+		let at_text = table_get_str(&img.labels, name)
+		if at_text != null:
+			let idx = symbols.len
+			table_put_str(&index, name, ptrcast(*u8, &idx))
+			let ls = ElfSymbol{name: name, bind: cvt(u64, STB_LOCAL), kind: cvt(u64, STT_NOTYPE), shndx: cvt(u64, SECTION_TEXT), value: cvt(u64, *ptrcast(*isize, at_text)), size: 0}
+			vec_push(&symbols, &ls)
+		else:
+			let at_rod = table_get_str(&img.rodata_labels, name)
+			if at_rod != null:
+				let idx2 = symbols.len
+				table_put_str(&index, name, ptrcast(*u8, &idx2))
+				let ls2 = ElfSymbol{name: name, bind: cvt(u64, STB_LOCAL), kind: cvt(u64, STT_NOTYPE), shndx: cvt(u64, SECTION_RODATA), value: cvt(u64, *ptrcast(*isize, at_rod)), size: 0}
+				vec_push(&symbols, &ls2)
+	# Each function is a local function symbol of its source name, up to the next one.
+	let text = cvt(u64, img.text.len)
+	let ni: isize = 0
+	while ni < syms.names.len:
+		let pair = syms.names.data[ni]
+		let start = label_at(&img.labels, pair.a)
+		let end = text
+		if ni + 1 < syms.names.len:
+			let nextp = syms.names.data[ni + 1]
+			end = label_at(&img.labels, nextp.a)
+		ni = ni + 1
+		let fs = ElfSymbol{name: pair.b, bind: cvt(u64, STB_LOCAL), kind: cvt(u64, STT_FUNC), shndx: cvt(u64, SECTION_TEXT), value: start, size: end - start}
+		vec_push(&symbols, &fs)
+	let undefined: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+	let gi: isize = 0
+	while gi < syms.globals.len:
+		let gname = syms.globals.data[gi]
+		gi = gi + 1
+		let gat = table_get_str(&img.labels, gname)
+		if gat != null:
+			let kind = cvt(u64, STT_NOTYPE)
+			if flag_get_str(&syms.functions, gname):
+				kind = cvt(u64, STT_FUNC)
+			let gidx = symbols.len
+			table_put_str(&index, gname, ptrcast(*u8, &gidx))
+			let gs = ElfSymbol{name: gname, bind: cvt(u64, STB_GLOBAL), kind: kind, shndx: cvt(u64, SECTION_TEXT), value: cvt(u64, *ptrcast(*isize, gat)), size: 0}
+			vec_push(&symbols, &gs)
+		else:
+			let grat = table_get_str(&img.rodata_labels, gname)
+			if grat != null:
+				let gidx2 = symbols.len
+				table_put_str(&index, gname, ptrcast(*u8, &gidx2))
+				let grs = ElfSymbol{name: gname, bind: cvt(u64, STB_GLOBAL), kind: cvt(u64, STT_NOTYPE), shndx: cvt(u64, SECTION_RODATA), value: cvt(u64, *ptrcast(*isize, grat)), size: 0}
+				vec_push(&symbols, &grs)
+			else:
+				vec_push(&undefined, &gname)
+	# The V the program defines and C can name: global objects of .data or .bss (SPEC-symbol-linkage).
+	let ei: isize = 0
+	while ei < img.items.len:
+		let item = img.items.data[ei]
+		ei = ei + 1
+		if item.exported:
+			let eidx = symbols.len
+			table_put_str(&index, item.name, ptrcast(*u8, &eidx))
+			let esection = data_index
+			if item.bss:
+				esection = bss_index
+			let es = ElfSymbol{name: item.name, bind: cvt(u64, STB_GLOBAL), kind: cvt(u64, STT_OBJECT), shndx: esection,
+				value: cvt(u64, item.offset), size: cvt(u64, item.size)}
+			vec_push(&symbols, &es)
+	let ri3: isize = 0
+	while ri3 < relocs.len:
+		let rr = relocs.data[ri3]
+		ri3 = ri3 + 1
+		if rr.section == 0:
+			vec_push(&undefined, &rr.target)
+	let ui: isize = 0
+	while ui < undefined.len:
+		let uname = undefined.data[ui]
+		ui = ui + 1
+		if !table_has_str(&index, uname):
+			let uidx = symbols.len
+			table_put_str(&index, uname, ptrcast(*u8, &uidx))
+			let us = ElfSymbol{name: uname, bind: cvt(u64, STB_GLOBAL), kind: cvt(u64, STT_NOTYPE), shndx: 0, value: 0, size: 0}
+			vec_push(&symbols, &us)
+	let first_global = symbols.len
+	let fg: isize = 0
+	while fg < symbols.len:
+		if (symbols.data[fg]).bind == cvt(u64, STB_GLOBAL):
+			first_global = fg
+			break
+		fg = fg + 1
+
+	let strtab = buf_new(mem)
+	buf_byte(&strtab, 0)
+	let name_at: Vec[u64] = vec_new(mem, cvt(isize, sizeof(u64)))
+	let si2: isize = 0
+	while si2 < symbols.len:
+		let sy = symbols.data[si2]
+		let na: u64 = 0
+		if slen(sy.name) > 0:
+			na = cvt(u64, strtab.len)
+			buf_str(&strtab, sy.name)
+			buf_byte(&strtab, 0)
+		vec_push(&name_at, &na)
+		si2 = si2 + 1
+	let symtab = buf_new(mem)
+	let sy2: isize = 0
+	while sy2 < symbols.len:
+		let s = symbols.data[sy2]
+		let na2 = name_at.data[sy2]
+		sy2 = sy2 + 1
+		buf_u32(&symtab, na2)
+		buf_byte(&symtab, cvt(u8, (s.bind << 4) | s.kind))
+		buf_byte(&symtab, 0)
+		buf_u16(&symtab, s.shndx)
+		buf_u64(&symtab, s.value)
+		buf_u64(&symtab, s.size)
+	let rela = buf_new(mem)
+	let ri4: isize = 0
+	while ri4 < relocs.len:
+		let r2 = relocs.data[ri4]
+		ri4 = ri4 + 1
+		let symbol: isize = 0
+		if r2.section == 0:
+			symbol = index_at(&index, r2.target)
+		else:
+			symbol = section_symbol[cvt(usize, r2.section)]
+		buf_u64(&rela, r2.offset)
+		buf_u64(&rela, (cvt(u64, symbol) << 32) | r2.kind)
+		buf_u64(&rela, cvt(u64, r2.addend))
+	let sections: Vec[ElfSection] = vec_new(mem, cvt(isize, sizeof(ElfSection)))
+	let null_section = zero(ElfSection)
+	vec_push(&sections, &null_section)
+	let s_text = ElfSection{name: ".text", kind: cvt(u64, SHT_PROGBITS), flags: SHF_ALLOC | SHF_EXECINSTR, data: img.text, align: cvt(u64, img.text_align), entsize: 0, link: 0, info: 0}
+	vec_push(&sections, &s_text)
+	let s_rodata = ElfSection{name: ".rodata", kind: cvt(u64, SHT_PROGBITS), flags: SHF_ALLOC, data: img.rodata, align: cvt(u64, img.rodata_align), entsize: 0, link: 0, info: 0}
+	vec_push(&sections, &s_rodata)
+	if has_data:
+		let s_data = ElfSection{name: ".data", kind: cvt(u64, SHT_PROGBITS), flags: SHF_WRITE | SHF_ALLOC, data: img.data, align: cvt(u64, img.data_align), entsize: 0, link: 0, info: 0}
+		vec_push(&sections, &s_data)
+	if has_bss:
+		let s_bss = ElfSection{name: ".bss", kind: cvt(u64, SHT_NOBITS), flags: SHF_WRITE | SHF_ALLOC, data: buf_new(mem), align: cvt(u64, img.bss_align), entsize: 0, link: 0, info: 0}
+		vec_push(&sections, &s_bss)
+	if relocs.len != 0:
+		let s_rela = ElfSection{name: ".rela.text", kind: cvt(u64, SHT_RELA), flags: SHF_INFO_LINK, data: rela, align: 8, entsize: cvt(u64, ELF_RELA_SIZE), link: 0, info: 0}
+		vec_push(&sections, &s_rela)
+	let s_note = ElfSection{name: ".note.GNU-stack", kind: cvt(u64, SHT_PROGBITS), flags: 0, data: buf_new(mem), align: 1, entsize: 0, link: 0, info: 0}
+	vec_push(&sections, &s_note)
+	let s_symtab = ElfSection{name: ".symtab", kind: cvt(u64, SHT_SYMTAB), flags: 0, data: symtab, align: 8, entsize: cvt(u64, ELF_SYMBOL_SIZE), link: 0, info: 0}
+	vec_push(&sections, &s_symtab)
+	let s_strtab = ElfSection{name: ".strtab", kind: cvt(u64, SHT_STRTAB), flags: 0, data: strtab, align: 1, entsize: 0, link: 0, info: 0}
+	vec_push(&sections, &s_strtab)
+	let s_shstrtab = ElfSection{name: ".shstrtab", kind: cvt(u64, SHT_STRTAB), flags: 0, data: buf_new(mem), align: 1, entsize: 0, link: 0, info: 0}
+	vec_push(&sections, &s_shstrtab)
+	let rela_index = section_index(&sections, ".rela.text")
+	let symtab_index = section_index(&sections, ".symtab")
+	let strtab_index = section_index(&sections, ".strtab")
+	let shstrtab_index = section_index(&sections, ".shstrtab")
+	if relocs.len != 0:
+		(sections.data[rela_index]).link = symtab_index
+		(sections.data[rela_index]).info = cvt(u64, SECTION_TEXT)
+	(sections.data[symtab_index]).link = strtab_index
+	(sections.data[symtab_index]).info = cvt(u64, first_global)
+
+	let shstrtab = buf_new(mem)
+	buf_byte(&shstrtab, 0)
+	let name_offset: Vec[u64] = vec_new(mem, cvt(isize, sizeof(u64)))
+	let zero_off: u64 = 0
+	vec_push(&name_offset, &zero_off)
+	let nsi: isize = 1
+	while nsi < sections.len:
+		let off = cvt(u64, shstrtab.len)
+		vec_push(&name_offset, &off)
+		buf_str(&shstrtab, (sections.data[nsi]).name)
+		buf_byte(&shstrtab, 0)
+		nsi = nsi + 1
+	(sections.data[shstrtab_index]).data = shstrtab
+
+	# The file at its size at once: the header, each section after its alignment, and the section table.
+	let out = buf_new(mem)
+	let total = ELF_HEADER_SIZE + ELF_SECTION_SIZE * (sections.len + 1)
+	let ri5: isize = 0
+	while ri5 < sections.len:
+		total = total + (sections.data[ri5]).data.len + cvt(isize, (sections.data[ri5]).align)
+		ri5 = ri5 + 1
+	buf_reserve(&out, total)
+	let hk: isize = 0
+	while hk < ELF_HEADER_SIZE:
+		buf_byte(&out, 0)
+		hk = hk + 1
+	let offsets: Vec[u64] = vec_new(mem, cvt(isize, sizeof(u64)))
+	let oz: u64 = 0
+	vec_push(&offsets, &oz)
+	let wi: isize = 1
+	while wi < sections.len:
+		let sec = sections.data[wi]
+		while cvt(u64, out.len) % sec.align != 0:
+			buf_byte(&out, 0)
+		let at_off = cvt(u64, out.len)
+		vec_push(&offsets, &at_off)
+		if sec.kind != cvt(u64, SHT_NOBITS):
+			buf_bytes_of(&out, sec.data.data, sec.data.len)
+		wi = wi + 1
+	while out.len % 8 != 0:
+		buf_byte(&out, 0)
+	let shoff = out.len
+	let table = buf_new(mem)
+	let zk: isize = 0
+	while zk < ELF_SECTION_SIZE:
+		buf_byte(&table, 0)
+		zk = zk + 1
+	let ti: isize = 1
+	while ti < sections.len:
+		let s = sections.data[ti]
+		buf_u32(&table, name_offset.data[ti])
+		buf_u32(&table, s.kind)
+		buf_u64(&table, s.flags)
+		buf_u64(&table, 0)
+		buf_u64(&table, offsets.data[ti])
+		let section_size = cvt(u64, s.data.len)
+		if s.kind == cvt(u64, SHT_NOBITS):
+			section_size = cvt(u64, img.bss_size)
+		buf_u64(&table, section_size)
+		buf_u32(&table, cvt(u64, s.link))
+		buf_u32(&table, s.info)
+		buf_u64(&table, s.align)
+		buf_u64(&table, s.entsize)
+		ti = ti + 1
+	buf_bytes_of(&out, table.data, table.len)
+
+	# The header, written over the zeroed first ELF_HEADER_SIZE bytes.
+	let header = buf_new(mem)
+	buf_str(&header, "\x7fELF")
+	buf_byte(&header, 2)
+	buf_byte(&header, 1)
+	buf_byte(&header, 1)
+	buf_byte(&header, 0)
+	let pad: isize = 0
+	while pad < 8:
+		buf_byte(&header, 0)
+		pad = pad + 1
+	buf_u16(&header, cvt(u64, ELF_TYPE_REL))
+	buf_u16(&header, cvt(u64, ELF_MACHINE_X8664))
+	buf_u32(&header, 1)
+	buf_u64(&header, 0)
+	buf_u64(&header, 0)
+	buf_u64(&header, cvt(u64, shoff))
+	buf_u32(&header, 0)
+	buf_u16(&header, cvt(u64, ELF_HEADER_SIZE))
+	buf_u16(&header, 0)
+	buf_u16(&header, 0)
+	buf_u16(&header, cvt(u64, ELF_SECTION_SIZE))
+	buf_u16(&header, cvt(u64, sections.len))
+	buf_u16(&header, cvt(u64, shstrtab_index))
+	let hi: isize = 0
+	while hi < header.len && hi < out.len:
+		*offset(out.data, hi) = *offset(header.data, hi)
+		hi = hi + 1
+	ret out
+
+# section_index finds the index of the section called name.
+pub F section_index(sections: *Vec[ElfSection], name: Str) -> isize:
+	let i: isize = 0
+	while i < sections.len:
+		if str_eq((sections.data[i]).name, name):
+			ret i
+		i = i + 1
+	ret -1
+
+# label_at is the offset of a label (zero when it is not there, as a Go map gives).
+pub F label_at(t: *Table, name: Str) -> u64:
+	let p = table_get_str(t, name)
+	if p == null:
+		ret 0
+	ret cvt(u64, *ptrcast(*isize, p))
+
+# index_at is the symbol index of a name (zero when it is not there).
+pub F index_at(t: *Table, name: Str) -> isize:
+	let p = table_get_str(t, name)
+	if p == null:
+		ret 0
+	ret *ptrcast(*isize, p)

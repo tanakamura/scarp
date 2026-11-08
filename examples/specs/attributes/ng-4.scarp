@@ -1,0 +1,13 @@
+# Spec: SPEC-attribute-inline
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: inline, attribute, returns_twice
+# Focus: inline cannot be combined with returns_twice.
+unit spec_example
+
+F mark() -> i32 attr(inline, returns_twice):
+	ret 0
+
+F main() -> i32 export "main":
+	ret 0

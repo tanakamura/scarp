@@ -1,0 +1,14 @@
+# Spec: SPEC-module-use
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: module, use, private, alias
+# Focus: A private use alias can be used inside its defining module.
+# Pair: ng-8.scarp
+unit spec_example
+
+mod child
+mod imports
+
+F main() -> i32 export "main":
+	ret cvt(i32, imports::value() - 42)

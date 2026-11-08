@@ -1,0 +1,39 @@
+# One module, three files. Source fragments share private names and imports.
+unit scene
+
+use root::math
+source sphere
+source plane
+
+pub R Ray:
+	origin: super::math::Vec3
+	direction: super::math::Vec3
+
+pub R Sphere:
+	center: super::math::Vec3
+	radius: f64
+
+pub R Plane:
+	point: super::math::Vec3
+	normal: super::math::Vec3
+
+pub R Hit:
+	distance: f64
+	point: super::math::Vec3
+	normal: super::math::Vec3
+	found: bool
+
+pub C SPHERE_COUNT: usize = 3
+pub T SceneSpheres = [SPHERE_COUNT]Sphere
+C FAR_DISTANCE: f64 = 1.0e17
+
+# intersect — 固定長配列の要素選択。byte stride を手で掛けない。
+pub F intersect(spheres: *SceneSpheres, plane: *Plane, ray: *Ray, hit: *Hit) attr(inline):
+	hit.distance = FAR_DISTANCE
+	hit.found = false
+	let sphere_index: usize = 0
+	while sphere_index < SPHERE_COUNT:
+		inline sphere_intersect(&(*spheres)[sphere_index], ray, hit)
+		sphere_index = sphere_index + 1
+	inline plane_intersect(plane, ray, hit)
+	ret

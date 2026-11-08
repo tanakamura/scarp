@@ -1,0 +1,20 @@
+# Spec: SPEC-static-if
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: static_if, conditional, use, path, module
+# Focus: A condition reaches a C through a mod and a use read outside every static_if, by path or by alias.
+# Pair: ng-15.scarp
+unit spec_example
+
+mod sif_conf
+use sif_conf::WIDTH
+
+static_if sif_conf::WIDTH == 4 && WIDTH > 2:
+	F width() -> i32:
+		ret 4
+
+F main() -> i32 export "main":
+	if width() != 4:
+		ret 1
+	ret 0

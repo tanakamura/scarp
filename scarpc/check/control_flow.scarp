@@ -1,0 +1,178 @@
+unit
+
+# Port of bootstrap/go/frontend/control_flow.go: continuation analysis, the CFG and reachability (noreturn
+# and missing-value checks). A defer statement falls through; its body is not on the graph (SPEC-flow-defer).
+
+# vexpr_continues: operand evaluation and short-circuiting determine normal continuation.
+pub F vexpr_continues(node: *Node) -> bool:
+	if node == null:
+		ret true
+	let kind = node.kind
+	if kind == NODE_AUTOVIEW || kind == NODE_SUPPRESS_VIEW:
+		ret vexpr_continues(as_unary(node).value)
+	if kind == NODE_CALL:
+		if as_call(node).callee != null:
+			if !vexpr_continues(as_call(node).callee):
+				ret false
+		let i: isize = 0
+		while i < as_call(node).arguments.len:
+			if !vexpr_continues((as_call(node).arguments).data[i]):
+				ret false
+			i = i + 1
+		ret as_call(node).function_type.attributes & 1 == 0
+	if kind == NODE_INLINE:
+		# The expansion stands for the call: its arguments are its lets, and a noreturn callee never continues.
+		let a: isize = 0
+		while a < as_inline(node).statements.len:
+			let argument_let = (as_inline(node).statements).data[a]
+			a = a + 1
+			if argument_let.kind == NODE_LET && !vexpr_continues(as_let(argument_let).value):
+				ret false
+		ret as_inline(node).function_type.attributes & 1 == 0
+	if kind == NODE_BINARY:
+		let operation = as_binary(node).operator
+		let left = as_binary(node).left
+		while left.kind == NODE_AUTOVIEW:
+			left = as_unary(left).value
+		if !vexpr_continues(left):
+			ret false
+		if operation == OP_LAND || operation == OP_LOR:
+			let right_required = false
+			if left.kind == NODE_LITERAL:
+				let true_literal = str_eq(left.token.data, "true")
+				let false_literal = str_eq(left.token.data, "false")
+				if true_literal && operation == OP_LAND:
+					right_required = true
+				if false_literal && operation == OP_LOR:
+					right_required = true
+			if right_required:
+				ret vexpr_continues(as_binary(node).right)
+			ret true
+		if operation == OP_LNOT:
+			ret true
+		ret vexpr_continues(as_binary(node).right)
+	if kind == NODE_CONVERT:
+		ret vexpr_continues(as_unary(node).value)
+	if kind == NODE_FIELD:
+		ret vexpr_continues(as_field(node).base)
+	if kind == NODE_DEREF || kind == NODE_ADDRESS || kind == NODE_CAST:
+		ret vexpr_continues(as_unary(node).value)
+	if kind == NODE_AREF:
+		ret vexpr_continues(as_index(node).base) && vexpr_continues(as_index(node).index)
+	if kind == NODE_OFFSET:
+		ret vexpr_continues(as_index(node).base) && vexpr_continues(as_index(node).index)
+	if kind == NODE_RECORD:
+		let k: isize = 0
+		while k < as_record(node).initializers.len:
+			let initializer = (as_record(node).initializers).data[k]
+			k = k + 1
+			if !vexpr_continues(initializer.value):
+				ret false
+		ret true
+	if kind == NODE_ARRAY_LITERAL:
+		let v: isize = 0
+		while v < as_array(node).values.len:
+			if !vexpr_continues((as_array(node).values).data[v]):
+				ret false
+			v = v + 1
+		ret true
+	if kind == NODE_SUBSLICE:
+		ret vexpr_continues(as_subslice(node).base) && (vexpr_continues(as_subslice(node).first) && vexpr_continues(as_subslice(node).last))
+	ret true
+
+# vflow builds the CFG vertex for node.
+pub F vflow(mem: *Arena, node: *Node, following: *VCFGVertex, break_target: *VCFGVertex, continue_target: *VCFGVertex) -> *VCFGVertex:
+	if node == null:
+		ret following
+	let kind = node.kind
+	if kind == NODE_BLOCK:
+		let count_value = as_block(node).statements.len
+		let entry = following
+		while count_value > 0:
+			count_value = count_value - 1
+			entry = vflow(mem, (as_block(node).statements).data[count_value], entry, break_target, continue_target)
+		ret entry
+	if kind == NODE_DISCARD_CALL:
+		if !vexpr_continues(as_unary(node).value):
+			ret null
+	if kind == NODE_LET:
+		if !vexpr_continues(as_let(node).value):
+			ret null
+	if kind == NODE_SET:
+		if !vexpr_continues(as_set(node).target):
+			ret null
+		if !vexpr_continues(as_set(node).value):
+			ret null
+	if kind == NODE_RETURN:
+		if !vexpr_continues(as_unary(node).value):
+			ret null
+	if kind == NODE_IF || kind == NODE_WHILE:
+		if !vexpr_continues(node_condition(node)):
+			ret null
+	let vertex = vcfgvertex_new(mem, kind)
+	if kind == NODE_RETURN || kind == NODE_TRAP:
+		ret vertex
+	if kind == NODE_BREAK:
+		vertex.successor = break_target
+		ret vertex
+	if kind == NODE_CONTINUE:
+		vertex.successor = continue_target
+		ret vertex
+	if kind == NODE_IF || kind == NODE_WHILE:
+		let condition = node_condition(node)
+		while condition.kind == NODE_AUTOVIEW:
+			condition = as_unary(condition).value
+		let truth: isize = 0
+		if condition.kind == NODE_LITERAL:
+			if str_eq(condition.token.data, "false"):
+				truth = 1
+			if str_eq(condition.token.data, "true"):
+				truth = 2
+		let yes: *VCFGVertex = null
+		let no = following
+		if kind == NODE_WHILE:
+			yes = vflow(mem, as_while(node).body, vertex, following, vertex)
+		else:
+			yes = vflow(mem, as_if(node).then_branch, following, break_target, continue_target)
+			no = vflow(mem, as_if(node).else_branch, following, break_target, continue_target)
+		if truth != 1:
+			vertex.successor = yes
+		if truth != 2:
+			vertex.alternate = no
+		ret vertex
+	vertex.successor = following
+	ret vertex
+
+# vflow_push appends an unvisited vertex to the queue.
+pub F vflow_push(queue: *Vec[*VCFGVertex], vertex: *VCFGVertex):
+	if vertex == null:
+		ret
+	if vertex.visited == 0:
+		vertex.visited = 1
+		vec_push(queue, &vertex)
+	ret
+
+# vcheck_flow follows the CFG to reachable returns and the function end (SPEC-flow-reachability).
+pub F vcheck_flow(fc: *VCheckContext, body: *Node) -> Err:
+	let finish = vcfgvertex_new(fc.program.lasting, 0)
+	let entry = vflow(fc.program.lasting, body, finish, null, null)
+	let queue: Vec[*VCFGVertex] = vec_new(fc.program.lasting, cvt(isize, sizeof(*VCFGVertex)))
+	vflow_push(&queue, entry)
+	let i: isize = 0
+	while i < queue.len:
+		let vertex = queue.data[i]
+		i = i + 1
+		vflow_push(&queue, vertex.successor)
+		vflow_push(&queue, vertex.alternate)
+	let function = fc.function
+	let is_noreturn = function.attributes & 1 != 0
+	let r: isize = 0
+	while r < queue.len:
+		let reachable = queue.data[r]
+		r = r + 1
+		if is_noreturn && reachable.kind == NODE_RETURN:
+			ret vf_fail(fc.program, function.token, 510, "noreturn function has a reachable return [SPEC-attribute-noreturn]")
+	let result_type = function.result
+	if finish.visited != 0 && (result_type.kind != TYPE_VOID || function.attributes & 1 != 0):
+		ret vf_fail(fc.program, function.token, 510, "function may reach end without a value [SPEC-flow-reachability]")
+	ret err_none()

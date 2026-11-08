@@ -1,0 +1,16 @@
+# Spec: SPEC-attribute-inline
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: inline, attribute, noreturn, reachability
+# Focus: An inline call of a noreturn function does not continue: nothing after it is evaluated.
+unit spec_example
+
+F spec_exit(code: i32) attr(noreturn) extern "exit"
+
+F finish(code: i32) attr(inline, noreturn):
+	spec_exit(code)
+
+F main() -> i32 export "main":
+	inline finish(0)
+	ret 1

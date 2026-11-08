@@ -1,0 +1,12 @@
+# Spec: SPEC-values-bindings
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: let, storage, set
+# Focus: A const binding cannot be assigned.
+unit spec_example
+
+F main() -> i32 export "main":
+	let saved: const i32 = 42
+	saved = 7
+	ret 0

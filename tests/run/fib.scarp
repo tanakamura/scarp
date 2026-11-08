@@ -1,0 +1,49 @@
+unit fib_test
+
+F fib(p0: i64) -> i64:
+	let v0: i64 = p0
+	if v0 < 2:
+		ret v0
+	ret fib(v0 - 1) + fib(v0 - 2)
+
+F fib_iter(p0: i64) -> i64:
+	let v0: i64 = p0
+	let v1: i64 = 0
+	let v2: i64 = 1
+	let v3: i64 = 0
+	while v3 < v0:
+		let v4: i64 = v1 + v2
+		v1 = v2
+		v2 = v4
+		v3 = v3 + 1
+	ret v1
+
+F f12(p0: i64, p1: i64, p2: i64, p3: i64, p4: i64, p5: i64, p6: i64, p7: i64) -> i64:
+	let v0: i64 = p0
+	let v1: i64 = p1
+	let v2: i64 = p2
+	let v3: i64 = p3
+	let v4: i64 = p4
+	let v5: i64 = p5
+	let v6: i64 = p6
+	let v7: i64 = p7
+	ret v0 + (v1 + (v2 + (v3 + (v4 + (v5 + (v6 + v7 * 100))))))
+
+F main() -> i32 export "main":
+	f15(fib(20))
+	putchar(10)
+	f15(fib_iter(90))
+	putchar(10)
+	f15(f12(1, 2, 3, 4, 5, 6, 7, 8))
+	putchar(10)
+	if fib(15) != fib_iter(15):
+		ret 1
+	ret 0
+
+F putchar(p0: i32) -> i32 extern "putchar"
+
+F f15(p0: i64):
+	let v0: i64 = p0
+	if v0 >= 10:
+		f15(v0 / 10)
+	putchar(cvt(i32, 48 + v0 % 10))

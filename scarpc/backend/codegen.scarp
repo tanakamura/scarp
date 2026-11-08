@@ -1,0 +1,471 @@
+unit
+
+# Code generation around the optimizing backend (irgen.scarp to emit.scarp): a function's fragment, the
+# conversions with a float side, the fragments' labels and their merge into the program.
+
+# copy_width is the width of one move of a copy or clear with remaining bytes left.
+pub F copy_width(remaining: isize) -> isize:
+	let width: isize = 8
+	if remaining < 8:
+		width = 4
+	if remaining < 4:
+		width = 2
+	if remaining < 2:
+		width = 1
+	ret width
+
+# vacanon canonicalizes RAX for a scalar kind.
+pub F vacanon(context: *VProgram, qualified_ty: *Type):
+	let ty = unqualified(qualified_ty)
+	let kind = ty.kind
+	if kind == TYPE_I8:
+		vm_emit(context, VM_MOVSX, vm_reg(context.lasting, VM_REG_RAX, 8), vm_reg(context.lasting, VM_REG_RAX, 1))
+	if kind == TYPE_BOOL || kind == TYPE_U8:
+		vm_emit(context, VM_MOVZX, vm_reg(context.lasting, VM_REG_RAX, 4), vm_reg(context.lasting, VM_REG_RAX, 1))
+	if kind == TYPE_I16:
+		vm_emit(context, VM_MOVSX, vm_reg(context.lasting, VM_REG_RAX, 8), vm_reg(context.lasting, VM_REG_RAX, 2))
+	if kind == TYPE_U16:
+		vm_emit(context, VM_MOVZX, vm_reg(context.lasting, VM_REG_RAX, 4), vm_reg(context.lasting, VM_REG_RAX, 2))
+	if kind == TYPE_I32:
+		vm_emit(context, VM_MOVSXD, vm_reg(context.lasting, VM_REG_RAX, 8), vm_reg(context.lasting, VM_REG_RAX, 4))
+	if kind == TYPE_U32:
+		vm_emit(context, VM_MOV, vm_reg(context.lasting, VM_REG_RAX, 4), vm_reg(context.lasting, VM_REG_RAX, 4))
+	ret
+
+pub F va_value_source_type(qualified_ty: *Type) -> *Type:
+	let ty = unqualified(qualified_ty)
+	if ty.kind == TYPE_VIEW:
+		ret ty.target
+	ret ty
+
+# valabel allocates a fresh label id.
+pub F valabel(context: *VProgram) -> isize:
+	let result = context.next_label
+	context.next_label = result + 1
+	ret result
+
+# valdef defines a local label.
+pub F valdef(context: *VProgram, id: isize):
+	vm_emit(context, VM_LABEL, vm_label(context.lasting, VM_LABEL_LOCAL, cvt(u64, id), 0), null)
+	ret
+
+# vajump jumps to a local label.
+pub F vajump(context: *VProgram, instruction: isize, id: isize):
+	vm_emit(context, instruction, vm_label(context.lasting, VM_LABEL_LOCAL, cvt(u64, id), 0), null)
+	ret
+
+# vapreg is the SysV integer argument register by index.
+pub F vapreg(index: isize) -> isize:
+	if index == 1:
+		ret VM_REG_RDI
+	if index == 2:
+		ret VM_REG_RSI
+	if index == 3:
+		ret VM_REG_RDX
+	if index == 4:
+		ret VM_REG_RCX
+	if index == 5:
+		ret VM_REG_R8
+	ret VM_REG_R9
+
+# vaconvert_float converts rax, a conversion's operand, to its target in rax when one side is a float: the
+# sequence of both backends.
+pub F vaconvert_float(context: *VProgram, node: *Node):
+	let source_type = unqualified(va_value_source_type(as_unary(node).value.type_ref))
+	let target = unqualified(node.type_ref)
+	let src = source_type.kind
+	let dst = target.kind
+	let from_float = src == 10 || src == 19
+	let to_float = dst == 10 || dst == 19
+	vm_emit(context, VM_SUB, vm_reg(context.lasting, VM_REG_RSP, 8), vm_imm(context.lasting, 32))
+	vm_emit(context, VM_MOV, vm_mem(context.lasting, VM_REG_RSP, 8, 8), vm_reg(context.lasting, VM_REG_RAX, 8))
+	vm_emit(context, VM_FNSTCW, vm_mem(context.lasting, VM_REG_RSP, 0, 2), null)
+	vm_emit(context, VM_MOVZX, vm_reg(context.lasting, VM_REG_RAX, 4), vm_mem(context.lasting, VM_REG_RSP, 0, 2))
+	vm_emit(context, VM_OR, vm_reg(context.lasting, VM_REG_RAX, 4), vm_imm(context.lasting, 63))
+	let mode = node.flags
+	if mode != 0:
+		let rc: isize = 0
+		if mode == 2:
+			rc = 3
+		if mode == 3:
+			rc = 1
+		if mode == 4:
+			rc = 2
+		vm_emit(context, VM_AND, vm_reg(context.lasting, VM_REG_RAX, 4), vm_imm(context.lasting, 4294964223))
+		vm_emit(context, VM_OR, vm_reg(context.lasting, VM_REG_RAX, 4), vm_imm(context.lasting, cvt(u64, rc) << 10))
+	vm_emit(context, VM_MOV, vm_mem(context.lasting, VM_REG_RSP, 4, 2), vm_reg(context.lasting, VM_REG_RAX, 2))
+	vm_emit(context, VM_FLDCW, vm_mem(context.lasting, VM_REG_RSP, 4, 2), null)
+	vm_emit(context, VM_FNCLEX, null, null)
+	vm_emit(context, VM_MOV, vm_reg(context.lasting, VM_REG_RAX, 8), vm_mem(context.lasting, VM_REG_RSP, 8, 8))
+	let input_width: isize = 8
+	if src == 19:
+		input_width = 4
+	let output_width: isize = 8
+	if dst == 19:
+		output_width = 4
+	if from_float && to_float:
+		vm_emit(context, VM_FLD, vm_mem(context.lasting, VM_REG_RSP, 8, input_width), null)
+		vm_emit(context, VM_FSTP, vm_mem(context.lasting, VM_REG_RSP, 8, output_width), null)
+		vm_emit(context, VM_MOV, vm_reg(context.lasting, VM_REG_RAX, output_width), vm_mem(context.lasting, VM_REG_RSP, 8, output_width))
+	elif !from_float && to_float:
+		if src == 9:
+			let positive = valabel(context)
+			let ready = valabel(context)
+			vm_emit(context, VM_TEST, vm_reg(context.lasting, VM_REG_RAX, 8), vm_reg(context.lasting, VM_REG_RAX, 8))
+			vajump(context, VM_JGE, positive)
+			vm_emit(context, VM_FILD, vm_mem(context.lasting, VM_REG_RSP, 8, 8), null)
+			vm_emit(context, VM_MOV, vm_reg(context.lasting, VM_REG_RCX, 8), vm_imm(context.lasting, 4895412794951729152))
+			vm_emit(context, VM_MOV, vm_mem(context.lasting, VM_REG_RSP, 16, 8), vm_reg(context.lasting, VM_REG_RCX, 8))
+			vm_emit(context, VM_FADD, vm_mem(context.lasting, VM_REG_RSP, 16, 8), null)
+			vajump(context, VM_JMP, ready)
+			valdef(context, positive)
+			vm_emit(context, VM_FILD, vm_mem(context.lasting, VM_REG_RSP, 8, 8), null)
+			valdef(context, ready)
+		else:
+			vm_emit(context, VM_FILD, vm_mem(context.lasting, VM_REG_RSP, 8, 8), null)
+		vm_emit(context, VM_FSTP, vm_mem(context.lasting, VM_REG_RSP, 8, output_width), null)
+		vm_emit(context, VM_MOV, vm_reg(context.lasting, VM_REG_RAX, output_width), vm_mem(context.lasting, VM_REG_RSP, 8, output_width))
+	else:
+		let invalid = valabel(context)
+		let finish = valabel(context)
+		if dst == 9:
+			vm_emit(context, VM_MOV, vm_reg(context.lasting, VM_REG_RCX, 8), vm_imm(context.lasting, 4890909195324358656))
+			vm_emit(context, VM_MOV, vm_mem(context.lasting, VM_REG_RSP, 16, 8), vm_reg(context.lasting, VM_REG_RCX, 8))
+			vm_emit(context, VM_FLD, vm_mem(context.lasting, VM_REG_RSP, 8, input_width), null)
+			vm_emit(context, VM_FRNDINT, null, null)
+			vm_emit(context, VM_FLD, vm_mem(context.lasting, VM_REG_RSP, 16, 8), null)
+			vm_emit(context, VM_FUCOMIP, vm_st(context.lasting, 0), vm_st(context.lasting, 1))
+			vajump(context, VM_JP, invalid)
+			let high = valabel(context)
+			vajump(context, VM_JBE, high)
+			vm_emit(context, VM_FISTP, vm_mem(context.lasting, VM_REG_RSP, 8, 8), null)
+			vm_emit(context, VM_FNSTSW, vm_reg(context.lasting, VM_REG_RAX, 2), null)
+			vm_emit(context, VM_AND, vm_reg(context.lasting, VM_REG_RAX, 4), vm_imm(context.lasting, 1))
+			vajump(context, VM_JNE, invalid)
+			vm_emit(context, VM_MOV, vm_reg(context.lasting, VM_REG_RAX, 8), vm_mem(context.lasting, VM_REG_RSP, 8, 8))
+			vm_emit(context, VM_TEST, vm_reg(context.lasting, VM_REG_RAX, 8), vm_reg(context.lasting, VM_REG_RAX, 8))
+			vajump(context, VM_JL, invalid)
+			vajump(context, VM_JMP, finish)
+			valdef(context, high)
+			vm_emit(context, VM_FSUB, vm_mem(context.lasting, VM_REG_RSP, 16, 8), null)
+			vm_emit(context, VM_FISTP, vm_mem(context.lasting, VM_REG_RSP, 8, 8), null)
+			vm_emit(context, VM_FNSTSW, vm_reg(context.lasting, VM_REG_RAX, 2), null)
+			vm_emit(context, VM_AND, vm_reg(context.lasting, VM_REG_RAX, 4), vm_imm(context.lasting, 1))
+			vajump(context, VM_JNE, invalid)
+			vm_emit(context, VM_MOV, vm_reg(context.lasting, VM_REG_RAX, 8), vm_mem(context.lasting, VM_REG_RSP, 8, 8))
+			vm_emit(context, VM_MOV, vm_reg(context.lasting, VM_REG_RCX, 8), vm_imm(context.lasting, 9223372036854775808))
+			vm_emit(context, VM_OR, vm_reg(context.lasting, VM_REG_RAX, 8), vm_reg(context.lasting, VM_REG_RCX, 8))
+			vajump(context, VM_JMP, finish)
+		else:
+			vm_emit(context, VM_FLD, vm_mem(context.lasting, VM_REG_RSP, 8, input_width), null)
+			vm_emit(context, VM_FISTP, vm_mem(context.lasting, VM_REG_RSP, 8, 8), null)
+			vm_emit(context, VM_FNSTSW, vm_reg(context.lasting, VM_REG_RAX, 2), null)
+			vm_emit(context, VM_AND, vm_reg(context.lasting, VM_REG_RAX, 4), vm_imm(context.lasting, 1))
+			vajump(context, VM_JNE, invalid)
+			vm_emit(context, VM_MOV, vm_reg(context.lasting, VM_REG_RAX, 8), vm_mem(context.lasting, VM_REG_RSP, 8, 8))
+			if dst != 8:
+				vm_emit(context, VM_MOV, vm_mem(context.lasting, VM_REG_RSP, 16, 8), vm_reg(context.lasting, VM_REG_RAX, 8))
+				vacanon(context, target)
+				vm_emit(context, VM_MOV, vm_reg(context.lasting, VM_REG_RCX, 8), vm_mem(context.lasting, VM_REG_RSP, 16, 8))
+				vm_emit(context, VM_CMP, vm_reg(context.lasting, VM_REG_RAX, 8), vm_reg(context.lasting, VM_REG_RCX, 8))
+				vajump(context, VM_JNE, invalid)
+			vajump(context, VM_JMP, finish)
+		valdef(context, invalid)
+		vm_emit(context, VM_UD2, null, null)
+		valdef(context, finish)
+	vm_emit(context, VM_FNCLEX, null, null)
+	vm_emit(context, VM_FLDCW, vm_mem(context.lasting, VM_REG_RSP, 0, 2), null)
+	vm_emit(context, VM_ADD, vm_reg(context.lasting, VM_REG_RSP, 8), vm_imm(context.lasting, 32))
+	ret
+
+# vaconstant_index is the index of a constant in the program's constant list.
+pub F vaconstant_index(context: *VProgram, constant: *VConstant) -> isize:
+	let i: isize = 0
+	while i < context.constants.len:
+		if context.constants.data[i] == constant:
+			ret i
+		i = i + 1
+	ret 0
+
+# vapacked_record reports a record whose fields fill it without padding.
+pub F vapacked_record(qualified_ty: *Type) -> bool:
+	let ty = unqualified(qualified_ty)
+	let end: isize = 0
+	let i: isize = 0
+	while i < ty.record_fields.len:
+		let field = ty.record_fields.data[i]
+		i = i + 1
+		if field.offset != end:
+			ret false
+		let field_type = unqualified(field.typ)
+		end = end + field_type.size
+	ret end == ty.size
+
+# vagenerate generates the machine instructions of every function and the constants.
+# CodeFragment is the code of one function, generated and laid out on its own: its local labels carry the
+# function (vascope_labels), so it depends on no other fragment. code, relocs, labels, symbols and strings are what
+# place_program joins (fragment_text). machine, rodata and lines (its layout from offset 0, layout_fragment) are
+# its text view, which only -S and the debug view keep (VProgram.no_text_view); visited and fates are its part of
+# the debug view. Its inline expansions count from 1, and inline_base is where the program's list holds them.
+pub R CodeFragment:
+	machine: Vec[Instruction]
+	rodata: Vec[Data]
+	visited: Table
+	fates: Table
+	inline_base: isize
+	lines: Vec[TextLine]
+	code: Buf
+	relocs: Vec[Relocation]
+	labels: Vec[TextLabel]
+	symbols: Vec[TextSymbol]
+	strings: Vec[TextData]
+
+# vafragment_context makes a context that generates fragments: the program's, with its own code
+# lists, counters and debug tables, so that contexts on several threads share only what they read. It is in mem,
+# which is its arena of what lasts the build (the arena of the thread that uses it).
+pub F vafragment_context(mem: *Arena, context: *VProgram) -> *VProgram:
+	let w = ptrcast(*VProgram, arena_alloc(mem, sizeof(VProgram)))
+	*w = *context
+	w.lasting = mem
+	w.traps = vec_new(mem, cvt(isize, sizeof(Trap)))
+	w.arena = null
+	ret w
+
+# vafragment generates the code of one function with a body into a fragment. The fates and visited marks
+# go to w's tables, which the caller made for this function (the check may have put some there already).
+pub F vafragment(w: *VProgram, function: *VFunction, out: *CodeFragment):
+	# The fragment's text view is on the heap: Merge gives it back once it has copied it (fragment_free).
+	w.machine = heap_vec_new(cvt(isize, sizeof(Instruction)))
+	w.rodata = heap_vec_new(cvt(isize, sizeof(Data)))
+	w.traps.len = 0
+	w.next_label = 0
+	w.origin = null
+	let context = w
+	context.current_function = function
+	# The IR, the LIR and the allocation live in the worker's arena until the fragment is emitted.
+	if w.arena == null:
+		w.arena = arena_new(MEM_TASK)
+	let t = clock_ns()
+	let ir = ig_function(w.arena, w, function)
+	t = span_mark(w, "irgen", t)
+	ssa_optimize(ir)
+	t = span_mark(w, "optimize", t)
+	let lf = isel_function(ir)
+	t = span_mark(w, "isel", t)
+	lfunc_allocate(lf)
+	t = span_mark(w, "regalloc", t)
+	# Without the text view the instructions and their lines go once the fragment is laid out: they are made in
+	# the function's arena too, and only what place_program joins goes to the lasting one (fragment_text).
+	let lasting = w.lasting
+	if w.no_text_view:
+		w.lasting = w.arena
+	em_function(w, function, lf)
+	context.current_function = null
+	vascope_labels(w, function.id + 1)
+	t = span_mark(w, "emit", t)
+	*out = zero(CodeFragment)
+	out.machine = w.machine
+	out.rodata = w.rodata
+	out.visited = w.visited
+	out.fates = w.fates
+	layout_fragment(w.lasting, lasting, out, &w.defined)
+	w.lasting = lasting
+	if w.no_text_view:
+		vec_free(&out.machine)
+		vec_free(&out.rodata)
+		vec_free(&out.lines)
+	arena_reset(w.arena)
+	span_mark(w, "layout", t)
+	ret
+
+# span_mark ends the phase name of the task p's worker runs, begun at start, and gives the time it ended.
+pub F span_mark(p: *VProgram, name: Str, start: u64) -> u64:
+	let now = clock_ns()
+	if p.spans != null:
+		let span = TaskSpan{name: name, start: start, end: now}
+		vec_push(p.spans, &span)
+	ret now
+
+# vafragments generates the fragment of every function with a body (fragments[i] for functions[i]).
+pub F vafragments(context: *VProgram, fragments: *CodeFragment):
+	let w = vafragment_context(context.lasting, context)
+	let fi: isize = 0
+	while fi < context.functions.len:
+		let function = context.functions.data[fi]
+		if slen(function.extern_symbol) == 0:
+			w.visited = heap_table_new(0, 8, 1)
+			w.fates = heap_table_new(0, 8, 16)
+			vafragment(w, function, offset(fragments, fi))
+		fi = fi + 1
+	arena_free(w.arena)
+	w.arena = null
+	ret
+
+# vascope gives a local label of the fragment being made its function: second is scope (the labels of
+# traps, strings, subslices and branches count from 0 in each function). Other operands stay.
+pub F vascope(mem: *Arena, o: *Operand, scope: isize) -> *Operand:
+	if o == null:
+		ret o
+	if o.kind == VM_OPERAND_RIP:
+		let rip = vm_rip(mem, vascope(mem, o.reference, scope))
+		rip.width = o.width
+		ret rip
+	if o.kind != VM_OPERAND_LABEL:
+		ret o
+	let family = o.family
+	if family == VM_LABEL_LOCAL || family == VM_LABEL_STRING || family == VM_LABEL_SUBSLICE_ZERO || family == VM_LABEL_SUBSLICE_DONE || family == VM_LABEL_TRAP:
+		ret vm_label(mem, family, o.first, cvt(u64, scope))
+	ret o
+
+# vascope_labels gives the local labels of w's instructions and data the function scope.
+pub F vascope_labels(w: *VProgram, scope: isize):
+	let k: isize = 0
+	while k < w.machine.len:
+		let ins = &w.machine.data[k]
+		k = k + 1
+		ins.left = vascope(w.lasting, ins.left, scope)
+		ins.right = vascope(w.lasting, ins.right, scope)
+	let d: isize = 0
+	while d < w.rodata.len:
+		let data = &w.rodata.data[d]
+		d = d + 1
+		data.label = vascope(w.lasting, data.label, scope)
+	ret
+
+# vamerge appends the fragments to the program in the order of the functions.
+pub F vamerge(context: *VProgram, fragments: *CodeFragment):
+	let fi: isize = 0
+	while fi < context.functions.len:
+		let function = context.functions.data[fi]
+		let f = offset(fragments, fi)
+		fi = fi + 1
+		if slen(function.extern_symbol) != 0:
+			continue
+		let k: isize = 0
+		while k < f.machine.len:
+			let ins = &f.machine.data[k]
+			k = k + 1
+			# The expansions of a fragment count from 1; the program's list holds them after the earlier ones'.
+			if f.inline_base != 0:
+				let oi: isize = 0
+				while oi < ins.origins.len:
+					let o = &ins.origins.data[oi]
+					oi = oi + 1
+					if o.context > 0:
+						o.context = o.context + f.inline_base
+			vec_push(&context.machine, ins)
+		let d: isize = 0
+		while d < f.rodata.len:
+			let data = &f.rodata.data[d]
+			d = d + 1
+			vec_push(&context.rodata, data)
+		# The program holds the instructions and the data now: the fragment's lists go (its lines stay for
+		# place_lines).
+		vec_free(&f.machine)
+		vec_free(&f.rodata)
+		table_merge(&context.visited, &f.visited)
+		# A fate the check gave stays: the generator only adds the fates of what left no instruction.
+		let fi2: isize = 0
+		while fi2 < f.fates.count:
+			let key = offset(f.fates.keys, fi2 * f.fates.keysize)
+			if table_get(&context.fates, key) == null:
+				table_put(&context.fates, key, offset(f.fates.vals, fi2 * f.fates.valsize))
+			fi2 = fi2 + 1
+		table_free(&f.visited)
+		table_free(&f.fates)
+	ret
+
+# fragment_free gives back the heap lists of a fragment that are still there (Merge gives back the machine
+# instructions, the data and the marks, vamerge_program the lines; a build that merges nothing, all of them).
+pub F fragment_free(f: *CodeFragment):
+	vec_free(&f.machine)
+	vec_free(&f.rodata)
+	vec_free(&f.lines)
+	table_free(&f.visited)
+	table_free(&f.fates)
+	ret
+
+pub F vagenerate(context: *VProgram):
+	context.defined = vdefined_symbols(context)
+	let fragments = ptrcast(*CodeFragment, arena_alloc(context.lasting, cvt(usize, context.functions.len) * sizeof(CodeFragment)))
+	vafragments(context, fragments)
+	vamerge_program(context, fragments)
+	ret
+
+# vamerge_program places the program of the fragments (fragments[i] for functions[i], place_program). With the
+# text view it first makes the program's instructions: the fragments' in the order of the functions, then the
+# constants.
+pub F vamerge_program(context: *VProgram, fragments: *CodeFragment):
+	let t = clock_ns()
+	if !context.no_text_view:
+		vamerge_text(context, fragments)
+		t = span_mark(context, "merge.copy", t)
+	context.image = place_program(context, fragments)
+	span_mark(context, "merge.place", t)
+	let fi: isize = 0
+	while fi < context.functions.len:
+		let f = offset(fragments, fi)
+		fi = fi + 1
+		fragment_free(f)
+	ret
+
+# vamerge_text makes the program's instructions, data and debug marks of the fragments (the text view).
+pub F vamerge_text(context: *VProgram, fragments: *CodeFragment):
+	context.machine.len = 0
+	context.rodata.len = 0
+	# The program's list at its size at once: it would grow by doubling otherwise.
+	let total = context.machine.len + 2 + 3 * context.constants.len
+	let fi: isize = 0
+	while fi < context.functions.len:
+		total = total + (offset(fragments, fi)).machine.len
+		fi = fi + 1
+	vec_reserve(&context.machine, total)
+	let marks: isize = context.visited.count
+	let fates: isize = context.fates.count
+	fi = 0
+	while fi < context.functions.len:
+		marks = marks + (offset(fragments, fi)).visited.count
+		fates = fates + (offset(fragments, fi)).fates.count
+		fi = fi + 1
+	table_reserve(&context.visited, marks)
+	table_reserve(&context.fates, fates)
+	vm_emit(context, VM_SYNTAX, null, null)
+	vm_emit(context, VM_TEXT, null, null)
+	vamerge(context, fragments)
+	context.current_function = null
+	vm_emit(context, VM_RODATA, null, null)
+	let ci: isize = 0
+	while ci < context.constants.len:
+		let constant = context.constants.data[ci]
+		ci = ci + 1
+		if constant.untyped:
+			# a C without a type has no storage: its uses are literals
+			continue
+		vm_emit(context, VM_ALIGN, vm_imm(context.lasting, 3), null)
+		vm_emit(context, VM_LABEL, vm_label(context.lasting, VM_LABEL_CONST, cvt(u64, ci - 1), 0), null)
+		vm_emit(context, VM_QUAD, vm_imm(context.lasting, constant.bits), null)
+	ret
+
+# vdefined_symbols maps the symbols the output defines with a label to 1 + the index of their function: the label
+# of every function with a body and its export. The encoder calls them directly, the others through the PLT.
+pub F vdefined_symbols(context: *VProgram) -> Table:
+	let defined = table_new(context.lasting, 1, 16, 8)
+	let i: isize = 0
+	while i < context.functions.len:
+		let function = context.functions.data[i]
+		i = i + 1
+		if slen(function.extern_symbol) != 0:
+			continue
+		# The value is 1 + the index of the function, whose fragment defines the label (fragment_targets).
+		let callee = i
+		if slen(function.export_symbol) > 0:
+			table_put_str(&defined, function.export_symbol, ptrcast(*u8, &callee))
+		table_put_str(&defined, function.label, ptrcast(*u8, &callee))
+	ret defined
+
+# vachunk_size is the bytes of eightbyte index of an object of size bytes.
+pub F vachunk_size(size: isize, index: isize) -> isize:
+	let remaining = size - index * 8
+	if remaining > 8:
+		ret 8
+	ret remaining

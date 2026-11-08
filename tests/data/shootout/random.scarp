@@ -1,0 +1,21 @@
+# Random (Great Computer Language Shootout): the linear congruential generator of the benchmarks, many times; a
+# remainder by a constant that is not a power of two.
+unit random
+
+C N: i64 = 50000000
+C IM: u64 = 139968
+C IA: u64 = 3877
+C IC: u64 = 29573
+
+F main() -> i32 export "main":
+	let last: u64 = 42
+	let result: f64 = 0.0
+	let i: i64 = 0
+	while i < N:
+		last = (last * IA + IC) % IM
+		result = 100.0 * cvt(f64, last) / cvt(f64, IM)
+		i = i + 1
+	printf("%.9f\n\0".data, result)
+	ret 0
+
+F printf(format: *const char, ...) -> i32 extern "printf"

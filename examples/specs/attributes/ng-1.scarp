@@ -1,0 +1,23 @@
+# Spec: SPEC-attribute-inline
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: inline, attribute, recursion, cycle
+# Focus: Inline calls that lead back to their caller are an error; the expansion would contain itself.
+# Pair: ok-5.scarp
+unit spec_example
+
+F even(n: i64) -> bool attr(inline):
+	if n == 0:
+		ret true
+	ret inline odd(n - 1)
+
+F odd(n: i64) -> bool attr(inline):
+	if n == 0:
+		ret false
+	ret inline even(n - 1)
+
+F main() -> i32 export "main":
+	if even(4):
+		ret 0
+	ret 1

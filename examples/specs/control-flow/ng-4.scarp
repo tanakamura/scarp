@@ -1,0 +1,12 @@
+# Spec: SPEC-flow-structured
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: while, break
+# Focus: break requires an enclosing while.
+# Pair: ok-4.scarp
+unit spec_example
+
+F main() -> i32 export "main":
+	break
+	ret 0

@@ -1,0 +1,173 @@
+unit
+
+# Port of bootstrap/go/frontend/diagnostics.go: type spelling for diagnostics and the
+# expected/actual diagnostic constructors.
+
+# vd_type appends the spelling of ty to output.
+pub F vd_type(output: *Buf, ty: *Type):
+	if ty == null:
+		buf_str(output, "<unknown>")
+		ret
+	let kind = ty.kind
+	if kind == TYPE_NAT:
+		buf_str(output, "NaT")
+		ret
+	if kind <= TYPE_F64:
+		if kind == TYPE_VOID:
+			buf_str(output, "void")
+			ret
+		if kind == TYPE_BOOL:
+			buf_str(output, "bool")
+			ret
+		if kind == TYPE_F64:
+			buf_str(output, "f64")
+			ret
+		if kind % 2 == 0:
+			buf_byte(output, 105)
+		else:
+			buf_byte(output, 117)
+		buf_int(output, cvt(i64, 8) << cvt(u64, (kind - 2) / 2))
+		ret
+	if kind == TYPE_F32:
+		buf_str(output, "f32")
+		ret
+	if kind == TYPE_RECORD && ty.is_tuple:
+		buf_byte(output, 40)
+		let f: isize = 0
+		while f < ty.record_fields.len:
+			if f > 0:
+				buf_str(output, ", ")
+			vd_type(output, (ty.record_fields.data[f]).type_ref)
+			f = f + 1
+		buf_byte(output, 41)
+		ret
+	if kind == TYPE_RECORD || kind == TYPE_FORWARD_RECORD:
+		buf_str(output, ty.name)
+		ret
+	if kind == TYPE_FUNCTION:
+		buf_str(output, "fn(")
+		let i: isize = 0
+		while i < ty.parameters.len:
+			if i > 0:
+				buf_byte(output, 44)
+			vd_type(output, ty.parameters.data[i])
+			i = i + 1
+		if ty.attributes & FN_VARIADIC != 0:
+			if ty.parameters.len > 0:
+				buf_byte(output, 44)
+			buf_str(output, "...")
+		buf_str(output, ")>")
+		vd_type(output, ty.result)
+		if ty.attributes == 1:
+			buf_str(output, " [noreturn]")
+		if ty.attributes == 2:
+			buf_str(output, " [returns_twice]")
+		ret
+	if kind == TYPE_PTR:
+		buf_byte(output, 42)
+	if kind == TYPE_SLICE:
+		buf_str(output, "slice ")
+	if kind == TYPE_CONST:
+		buf_str(output, "const ")
+	if kind == TYPE_VIEW:
+		buf_byte(output, 94)
+	if kind == TYPE_STORAGE:
+		buf_str(output, "storage ")
+	if kind == TYPE_ARRAY:
+		buf_byte(output, 91)
+	vd_type(output, ty.target)
+	if kind == TYPE_ARRAY:
+		buf_byte(output, 59)
+		buf_int(output, ty.field_count)
+		buf_byte(output, 93)
+	ret
+
+# vd_type_name is the spelling of ty followed by a NUL byte (as the Go code makes it).
+pub F vd_type_name(mem: *Arena, ty: *Type) -> Str:
+	let output = buf_new(mem)
+	vd_type(&output, ty)
+	buf_byte(&output, 0)
+	ret buf_text(&output)
+
+pub F vd_mismatch(context: *VProgram, token: *Token, expected: *Type, actual: *Type) -> Err:
+	context.diagnostic_expected = vd_type_name(context.lasting, expected)
+	context.diagnostic_actual = vd_type_name(context.lasting, actual)
+	ret vf_fail(context, token, 501, "expression type mismatch [SPEC-values-results, SPEC-types-const]")
+
+pub F vd_mismatch_literal(context: *VProgram, token: *Token, expected: *Type, actual: Str) -> Err:
+	context.diagnostic_expected = vd_type_name(context.lasting, expected)
+	context.diagnostic_actual = actual
+	ret vf_fail(context, token, 501, "expression type mismatch [SPEC-values-literals]")
+
+# vd_constraint: spec is the bracketed SPEC reference appended to the message.
+pub F vd_constraint(context: *VProgram, token: *Token, expected: Str, actual: *Type, spec: Str) -> Err:
+	context.diagnostic_expected = expected
+	context.diagnostic_actual = vd_type_name(context.lasting, actual)
+	ret vf_fail(context, token, 501, str_cat3(context.lasting, "expression type mismatch [", spec, "]"))
+
+pub F vd_literal_context(context: *VProgram, token: *Token, ty: *Type):
+	context.diagnostic_expected = vd_type_name(context.lasting, ty)
+	let actual = "integer literal"
+	if token.kind == TOKEN_FLOAT:
+		actual = "floating literal"
+	if token.kind == TOKEN_IDENTIFIER:
+		if str_eq(token.data, "null"):
+			actual = "null literal"
+		else:
+			actual = "^bool"
+	context.diagnostic_actual = actual
+	ret
+
+pub F vtoken_new(mem: *Arena, kind: isize, data: Str, offset: isize, source: *VSource) -> *Token:
+	let t = ptrcast(*Token, arena_alloc(mem, sizeof(Token)))
+	*t = Token{kind: kind, data: data, offset: offset, end: offset + slen(data), source: source}
+	ret t
+
+# vf_fail records a diagnostic and aborts the phase: the result is the errDiagnostic sentinel.
+pub F vf_fail(context: *VProgram, token: *Token, code: isize, message: Str) -> Err:
+	vd_add(context, token, code, message)
+	ret errDiagnostic()
+
+# vd_add appends a diagnostic and consumes the expected/actual texts. A diagnostic already recorded at the same
+# token with the same code and message is not repeated: an inline expansion checks its callee's body again, and
+# the error of that body is the same error (SPEC-attribute-inline).
+pub F vd_add(context: *VProgram, token: *Token, code: isize, message: Str):
+	let k: isize = 0
+	while k < context.diagnostics.len:
+		let recorded = context.diagnostics.data[k]
+		k = k + 1
+		if recorded.token == token && recorded.code == code && str_eq(recorded.message, message):
+			context.diagnostic_expected = str_empty()
+			context.diagnostic_actual = str_empty()
+			ret
+	let d = Diagnostic{token: token, code: code, message: message,
+		expected: context.diagnostic_expected, actual: context.diagnostic_actual}
+	vec_push(&context.diagnostics, &d)
+	context.diagnostic_expected = str_empty()
+	context.diagnostic_actual = str_empty()
+	ret
+
+# vd_abort aborts without adding a diagnostic.
+pub F vd_abort(context: *VProgram) -> Err:
+	ret errDiagnostic()
+
+# Fates of checked nodes that lead to no instruction of their own.
+pub F fate_folded() -> Str:
+	ret "folded into its parent's instructions"
+
+pub F fate_view() -> Str:
+	ret "a view of its operand; the operand's instructions"
+
+pub F fate_call_target() -> Str:
+	ret "the target of a direct call, resolved at compile time"
+
+pub F fate_inline_callee() -> Str:
+	ret "the callee of an inline call, whose body is expanded in place"
+
+# vfate records why node leads to no instruction of its own.
+pub F vfate(context: *VProgram, node: *Node, fate: Str):
+	if context.no_debug_view:
+		ret
+	let f = fate
+	tab_put_of(&context.fates, &node, ptrcast(*u8, &f))
+	ret

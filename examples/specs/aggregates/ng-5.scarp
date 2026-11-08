@@ -1,0 +1,13 @@
+# Spec: SPEC-aggregate-fields
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: field, pointer
+# Focus: A field follows one pointer, not a pointer to a pointer.
+unit spec_example
+
+R Pair:
+	f: i32
+
+F read(p: **Pair) -> i32:
+	ret p.f

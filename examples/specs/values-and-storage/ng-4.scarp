@@ -1,0 +1,13 @@
+# Spec: SPEC-values-access
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: storage, pointer, dereference
+# Focus: Reading pointer storage gives the pointer; it is not dereferenced.
+# Pair: ok-4.scarp
+unit spec_example
+
+F main() -> i32 export "main":
+	let n: i32 = 42
+	let pointer: *i32 = &n
+	ret pointer

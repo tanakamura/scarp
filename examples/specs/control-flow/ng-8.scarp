@@ -1,0 +1,24 @@
+# Spec: SPEC-flow-match
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: match, pointer
+# Focus: A pointer to a pointer to an enum is not matched.
+# Pair: ok-7.scarp
+unit spec_example
+
+R Rect:
+	w: i64
+	h: i64
+
+E Shape:
+	RECT(Rect)
+	CIRCLE(i64)
+	EMPTY
+
+F f(p: **Shape):
+	match p:
+		case Shape::EMPTY:
+			ret
+		else:
+			ret

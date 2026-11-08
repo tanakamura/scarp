@@ -1,0 +1,9 @@
+# Spec: SPEC-module-composition
+# Kind: fixture-fragment
+# Syntax: accept
+# Tags: module, fixture
+# Focus: Supporting declarations; load only through the numbered entry that needs them.
+unit
+
+F fragment_value() -> i32:
+	ret 42

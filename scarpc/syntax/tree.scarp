@@ -1,0 +1,619 @@
+unit
+
+# Port of bootstrap/go/frontend/tree.go: the source AST. The Go interfaces AstDecl, AstType,
+# AstStmt and AstExpr are enums whose variants carry the node pointers; a Go nil interface is
+# the NIL variant of AstType and AstExpr.
+
+pub E AstDecl:
+	FUNC(*Func)
+	EXTERN_FUNC(*ExternFunc)
+	RECORD(*Record)
+	ENUM(*Enum)
+	OPAQUE(*Opaque)
+	ALIAS(*Alias)
+	CONST(*Const)
+	EXTERN_DATA(*ExternData)
+	TOP_COMMENT(*TopComment)
+	MOD(*Mod)
+	FRAGMENT(*Fragment)
+	USE(*Use)
+	STATIC_IF(*StaticIfItems)
+
+pub E AstType:
+	NIL
+	PRIM(*Prim)
+	NAMED(*Named)
+	PTR(*Ptr)
+	VIEW(*View)
+	STORAGE(*Storage)
+	CONST_OF(*ConstOf)
+	SLICE(*Slice)
+	ARRAY(*Array)
+	FN(*Fn)
+	TUPLE(*Tuple)
+
+pub E AstStmt:
+	NIL
+	LET(*Let)
+	SET(*Set)
+	RET(*Ret)
+	IF(*If)
+	STATIC_IF(*StaticIf)
+	WHILE(*While)
+	MATCH(*Match)
+	TRAP(*TrapStmt)
+	BREAK(*Break)
+	CONTINUE(*Continue)
+	DEFER(*Defer)
+	NESTED(*Nested)
+	DISCARD(*Discard)
+	COMMENT(*Comment)
+	FENCE(*Fence)
+
+pub E AstExpr:
+	NIL
+	LIT(*Lit)
+	NAME(*Name)
+	ADDR_OF(*AddrOf)
+	DEREF(*Deref)
+	VIEW_OF(*ViewOf)
+	NO_VIEW(*NoView)
+	GET(*Get)
+	FIELD(*Field)
+	INDEX(*Index)
+	OFFSET(*Offset)
+	PTR_CAST(*PtrCast)
+	SIZE_OF(*SizeOf)
+	ALIGN_OF(*AlignOf)
+	RECORD_LIT(*RecordLit)
+	SLICE_LIT(*SliceLit)
+	ZERO(*Zero)
+	SUBSLICE(*Subslice)
+	CVT(*Cvt)
+	UNARY(*Unary)
+	BINARY(*Binary)
+	CALL(*Call)
+	TUPLE_LIT(*TupleLit)
+
+# Program and compilation units.
+
+# CompilationUnit is one file: a module entry (with a name) or a source fragment (without).
+pub R CompilationUnit:
+	path: Str
+	header: Vec[AstDecl]
+	name: *Token
+	decls: Vec[AstDecl]
+
+pub R AstParam:
+	name: *Token
+	type_ref: AstType
+
+pub C ATTR_NORETURN: isize = 1
+pub C ATTR_RETURNS_TWICE: isize = 2
+pub C ATTR_ALIGN: isize = 3
+pub C ATTR_INLINE: isize = 4
+
+pub R AstAttr:
+	kind: isize
+	bytes: isize
+	token: *Token
+
+# A function of a lazy source (VSource.lazy) has no body until it is needed (vfunction_body): head is the token of
+# its line, source and body_start..body_next the bytes of its body. body_start is set for every function: its text
+# is the function's fingerprint (function_body_fp).
+pub R Func:
+	token: *Token
+	pub_flag: bool
+	name: *Token
+	type_params: Vec[*Token]
+	params: Vec[*AstParam]
+	ret: AstType
+	attrs: Vec[*AstAttr]
+	export: *Token
+	body: *AstBlock
+	head: *Token
+	source: *VSource
+	body_start: isize
+	body_next: isize
+
+# variadic is set when the parameters end with ... (SPEC-call-variadic).
+pub R ExternFunc:
+	token: *Token
+	pub_flag: bool
+	name: *Token
+	params: Vec[*AstParam]
+	ret: AstType
+	attrs: Vec[*AstAttr]
+	symbol: *Token
+	variadic: bool
+
+# Record.union: declared with U, every field at offset 0 (SPEC-types-unions).
+pub R Record:
+	token: *Token
+	pub_flag: bool
+	type_params: Vec[*Token]
+	name: *Token
+	attrs: Vec[*AstAttr]
+	fields: Vec[*AstParam]
+	union: bool
+
+pub R Enum:
+	token: *Token
+	pub_flag: bool
+	type_params: Vec[*Token]
+	name: *Token
+	variants: Vec[*Variant]
+
+# Variant is one line of an enum; has_payload is false for a variant without data.
+pub R Variant:
+	name: *Token
+	has_payload: bool
+	payload: AstType
+
+pub R Opaque:
+	token: *Token
+	pub_flag: bool
+	name: *Token
+
+pub R Alias:
+	token: *Token
+	pub_flag: bool
+	name: *Token
+	target: AstType
+
+pub R Const:
+	token: *Token
+	pub_flag: bool
+	name: *Token
+	type_ref: AstType
+	value: *Lit
+
+# ExternData is V name: T extern "sym" (defined false, symbol the C name) or V name: T [= literal] [export "sym"]
+# (defined true: symbol is the export name, or null; initializer is the literal, or null when none).
+pub R ExternData:
+	token: *Token
+	pub_flag: bool
+	name: *Token
+	type_ref: AstType
+	symbol: *Token
+	defined: bool
+	initializer: *Token
+
+pub R TopComment:
+	token: *Token
+	text: Str
+
+# Module directives (SPEC-module-composition, SPEC-module-use).
+
+pub R Mod:
+	token: *Token
+	pub_flag: bool
+	name: *Token
+
+pub R Fragment:
+	token: *Token
+	name: *Token
+
+pub R Use:
+	token: *Token
+	path: *Token
+	alias: *Token
+
+# StaticIfItems is static_if at item position (SPEC-static-if). else_items holds one StaticIfItems
+# when the else is an elif; has_else is false when neither else nor elif is written. chosen is the
+# branch the check chose: 1 for then, 2 for else, 0 for none (or not yet evaluated).
+pub R StaticIfItems:
+	token: *Token
+	cond: AstExpr
+	then_items: Vec[AstDecl]
+	has_else: bool
+	else_items: Vec[AstDecl]
+	chosen: isize
+
+# Types.
+
+pub R Prim:
+	token: *Token
+	kind: isize
+
+pub R Named:
+	token: *Token
+	args: Vec[AstType]
+
+pub R Ptr:
+	token: *Token
+	target: AstType
+
+pub R View:
+	token: *Token
+	target: AstType
+
+pub R Storage:
+	token: *Token
+	target: AstType
+
+pub R ConstOf:
+	token: *Token
+	target: AstType
+
+pub R Slice:
+	token: *Token
+	elem: AstType
+
+# Array.count is an integer token or a constant name token.
+pub R Array:
+	token: *Token
+	elem: AstType
+	count: *Token
+
+pub R Fn:
+	token: *Token
+	params: Vec[AstType]
+	ret: AstType
+	attrs: Vec[*AstAttr]
+	variadic: bool
+
+# Tuple is (A, B, ...) with two elements or more (SPEC-types-tuples).
+pub R Tuple:
+	token: *Token
+	elems: Vec[AstType]
+
+# Statements.
+
+pub R AstBlock:
+	token: *Token
+	stmts: Vec[AstStmt]
+
+pub R Let:
+	token: *Token
+	name: *Token
+	type_ref: AstType
+	init: AstExpr
+
+pub R Set:
+	token: *Token
+	place: AstExpr
+	value: AstExpr
+
+pub R Ret:
+	token: *Token
+	has_value: bool
+	value: AstExpr
+
+pub R If:
+	token: *Token
+	cond: AstExpr
+	then_block: *AstBlock
+	has_else: bool
+	orelse: *AstBlock
+
+# StaticIf is static_if at statement position (SPEC-static-if); the chosen block's statements stand
+# in the enclosing block. chosen is 1 for then, 2 for else, 0 for none (or not yet checked).
+pub R StaticIf:
+	token: *Token
+	cond: AstExpr
+	then_block: *AstBlock
+	has_else: bool
+	orelse: *AstBlock
+	chosen: isize
+
+pub R While:
+	token: *Token
+	cond: AstExpr
+	body: *AstBlock
+
+pub R Match:
+	token: *Token
+	value: AstExpr
+	cases: Vec[*Case]
+	has_else: bool
+	orelse: *AstBlock
+
+# Case is one case of a match; binding is null when it takes no data.
+pub R Case:
+	variant: *Token
+	binding: *Token
+	body: *AstBlock
+
+# TrapStmt is what a match without else does on a tag no case names; no source spells it.
+pub R TrapStmt:
+	token: *Token
+
+pub R Break:
+	token: *Token
+
+pub R Continue:
+	token: *Token
+
+# Defer is a defer statement (SPEC-flow-defer). oneline is set for the form that writes one call or assignment
+# after defer; its body is then that one statement.
+pub R Defer:
+	token: *Token
+	body: *AstBlock
+	oneline: bool
+
+pub R Nested:
+	token: *Token
+	body: *AstBlock
+
+pub R Discard:
+	token: *Token
+	call: AstExpr
+
+pub R Comment:
+	token: *Token
+	text: Str
+
+# Fence is rmb, wmb or mb (SPEC-memory-sharing): kind is FENCE_READ, FENCE_WRITE or FENCE_FULL.
+pub R Fence:
+	token: *Token
+	kind: isize
+
+# Expressions.
+
+pub C LIT_INT: isize = 0
+pub C LIT_FLOAT: isize = 1
+pub C LIT_STR: isize = 2
+pub C LIT_TRUE: isize = 3
+pub C LIT_FALSE: isize = 4
+pub C LIT_NULL: isize = 5
+pub C LIT_NAN: isize = 6
+pub C LIT_INF: isize = 7
+
+pub R Lit:
+	token: *Token
+	kind: isize
+
+pub R Name:
+	token: *Token
+
+pub R AddrOf:
+	token: *Token
+	operand: AstExpr
+
+pub R Deref:
+	token: *Token
+	operand: AstExpr
+
+pub R ViewOf:
+	token: *Token
+	operand: AstExpr
+
+pub R NoView:
+	token: *Token
+	operand: AstExpr
+
+pub R Get:
+	token: *Token
+	operand: AstExpr
+
+pub R Field:
+	token: *Token
+	base: AstExpr
+	path: Vec[*Token]
+
+pub R Index:
+	token: *Token
+	base: AstExpr
+	index: AstExpr
+
+pub R Offset:
+	token: *Token
+	pointer: AstExpr
+	count: AstExpr
+
+pub R PtrCast:
+	token: *Token
+	target: AstType
+	operand: AstExpr
+
+pub R SizeOf:
+	token: *Token
+	type_ref: AstType
+
+pub R AlignOf:
+	token: *Token
+	type_ref: AstType
+
+pub R FieldInit:
+	name: *Token
+	value: AstExpr
+
+pub R RecordLit:
+	token: *Token
+	type_ref: AstType
+	inits: Vec[*FieldInit]
+
+pub R SliceLit:
+	token: *Token
+	elem: AstType
+	elems: Vec[AstExpr]
+
+pub R Zero:
+	token: *Token
+	type_ref: AstType
+
+pub R Subslice:
+	token: *Token
+	base: AstExpr
+	start: AstExpr
+	end: AstExpr
+
+# Cvt.rounding is 0 (current mode) or 1..4 for rne, rtz, rdn, rup.
+pub R Cvt:
+	token: *Token
+	target: AstType
+	operand: AstExpr
+	rounding: isize
+
+pub C UNOP_NEG: isize = 0
+pub C UNOP_BITNOT: isize = 1
+pub C UNOP_NOT: isize = 2
+
+pub R Unary:
+	token: *Token
+	op: isize
+	operand: AstExpr
+
+# Binary.op uses the OP_* codes of the checked Node.
+pub R Binary:
+	token: *Token
+	op: isize
+	lhs: AstExpr
+	rhs: AstExpr
+
+# inline is set for inline f(...), which expands f's body (SPEC-attribute-inline).
+pub R Call:
+	token: *Token
+	callee: AstExpr
+	args: Vec[AstExpr]
+	inline: bool
+
+# TupleLit is (a, b, ...) with two elements or more (SPEC-types-tuples).
+pub R TupleLit:
+	token: *Token
+	elems: Vec[AstExpr]
+
+# Token of an AstDecl / AstType / AstStmt / AstExpr.
+
+pub F decl_token(d: AstDecl) -> *Token:
+	match d:
+		case AstDecl::FUNC(x):
+			ret x.token
+		case AstDecl::EXTERN_FUNC(x):
+			ret x.token
+		case AstDecl::RECORD(x):
+			ret x.token
+		case AstDecl::ENUM(x):
+			ret x.token
+		case AstDecl::OPAQUE(x):
+			ret x.token
+		case AstDecl::ALIAS(x):
+			ret x.token
+		case AstDecl::CONST(x):
+			ret x.token
+		case AstDecl::EXTERN_DATA(x):
+			ret x.token
+		case AstDecl::TOP_COMMENT(x):
+			ret x.token
+		case AstDecl::MOD(x):
+			ret x.token
+		case AstDecl::FRAGMENT(x):
+			ret x.token
+		case AstDecl::USE(x):
+			ret x.token
+		case AstDecl::STATIC_IF(x):
+			ret x.token
+	ret null
+
+pub F type_token(t: AstType) -> *Token:
+	match t:
+		case AstType::NIL:
+			ret null
+		case AstType::PRIM(x):
+			ret x.token
+		case AstType::NAMED(x):
+			ret x.token
+		case AstType::PTR(x):
+			ret x.token
+		case AstType::VIEW(x):
+			ret x.token
+		case AstType::STORAGE(x):
+			ret x.token
+		case AstType::CONST_OF(x):
+			ret x.token
+		case AstType::SLICE(x):
+			ret x.token
+		case AstType::ARRAY(x):
+			ret x.token
+		case AstType::FN(x):
+			ret x.token
+		case AstType::TUPLE(x):
+			ret x.token
+	ret null
+
+pub F stmt_token(s: AstStmt) -> *Token:
+	match s:
+		case AstStmt::NIL:
+			ret null
+		case AstStmt::LET(x):
+			ret x.token
+		case AstStmt::SET(x):
+			ret x.token
+		case AstStmt::RET(x):
+			ret x.token
+		case AstStmt::IF(x):
+			ret x.token
+		case AstStmt::STATIC_IF(x):
+			ret x.token
+		case AstStmt::WHILE(x):
+			ret x.token
+		case AstStmt::MATCH(x):
+			ret x.token
+		case AstStmt::TRAP(x):
+			ret x.token
+		case AstStmt::BREAK(x):
+			ret x.token
+		case AstStmt::CONTINUE(x):
+			ret x.token
+		case AstStmt::DEFER(x):
+			ret x.token
+		case AstStmt::NESTED(x):
+			ret x.token
+		case AstStmt::DISCARD(x):
+			ret x.token
+		case AstStmt::COMMENT(x):
+			ret x.token
+		case AstStmt::FENCE(x):
+			ret x.token
+	ret null
+
+pub F expr_token(e: AstExpr) -> *Token:
+	match e:
+		case AstExpr::NIL:
+			ret null
+		case AstExpr::LIT(x):
+			ret x.token
+		case AstExpr::NAME(x):
+			ret x.token
+		case AstExpr::ADDR_OF(x):
+			ret x.token
+		case AstExpr::DEREF(x):
+			ret x.token
+		case AstExpr::VIEW_OF(x):
+			ret x.token
+		case AstExpr::NO_VIEW(x):
+			ret x.token
+		case AstExpr::GET(x):
+			ret x.token
+		case AstExpr::FIELD(x):
+			ret x.token
+		case AstExpr::INDEX(x):
+			ret x.token
+		case AstExpr::OFFSET(x):
+			ret x.token
+		case AstExpr::PTR_CAST(x):
+			ret x.token
+		case AstExpr::SIZE_OF(x):
+			ret x.token
+		case AstExpr::ALIGN_OF(x):
+			ret x.token
+		case AstExpr::RECORD_LIT(x):
+			ret x.token
+		case AstExpr::SLICE_LIT(x):
+			ret x.token
+		case AstExpr::ZERO(x):
+			ret x.token
+		case AstExpr::SUBSLICE(x):
+			ret x.token
+		case AstExpr::CVT(x):
+			ret x.token
+		case AstExpr::UNARY(x):
+			ret x.token
+		case AstExpr::BINARY(x):
+			ret x.token
+		case AstExpr::CALL(x):
+			ret x.token
+		case AstExpr::TUPLE_LIT(x):
+			ret x.token
+	ret null

@@ -1,0 +1,11 @@
+# Spec: SPEC-values-results
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: view, prefix, parameter
+# Focus: A view parameter name normally yields a nested view.
+# Pair: ok-2.scarp
+unit spec_example
+
+F read(v: ^i32) -> i32:
+	ret cvt(i32, v + 0)

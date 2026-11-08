@@ -1,0 +1,44 @@
+# Spec: SPEC-expression-extern
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: extern, process, time, string, abi
+# Focus: Spawn a process with inherited environ, wait for it, and read monotonic time.
+# Companion: linux-layout.c
+unit libc_process
+
+R Actions
+R Attributes
+
+R Timespec:
+	seconds: i64
+	nanoseconds: i64
+
+V environ: **char extern "environ"
+F spawn(pid: *i32, path: *const char, actions: *const Actions, attributes: *const Attributes, argv: **char, envp: **char) -> i32 extern "posix_spawnp"
+F wait(pid: i32, status: *i32, options: i32) -> i32 extern "waitpid"
+F clock(id: i32, time: *Timespec) -> i32 extern "clock_gettime"
+
+F main() -> i32 export "main":
+	let time: Timespec = zero(Timespec)
+	if clock(1, &time) != 0:
+		ret 1
+	if time.nanoseconds < 0 || time.nanoseconds >= 1000000000:
+		ret 2
+	let name: [5]char = zero([5]char)
+	name[0] = 116
+	name[1] = 114
+	name[2] = 117
+	name[3] = 101
+	let argv: [2]*char = zero([2]*char)
+	argv[0] = &name[0]
+	let pid: i32 = 0
+	let error: i32 = spawn(&pid, &name[0], null, null, &argv[0], environ)
+	if error != 0:
+		ret 3
+	let status: i32 = 0
+	if wait(pid, &status, 0) != pid:
+		ret 4
+	if status != 0:
+		ret 5
+	ret 0

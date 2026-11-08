@@ -1,0 +1,17 @@
+# Spec: SPEC-values-copy
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: record, view, zero
+# Focus: Initialize a view-bearing record from an explicit live view.
+# Pair: ng-6.scarp
+unit spec_example
+
+R Holder:
+	value: ^i32
+
+F main() -> i32 export "main":
+	let n: i32 = 42
+	let holder: Holder = Holder{value: $@n}
+	let observed: ^i32 = holder.value
+	ret cvt(i32, ^observed - 42)

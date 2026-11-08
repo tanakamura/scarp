@@ -1,0 +1,41 @@
+# Only write_rgb is public. File and libc details stay inside ppm.
+unit ppm
+
+R File
+T BytePtr = *u8
+T Memory = *void
+C CHANNELS: u64 = 3
+
+# Pixels point to width*height*3 initialized bytes, RGB order.
+# Dimensions are positive and the product fits u64. The caller owns the buffer.
+pub F write_rgb(path: *const char, pixels: *const u8, width: u64, height: u64):
+	let image_bytes: u64 = width * height * CHANNELS
+	let file: *File = fopen(path, "wb\0".data)
+	if file == null:
+		super::abort()
+	if fwrite(ptrcast(*const u8, "P6\n".data), 1, 3, file) != 3:
+		super::abort()
+	write_unsigned(file, width)
+	if fputc(32, file) < 0:
+		super::abort()
+	write_unsigned(file, height)
+	if fwrite(ptrcast(*const u8, "\n255\n".data), 1, 5, file) != 5:
+		super::abort()
+	if fwrite(ptrcast(*const u8, pixels), 1, image_bytes, file) != image_bytes:
+		super::abort()
+	if fclose(file) != 0:
+		super::abort()
+	ret
+
+# write_unsigned — PPM header の整数出力。variadic ABI は要求しない。
+F write_unsigned(file: *File, value: u64):
+	if value >= 10:
+		write_unsigned(file, value / 10)
+	if fputc(cvt(i32, 48 + value % 10), file) < 0:
+		super::abort()
+	ret
+
+F fopen(path: *const char, mode: *const char) -> *File extern "fopen"
+F fwrite(data: *const u8, size: usize, count: usize, file: *File) -> usize extern "fwrite"
+F fputc(character: i32, file: *File) -> i32 extern "fputc"
+F fclose(file: *File) -> i32 extern "fclose"

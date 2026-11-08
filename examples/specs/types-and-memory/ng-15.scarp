@@ -1,0 +1,19 @@
+# Spec: SPEC-types-enums
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: enum, extern
+# Focus: An enum with data has no C form.
+# Pair: ok-4.scarp
+unit spec_example
+
+R Rect:
+	w: i64
+	h: i64
+
+E Shape:
+	RECT(Rect)
+	CIRCLE(i64)
+	EMPTY
+
+F area(s: Shape) -> i64 extern "area"

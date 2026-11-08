@@ -1,0 +1,11 @@
+# Spec: SPEC-float-literals
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: float, literal, type
+# Focus: An integer literal is not reinterpreted as a floating literal.
+# Pair: ok-2.scarp
+unit spec_example
+
+F one() -> f64:
+	ret 1

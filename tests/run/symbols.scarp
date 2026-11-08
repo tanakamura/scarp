@@ -1,0 +1,30 @@
+unit symbols_test
+
+T Counter = u64
+T Byte = u8
+T BytePtr = *Byte
+T CounterPtr = *Counter
+
+R Buffer:
+	data: BytePtr
+	length: Counter
+	capacity: u64
+
+C EXTRA: Counter = 3
+
+F add_extra(input: Counter) -> Counter:
+	let total: Counter = input + EXTRA
+	ret total
+
+F main() -> i64 export "main":
+	let buffer: BytePtr = malloc(sizeof(Buffer))
+	*ptrcast(*Counter, offset(ptrcast(*u8, buffer), 8)) = add_extra(39)
+	let result: u64 = *ptrcast(*Counter, offset(ptrcast(*u8, buffer), 8))
+	let callback: *fn(u64) -> u64 = &add_extra
+	free(buffer)
+	if callback == null:
+		ret 1
+	ret cvt(i64, result - 42)
+
+F malloc(bytes: u64) -> BytePtr extern "malloc"
+F free(p0: BytePtr) extern "free"

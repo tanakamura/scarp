@@ -1,0 +1,15 @@
+# Spec: SPEC-aggregate-aref
+# Kind: program
+# Expect: trap
+# Syntax: accept
+# Tags: array, aref, bounds, trap, loop
+# Focus: A loop bound one past the array leaves its index checked: the last turn traps.
+unit spec_example
+
+F main() -> i32 export "main":
+	let values: [16]u64 = zero([16]u64)
+	let i: u64 = 0
+	while i < 17:
+		values[i] = i
+		i = i + 1
+	ret 0

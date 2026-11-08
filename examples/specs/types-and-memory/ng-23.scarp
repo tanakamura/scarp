@@ -1,0 +1,10 @@
+# Spec: SPEC-types-tuples
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: tuple, void
+# Focus: An element is a complete data type, never void.
+unit spec_example
+
+F nothing(t: (void, i64)) -> i64:
+	ret t.1

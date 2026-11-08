@@ -1,0 +1,15 @@
+# Spec: SPEC-types-const
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: pointer, const, copy
+# Focus: Pointee const may not be removed implicitly when passing an argument.
+# Pair: ok-0.scarp
+unit spec_example
+
+F take(p: *i32):
+	ret
+
+F use_pointer(p: *const i32):
+	take(p)
+	ret

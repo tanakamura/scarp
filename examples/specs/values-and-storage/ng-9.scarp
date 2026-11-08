@@ -1,0 +1,14 @@
+# Spec: SPEC-values-constants
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: constant, literal, range
+# Focus: A C without a type is checked as its literal where it is used: it must fit the type the position requires.
+# Pair: ok-10.scarp
+unit spec_example
+
+C BIG = 300
+
+F narrow() -> u8:
+	let x: u8 = BIG
+	ret x

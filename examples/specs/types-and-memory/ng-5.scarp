@@ -1,0 +1,10 @@
+# Spec: SPEC-types-generics
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: generic, slice
+# Focus: An index on a slice of a type parameter needs the element size.
+unit spec_example
+
+F at[T](s: []T, i: usize) -> *T:
+	ret &s[i]

@@ -1,0 +1,152 @@
+unit
+
+# Port of bootstrap/go/frontend/abi.go: System V AMD64 classification and placement.
+
+# vabi_values is a zeroed class list of count entries.
+pub F vabi_values(mem: *Arena, count: isize) -> Vec[isize]:
+	let v: Vec[isize] = vec_new(mem, cvt(isize, sizeof(isize)))
+	let i: isize = 0
+	while i < count:
+		let z: isize = 0
+		vec_push(&v, &z)
+		i = i + 1
+	ret v
+
+pub F vabi_value_at(values: *Vec[isize], index: isize) -> isize:
+	ret values.data[index]
+
+pub F vabi_value_set(values: *Vec[isize], index: isize, value: isize):
+	values.data[index] = value
+	ret
+
+# vclassify classifies the declared type for the selected C ABI without implicit promotions.
+pub F vclassify(qualified_ty: *Type, classes: *Vec[isize], offset_value: isize):
+	let ty = unqualified(qualified_ty)
+	let kind = ty.kind
+	if kind == TYPE_SLICE:
+		vabi_value_set(classes, offset_value / 8, VABI_CLASS_INTEGER)
+		vabi_value_set(classes, offset_value / 8 + 1, VABI_CLASS_INTEGER)
+		ret
+	if kind == TYPE_RECORD && ty.enum_type:
+		let at: isize = 0
+		while at < ty.size:
+			vabi_value_set(classes, (offset_value + at) / 8, VABI_CLASS_INTEGER)
+			at = at + 8
+		ret
+	if kind == TYPE_RECORD:
+		let i: isize = 0
+		while i < ty.record_fields.len:
+			let field = ty.record_fields.data[i]
+			i = i + 1
+			vclassify(field.typ, classes, offset_value + field.offset)
+		ret
+	if kind == TYPE_ARRAY:
+		let element = unqualified(ty.target)
+		let j: isize = 0
+		while j < ty.field_count:
+			vclassify(element, classes, offset_value + j * element.size)
+			j = j + 1
+		ret
+	let chunk = offset_value / 8
+	let classification = VABI_CLASS_INTEGER
+	if kind == TYPE_F64:
+		classification = VABI_CLASS_SSE
+	if kind == TYPE_F32:
+		classification = VABI_CLASS_SSE
+	if vabi_value_at(classes, chunk) != VABI_CLASS_INTEGER:
+		vabi_value_set(classes, chunk, classification)
+	ret
+
+pub F vabi_memory(qualified_ty: *Type, offset_value: isize) -> bool:
+	let ty = unqualified(qualified_ty)
+	let size = ty.size
+	let alignment = ty.alignment
+	if size > 16 || alignment == 0:
+		ret true
+	if offset_value % alignment != 0:
+		ret true
+	let kind = ty.kind
+	if kind == TYPE_RECORD:
+		let i: isize = 0
+		while i < ty.record_fields.len:
+			let field = ty.record_fields.data[i]
+			i = i + 1
+			if vabi_memory(field.typ, offset_value + field.offset):
+				ret true
+	if kind == TYPE_ARRAY:
+		let element = unqualified(ty.target)
+		let ai: isize = 0
+		while ai < ty.field_count:
+			if vabi_memory(element, offset_value + ai * element.size):
+				ret true
+			ai = ai + 1
+	ret false
+
+# vabi is the SysV argument and result placement of a function type.
+pub F vabi(mem: *Arena, qualified_ft: *Type) -> *VABIPlan:
+	let ft = unqualified(qualified_ft)
+	let plan = ptrcast(*VABIPlan, arena_alloc(mem, sizeof(VABIPlan)))
+	plan.arguments = vec_new(mem, cvt(isize, sizeof(*VABILocation)))
+	plan.result_classes = vabi_values(mem, 2)
+	let result = unqualified(ft.result)
+	let gp: isize = 0
+	let fp: isize = 0
+	let stack_bytes: isize = 0
+	let stack_alignment: isize = 16
+	plan.result_by_ref = VABI_RESULT_DIRECT
+	plan.stack_bytes = 0
+	if result.kind != TYPE_VOID && vabi_memory(result, 0):
+		gp = 1
+		plan.result_by_ref = VABI_RESULT_INDIRECT
+	if plan.result_by_ref == VABI_RESULT_DIRECT && result.kind != TYPE_VOID:
+		vclassify(result, &plan.result_classes, 0)
+	let pi: isize = 0
+	while pi < ft.parameters.len:
+		let ty = unqualified(ft.parameters.data[pi])
+		pi = pi + 1
+		let location = ptrcast(*VABILocation, arena_alloc(mem, sizeof(VABILocation)))
+		location.is_stack = VABI_REGISTER
+		location.stack_offset = 0
+		location.typ = ty
+		location.registers = vec_new(mem, cvt(isize, sizeof(isize)))
+		vec_push(&plan.arguments, &location)
+		let size = ty.size
+		let classes = vabi_values(mem, (size + 7) / 8)
+		let use_stack = vabi_memory(ty, 0)
+		let need_gp: isize = 0
+		let need_fp: isize = 0
+		if !use_stack:
+			vclassify(ty, &classes, 0)
+			let ci: isize = 0
+			while ci < (size + 7) / 8:
+				if vabi_value_at(&classes, ci) == VABI_CLASS_INTEGER:
+					need_gp = need_gp + 1
+				if vabi_value_at(&classes, ci) == VABI_CLASS_SSE:
+					need_fp = need_fp + 1
+				ci = ci + 1
+			use_stack = gp + need_gp > 6 || fp + need_fp > 8
+		if use_stack:
+			let argument_alignment = ty.alignment
+			if argument_alignment < 8:
+				argument_alignment = 8
+			if argument_alignment > stack_alignment:
+				stack_alignment = argument_alignment
+			stack_bytes = inline alignTo(stack_bytes, argument_alignment)
+			location.is_stack = VABI_STACK
+			location.stack_offset = stack_bytes
+			stack_bytes = stack_bytes + inline alignTo(size, 8)
+		else:
+			let cj: isize = 0
+			while cj < (size + 7) / 8:
+				let reg: isize = 0
+				if vabi_value_at(&classes, cj) == VABI_CLASS_INTEGER:
+					gp = gp + 1
+					reg = gp
+				if vabi_value_at(&classes, cj) == VABI_CLASS_SSE:
+					reg = fp + VABI_FP_REGISTER_BASE
+					fp = fp + 1
+				vec_push(&location.registers, &reg)
+				cj = cj + 1
+	plan.stack_align = stack_alignment
+	plan.stack_bytes = inline alignTo(stack_bytes, stack_alignment)
+	ret plan

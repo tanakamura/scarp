@@ -1,0 +1,12 @@
+# Spec: SPEC-types-tuples
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: tuple, inference, float
+# Focus: Without a tuple type from its position, a float literal element has no type.
+# Pair: ok-9.scarp
+unit spec_example
+
+F point() -> f64:
+	let p = (1.5, 2.5)
+	ret p.0

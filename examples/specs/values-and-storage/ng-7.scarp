@@ -1,0 +1,11 @@
+# Spec: SPEC-values-results
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: view, prefix, literal
+# Focus: Suppressing a literal does not supply the view required for initialization.
+unit spec_example
+
+F main() -> i32 export "main":
+	let n: i32 = ^42
+	ret n

@@ -1,0 +1,19 @@
+# Spec: SPEC-memory-sharing
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: memory, fence, keyword, name
+# Focus: rmb, wmb and mb are statements wherever a statement stands; elsewhere the words are ordinary names.
+unit spec_example
+
+F main() -> i32 export "main":
+	let mb: i64 = 1
+	let wmb: i64 = 2
+	rmb
+	if mb + wmb == 3:
+		wmb
+		mb = 5
+	while mb > 0:
+		mb
+		mb = mb - 1
+	ret cvt(i32, mb)

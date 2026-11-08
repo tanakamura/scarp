@@ -1,0 +1,14 @@
+# Spec: SPEC-aggregate-fields
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: field, value
+# Focus: A value field can be returned directly.
+unit spec_example
+
+R Pair:
+	f: i32
+
+F main() -> i32 export "main":
+	let value: Pair = Pair{f: 42}
+	ret cvt(i32, value.f - 42)

@@ -1,0 +1,14 @@
+# Spec: SPEC-values-access
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: storage, view, set, prefix
+# Focus: Save a storage view with dollar and use it with caret.
+# Pair: ng-3.scarp
+unit spec_example
+
+F main() -> i32 export "main":
+	let n: i32 = 0
+	let target: ^storage i32 = $n
+	^target = 42
+	ret cvt(i32, n - 42)

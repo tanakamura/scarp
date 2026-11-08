@@ -1,0 +1,12 @@
+# Spec: SPEC-memory-pointers
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: pointer, ptrcast, string
+# Focus: ptrcast accepts the string data pointer, not its slice descriptor.
+# Pair: ng-0.scarp
+unit spec_example
+
+F main() -> i32 export "main":
+	let p: *const char = ptrcast(*const char, "abc".data)
+	ret cvt(i32, cvt(i32, *p) - 97)

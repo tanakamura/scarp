@@ -1,0 +1,19 @@
+# Spec: SPEC-module-visibility
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: module, mod, source, use, pub, visibility, path
+# Focus: Exercise the module rows in the first-page guide: files, pub boundary, paths and use.
+unit modules
+
+mod store
+use store::Counter
+
+F base() -> i32:
+	ret 40
+
+F main() -> i32 export "main":
+	let c: Counter = zero(Counter)
+	store::bump(&c)
+	store::bump(&c)
+	ret cvt(i32, c.count - 42)

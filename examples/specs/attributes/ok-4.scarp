@@ -1,0 +1,23 @@
+# Spec: SPEC-attribute-inline
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: inline, attribute, scope, module, private, hygiene
+# Focus: Names in an inline body resolve where the callee is defined: its module's private names, never the caller's locals of the same names.
+# Pair: ng-1.scarp
+unit spec_example
+
+mod inl_lib
+use inl_lib::scaled
+C FACTOR: i64 = 1000
+
+F main() -> i32 export "main":
+	let base: i64 = 1
+	let factor: i64 = 7
+	if inline scaled(2) != 2 * 3 + 10:
+		ret 1
+	if inline inl_lib::scaled(base) != 13:
+		ret 2
+	if base != 1 || factor != 7:
+		ret 3
+	ret 0

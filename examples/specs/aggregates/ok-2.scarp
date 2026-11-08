@@ -1,0 +1,13 @@
+# Spec: SPEC-aggregate-aref
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: pointer, aref, i64
+# Focus: Pointer indexing requires an i64 index.
+unit spec_example
+
+F main() -> i32 export "main":
+	let n: i32 = 42
+	let p: *i32 = &n
+	let index: i64 = 0
+	ret cvt(i32, p[index] - 42)

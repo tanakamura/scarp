@@ -1,0 +1,273 @@
+unit
+
+# static_if (docs/language_spec/modules.md#spec-static-if): the condition is a bool constant over integer
+# constants, and each name in it is a C without a type. At item position the chosen branch is read in
+# place of the static_if (vload_static_if); at statement position its statements stand in the enclosing
+# block (checker.scarp vcheck_static_stmt). A branch not chosen is not read or checked.
+
+# StaticEnv is where a condition is evaluated: the program and the module the names resolve in, and at
+# statement position the function whose locals shadow them (fc is null at item position).
+pub R StaticEnv:
+	context: *VProgram
+	owner: *VModule
+	fc: *VCheckContext
+
+# SVal is the value of a condition part: a bool (is_bool, truth) or an integer (number).
+pub R SVal:
+	is_bool: bool
+	truth: bool
+	number: I128
+
+# static_top is the scope of the branch being read in owner, 0 outside every branch.
+pub F static_top(owner: *VModule) -> isize:
+	ret owner.scopes.data[owner.scopes.len - 1]
+
+# static_visible reports whether a scope is read in owner now: the top level, or a branch being read.
+pub F static_visible(owner: *VModule, scope: isize) -> bool:
+	if scope == 0:
+		ret true
+	let i: isize = 0
+	while i < owner.scopes.len:
+		if owner.scopes.data[i] == scope:
+			ret true
+		i = i + 1
+	ret false
+
+# module_is_within reports whether m is owner or one of its ancestors.
+pub F module_is_within(owner: *VModule, m: *VModule) -> bool:
+	let cursor = owner
+	while cursor != null:
+		if cursor == m:
+			ret true
+		cursor = cursor.parent
+	ret false
+
+# static_path_visible reports whether a constant named from owner is read whenever the static_if is.
+# In owner it must be declared in a branch being read. Through a module it must be declared at the top
+# of its module, and every module on the way down from the common ancestor is a mod of owner read now.
+pub F static_path_visible(owner: *VModule, constant: *VConstant) -> bool:
+	if constant.owner == owner:
+		ret static_visible(owner, constant.scope)
+	if constant.scope != 0:
+		ret false
+	let m = constant.owner
+	while m != null && !module_is_within(owner, m):
+		if m.scope != 0 && (m.parent != owner || !static_visible(owner, m.scope)):
+			ret false
+		m = m.parent
+	ret true
+
+# static_import_visible reports whether the use alias that starts path, if one does, is read in owner
+# whenever the static_if is.
+pub F static_import_visible(owner: *VModule, path: Str) -> bool:
+	let first = path
+	let at = str_index(path, "::")
+	if at >= 0:
+		first = str_sub(path, 0, at)
+	let k: isize = 0
+	while k < owner.imports.len:
+		let imported = owner.imports.data[k]
+		if str_eq(imported.alias, first) && !static_visible(owner, imported.scope):
+			ret false
+		k = k + 1
+	ret true
+
+# untyped_value is the integer a C without a type stands for: its literal.
+pub F untyped_value(context: *VProgram, constant: *VConstant, out: *I128) -> Err:
+	ret vparse_integer(context, constant.initializer, out)
+
+# static_unusable reports a name in a condition that is not a C without a type the static_if can use.
+pub F static_unusable(context: *VProgram, token: *Token, fc: *VCheckContext) -> Err:
+	let where = "outside a function"
+	if fc != null:
+		where = "inside a function"
+	ret vf_fail(context, token, 501, str_cat(context.lasting, token.data, str_cat3(context.lasting, " is not a C without a type that this static_if can use: ", where, " a condition uses C NAME = 1 constants visible here and read whenever the static_if is, not ones read in a static_if branch [SPEC-static-if]")))
+
+# static_name is the value of a name in a condition: a C without a type, visible from the position.
+pub F static_name(env: *StaticEnv, token: *Token, out: *I128) -> Err:
+	let context = env.context
+	if env.fc != null:
+		let local: *VLocal = null
+		let el = vlocal_find(env.fc, token, &local)
+		if err_is(el):
+			ret el
+		if local != null:
+			ret static_unusable(context, token, env.fc)
+	let found: *VDeclaration = null
+	let before = context.diagnostics.len
+	let ef = vfindpath(context, env.owner, token.data, VSPACE_VALUE, token, &found)
+	if err_is(ef):
+		# a path that is not visible from here is not usable either; its own diagnostic is not reported
+		context.diagnostics.len = before
+		ret static_unusable(context, token, env.fc)
+	if found == null:
+		ret vunknown(context, token.data, token, "unknown name")
+	vreference(context, token, found)
+	if found.value == null || found.value.kind != VDECL_CONSTANT || !found.value.constant.untyped:
+		ret static_unusable(context, token, env.fc)
+	let constant = found.value.constant
+	if env.fc == null && (!static_path_visible(env.owner, constant) || !static_import_visible(env.owner, token.data)):
+		ret static_unusable(context, token, env.fc)
+	ret untyped_value(context, constant, out)
+
+# static_int_op folds an integer operator over two condition values, as vconst_int does.
+pub F static_int_op(context: *VProgram, token: *Token, op: isize, l: I128, r: I128, out: *I128) -> Err:
+	let v = zero(I128)
+	if op == OP_ADD:
+		v = i128_add(l, r)
+	elif op == OP_SUB:
+		v = i128_sub(l, r)
+	elif op == OP_MUL:
+		v = i128_from_i64(cvt(i64, i128_wrap_mul(l, r)))
+	elif op == OP_DIV || op == OP_REM:
+		if i128_sign(r) == 0:
+			ret vf_fail(context, token, 501, "static_if condition divides by zero [SPEC-static-if]")
+		if op == OP_DIV:
+			v = i128_quo(l, r)
+		else:
+			v = i128_rem(l, r)
+	elif op == OP_AND:
+		v = i128_and(l, r)
+	elif op == OP_OR:
+		v = i128_or(l, r)
+	elif op == OP_XOR:
+		v = i128_xor(l, r)
+	elif op == OP_SHL || op == OP_SHR:
+		if i128_is_neg(r):
+			ret vf_fail(context, token, 501, "shift count must be unsigned [SPEC-static-if]")
+		let count = r.lo % 64
+		if op == OP_SHL:
+			v = i128_shl(l, count)
+		else:
+			v = i128_sar(l, count)
+	else:
+		ret vf_fail(context, token, 205, "static_if conditions take only + - * / % & | ^ << >> over integers [SPEC-static-if]")
+	*out = i128_wrap64(v)
+	ret err_none()
+
+# static_eval evaluates a condition part: bool and integer constants, their comparisons, && || !, and
+# integer operators (SPEC-static-if).
+pub F static_eval(env: *StaticEnv, e: AstExpr, out: *SVal) -> Err:
+	let context = env.context
+	match e:
+		case AstExpr::LIT(x):
+			if x.kind == LIT_TRUE || x.kind == LIT_FALSE:
+				*out = SVal{is_bool: true, truth: x.kind == LIT_TRUE, number: zero(I128)}
+				ret err_none()
+			if x.kind == LIT_INT:
+				let v = zero(I128)
+				let ev = vparse_integer(context, x.token, &v)
+				if err_is(ev):
+					ret ev
+				*out = SVal{is_bool: false, truth: false, number: v}
+				ret err_none()
+			ret vf_fail(context, x.token, 205, "a static_if condition takes bool and integer constants [SPEC-static-if]")
+		case AstExpr::NAME(x):
+			let v2 = zero(I128)
+			let en = static_name(env, x.token, &v2)
+			if err_is(en):
+				ret en
+			*out = SVal{is_bool: false, truth: false, number: v2}
+			ret err_none()
+		case AstExpr::UNARY(x):
+			let inner = zero(SVal)
+			let ei = static_eval(env, x.operand, &inner)
+			if err_is(ei):
+				ret ei
+			if x.op == UNOP_NOT:
+				if !inner.is_bool:
+					ret vf_fail(context, x.token, 205, "! takes a bool constant [SPEC-static-if]")
+				*out = SVal{is_bool: true, truth: !inner.truth, number: zero(I128)}
+				ret err_none()
+			if inner.is_bool:
+				ret vf_fail(context, x.token, 205, "- and ~ take integer constants [SPEC-static-if]")
+			if x.op == UNOP_NEG:
+				*out = SVal{is_bool: false, truth: false, number: i128_wrap64(i128_neg(inner.number))}
+			else:
+				*out = SVal{is_bool: false, truth: false, number: i128_wrap64(i128_not(inner.number))}
+			ret err_none()
+		case AstExpr::BINARY(x):
+			let l = zero(SVal)
+			let r = zero(SVal)
+			let el = static_eval(env, x.lhs, &l)
+			if err_is(el):
+				ret el
+			let er = static_eval(env, x.rhs, &r)
+			if err_is(er):
+				ret er
+			if x.op == OP_LAND || x.op == OP_LOR:
+				if !l.is_bool || !r.is_bool:
+					ret vf_fail(context, x.token, 205, "&& and || take bool constants [SPEC-static-if]")
+				let both = l.truth && r.truth
+				if x.op == OP_LOR:
+					both = l.truth || r.truth
+				*out = SVal{is_bool: true, truth: both, number: zero(I128)}
+				ret err_none()
+			if l.is_bool || r.is_bool:
+				ret vf_fail(context, x.token, 205, "this operator takes integer constants [SPEC-static-if]")
+			if x.op >= OP_EQ && x.op <= OP_GE:
+				let c = i128_cmp(l.number, r.number)
+				let t = false
+				if x.op == OP_EQ:
+					t = c == 0
+				elif x.op == OP_NE:
+					t = c != 0
+				elif x.op == OP_LT:
+					t = c < 0
+				elif x.op == OP_LE:
+					t = c <= 0
+				elif x.op == OP_GT:
+					t = c > 0
+				else:
+					t = c >= 0
+				*out = SVal{is_bool: true, truth: t, number: zero(I128)}
+				ret err_none()
+			let v = zero(I128)
+			let eo = static_int_op(context, x.token, x.op, l.number, r.number, &v)
+			if err_is(eo):
+				ret eo
+			*out = SVal{is_bool: false, truth: false, number: v}
+			ret err_none()
+		else:
+			ret vf_fail(context, expr_token(e), 205, "a static_if condition takes bool and integer constants [SPEC-static-if]")
+
+# static_cond evaluates a static_if condition: it must be a bool constant.
+pub F static_cond(mem: *Arena, env: *StaticEnv, e: AstExpr, out: *bool) -> Err:
+	let v = zero(SVal)
+	let ev = static_eval(env, e, &v)
+	if err_is(ev):
+		ret ev
+	if !v.is_bool:
+		let shown = "X"
+		match e:
+			case AstExpr::NAME(x):
+				shown = x.token.data
+			else:
+				shown = "X"
+		ret vf_fail(env.context, expr_token(e), 501, str_cat3(mem, "a static_if condition is a bool constant; compare the integer, as in ", shown, " != 0 [SPEC-static-if]"))
+	*out = v.truth
+	ret err_none()
+
+# vload_static_if reads a static_if at item position: the items of the chosen branch are read in place.
+pub F vload_static_if(context: *VProgram, owner: *VModule, d: *StaticIfItems, loader: *Loader) -> Err:
+	let env = StaticEnv{context: context, owner: owner, fc: null}
+	let truth = false
+	d.chosen = 0
+	let e = static_cond(context.lasting, &env, d.cond, &truth)
+	if err_is(e):
+		ret e
+	if truth:
+		d.chosen = 1
+		ret vload_branch(context, owner, &d.then_items, loader)
+	if d.has_else:
+		d.chosen = 2
+		ret vload_branch(context, owner, &d.else_items, loader)
+	ret err_none()
+
+# vload_branch reads the items of a chosen branch with its scope on the stack of owner.
+pub F vload_branch(context: *VProgram, owner: *VModule, items: *Vec[AstDecl], loader: *Loader) -> Err:
+	context.scope_serial = context.scope_serial + 1
+	inline vec_push_isize(&owner.scopes, context.scope_serial)
+	let e = vload_items(context, owner, items, loader)
+	owner.scopes.len = owner.scopes.len - 1
+	ret e

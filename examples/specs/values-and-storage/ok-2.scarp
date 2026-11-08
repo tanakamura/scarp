@@ -1,0 +1,15 @@
+# Spec: SPEC-values-results
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: view, prefix, parameter
+# Focus: Suppress the extra automatic view on a view parameter.
+# Pair: ng-2.scarp
+unit spec_example
+
+F read(v: ^i32) -> i32:
+	ret cvt(i32, ^v + 0)
+
+F main() -> i32 export "main":
+	let n: i32 = 42
+	ret cvt(i32, read($@n) - 42)

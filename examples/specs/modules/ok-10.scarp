@@ -1,0 +1,20 @@
+# Spec: SPEC-static-if
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: static_if, conditional, statement, scope, let
+# Focus: At statement position the chosen statements stand in the enclosing block, so a let in them is visible after the static_if; a branch not chosen is not checked.
+unit spec_example
+
+C LEVEL = 2
+
+F main() -> i32 export "main":
+	static_if LEVEL >= 2:
+		let size: i32 = 4096
+	else:
+		let size: i32 = 64
+	static_if false:
+		not_declared_anywhere(1.5, size.field)
+	if size != 4096:
+		ret 1
+	ret 0

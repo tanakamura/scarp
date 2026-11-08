@@ -1,0 +1,15 @@
+# Spec: SPEC-module-visibility
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: module, private, root, visibility
+# Focus: A descendant may access a private ancestor declaration through root.
+unit spec_example
+
+mod ancestor
+
+F secret() -> i32:
+	ret 42
+
+F main() -> i32 export "main":
+	ret cvt(i32, ancestor::read_root() - 42)

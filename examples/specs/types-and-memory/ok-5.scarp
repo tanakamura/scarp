@@ -1,0 +1,31 @@
+# Spec: SPEC-types-enums
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: enum, layout, sizeof
+# Focus: An enum holds a usize tag and every datum at one offset rounded to the largest data alignment.
+# Pair: ng-10.scarp
+unit spec_example
+
+E Color:
+	RED
+
+R Wide attr(align(32)):
+	x: u64
+
+E Small:
+	A(u8)
+	B(u64)
+
+E Big:
+	A(Wide)
+	B
+
+F main() -> i32 export "main":
+	if sizeof(Color) != 8 || alignof(Color) != 8:
+		ret 1
+	if sizeof(Small) != 16 || alignof(Small) != 8:
+		ret 2
+	if sizeof(Big) != 64 || alignof(Big) != 32:
+		ret 3
+	ret 0

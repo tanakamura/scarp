@@ -1,0 +1,15 @@
+# Spec: SPEC-static-if
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: static_if, conditional, statement, let
+# Focus: The lets of a branch that is not chosen do not exist.
+# Pair: ok-10.scarp
+unit spec_example
+
+C LEVEL = 1
+
+F f() -> i32:
+	static_if LEVEL >= 2:
+		let size: i32 = 4096
+	ret size

@@ -1,0 +1,20 @@
+# Spec: SPEC-symbol-data
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: data, global, export, linkage, extern
+# Focus: export makes a V the program defines a C data object under its symbol; C reads and writes the same storage.
+# Companion: data.c
+unit spec_example
+
+V counter: i64 = 5 export "spec_counter"
+V table: [3]i32 export "spec_table"
+F spec_bump(by: i64) -> i64 extern "spec_bump"
+
+F main() -> i32 export "main":
+	table[2] = 7
+	if spec_bump(10) != 15 + 7:
+		ret 1
+	if counter != 15:
+		ret 2
+	ret 0

@@ -1,0 +1,11 @@
+# Spec: SPEC-types-generics
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: generic, recursion, layout
+# Focus: An instance held by value in an instance of the same record has no layout, though each level has a new argument.
+# Pair: ok-3.scarp
+unit spec_example
+
+R Box[T]:
+	inner: Box[*T]

@@ -1,0 +1,12 @@
+# Spec: SPEC-aggregate-aref
+# Kind: program
+# Expect: trap
+# Syntax: accept
+# Tags: slice, aref, bounds, trap
+# Focus: A slice index equal to len requires a runtime trap.
+unit spec_example
+
+F main() -> i32 export "main":
+	let values: []i32 = []i32{42}
+	let invalid: i32 = values[1]
+	ret 0

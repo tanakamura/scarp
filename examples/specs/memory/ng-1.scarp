@@ -1,0 +1,11 @@
+# Spec: SPEC-memory-pointers
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: pointer, cvt, integer
+# Focus: A pointer converts only to usize, never to a narrower integer.
+# Pair: ok-8.scarp
+unit spec_example
+
+F low(p: *u8) -> u32:
+	ret cvt(u32, p)

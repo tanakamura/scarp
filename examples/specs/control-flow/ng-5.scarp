@@ -1,0 +1,15 @@
+# Spec: SPEC-flow-defer
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: defer, while, continue
+# Focus: continue in a defer body needs a while inside the body.
+unit spec_example
+
+F main() -> i32 export "main":
+	let i: i64 = 0
+	while i < 3:
+		i = i + 1
+		defer:
+			continue
+	ret 0

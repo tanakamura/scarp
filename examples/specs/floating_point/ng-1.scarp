@@ -1,0 +1,12 @@
+# Spec: SPEC-float-conversions
+# Kind: program
+# Expect: trap
+# Syntax: accept
+# Tags: float, cvt, rounding, trap
+# Focus: Rounding -0.5 downward gives -1, which cannot fit u8.
+# Pair: ok-1.scarp
+unit spec_example
+
+F main() -> i32 export "main":
+	let invalid: u8 = cvt(u8, cvt(f64, -0.5), rdn)
+	ret 0

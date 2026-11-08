@@ -1,0 +1,16 @@
+# Spec: SPEC-aggregate-subslice
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: slice, subslice, copy
+# Focus: Subslice is half-open and shares element storage.
+# Pair: ng-7.scarp
+unit spec_example
+
+F main() -> i32 export "main":
+	let values: []i32 = []i32{10, 20, 30}
+	let middle: []i32 = subslice(values, 1, 2)
+	middle[0] = 42
+	if middle.len != 1:
+		ret 1
+	ret cvt(i32, values[1] - 42)

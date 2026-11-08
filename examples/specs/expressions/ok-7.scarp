@@ -1,0 +1,19 @@
+# Spec: SPEC-expression-evaluation
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: evaluation-order, argument, copy
+# Focus: Copy an earlier scalar argument before evaluating a later argument with side effects.
+unit spec_example
+
+F mutate(p: *i32) -> i32:
+	*p = 99
+	ret 2
+
+F sum(a: i32, b: i32) -> i32:
+	ret cvt(i32, a + b)
+
+F main() -> i32 export "main":
+	let n: i32 = 1
+	let result: i32 = sum(n, mutate(&n))
+	ret cvt(i32, result - 3)

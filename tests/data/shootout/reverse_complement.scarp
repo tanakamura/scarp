@@ -1,0 +1,132 @@
+# Reverse-complement (Computer Language Benchmarks Game), one thread, on fasta output made in memory instead of
+# stdin: each sequence reverse-complemented, 60 per line.
+unit reverse_complement
+
+C N: i64 = 1000000
+C IM: u64 = 139968
+C IA: u64 = 3877
+C IC: u64 = 29573
+C LINE: i64 = 60
+
+F gen_random(last: *u64, max: f64) -> f64:
+	*last = (*last * IA + IC) % IM
+	ret max * cvt(f64, *last) / cvt(f64, IM)
+
+F text(out: *u8, at: i64, s: []const char) -> i64:
+	memcpy(ptrcast(*void, offset(out, at)), ptrcast(*void, s.data), s.len)
+	ret at + cvt(i64, s.len)
+
+F repeat_fasta(out: *u8, start: i64, s: []const char, n: i64) -> i64:
+	let at: i64 = start
+	let len: u64 = s.len
+	let pos: u64 = 0
+	let column: i64 = 0
+	let i: i64 = 0
+	while i < n:
+		out[at] = cvt(u8, s[pos])
+		at = at + 1
+		pos = pos + 1
+		if pos == len:
+			pos = 0
+		column = column + 1
+		if column == LINE || i == n - 1:
+			out[at] = 10
+			at = at + 1
+			column = 0
+		i = i + 1
+	ret at
+
+F random_fasta(out: *u8, start: i64, last: *u64, codes: []const char, probability: []f64, n: i64) -> i64:
+	let count: u64 = probability.len
+	let cumulative: [16]f64 = zero([16]f64)
+	let sum: f64 = 0.0
+	let c: u64 = 0
+	while c < count:
+		sum = sum + probability[c]
+		cumulative[c] = sum
+		c = c + 1
+	let at: i64 = start
+	let column: i64 = 0
+	let i: i64 = 0
+	while i < n:
+		let r: f64 = gen_random(last, 1.0)
+		let k: u64 = 0
+		while k < count - 1 && r >= cumulative[k]:
+			k = k + 1
+		out[at] = cvt(u8, codes[k])
+		at = at + 1
+		column = column + 1
+		if column == LINE || i == n - 1:
+			out[at] = 10
+			at = at + 1
+			column = 0
+		i = i + 1
+	ret at
+
+F emit(out: *u8, start: i64, seq: *u8, n: i64, complement: *u8) -> i64:
+	let at: i64 = start
+	let column: i64 = 0
+	let i: i64 = n - 1
+	while i >= 0:
+		out[at] = complement[cvt(i64, seq[i])]
+		at = at + 1
+		column = column + 1
+		if column == LINE || i == 0:
+			out[at] = 10
+			at = at + 1
+			column = 0
+		i = i - 1
+	ret at
+
+F main() -> i32 export "main":
+	let iub: []f64 = []f64{0.27, 0.12, 0.12, 0.27, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02}
+	let homo: []f64 = []f64{0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008}
+	let size: usize = cvt(usize, 12 * N + 4096)
+	let input: *u8 = ptrcast(*u8, malloc(size))
+	let seq: *u8 = ptrcast(*u8, malloc(size))
+	let out: *u8 = ptrcast(*u8, malloc(size))
+	let last: u64 = 42
+	let len: i64 = text(input, 0, ">ONE Homo sapiens alu\n")
+	len = repeat_fasta(input, len, "GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGGGAGGCCGAGGCGGGCGGATCACCTGAGGTCAGGAGTTCGAGACCAGCCTGGCCAACATGGTGAAACCCCGTCTCTACTAAAAATACAAAAATTAGCCGGGCGTGGTGGCGCGCGCCTGTAATCCCAGCTACTCGGGAGGCTGAGGCAGGAGAATCGCTTGAACCCGGGAGGCGGAGGTTGCAGTGAGCCGAGATCGCGCCACTGCACTCCAGCCTGGGCGACAGAGCGAGACTCCGTCTCAAAAA", 2 * N)
+	len = text(input, len, ">TWO IUB ambiguity codes\n")
+	len = random_fasta(input, len, &last, "acgtBDHKMNRSVWY", iub, 3 * N)
+	len = text(input, len, ">THREE Homo sapiens frequency\n")
+	len = random_fasta(input, len, &last, "acgt", homo, 5 * N)
+	let complement: [256]u8 = zero([256]u8)
+	let b: u64 = 0
+	while b < 256:
+		complement[b] = cvt(u8, b)
+		b = b + 1
+	let from = "ACBDGHKMNSRUTWVYacbdghkmnsrutwvy"
+	let to = "TGVHCDMKNSYAAWBRTGVHCDMKNSYAAWBR"
+	b = 0
+	while b < from.len:
+		complement[cvt(u64, cvt(u8, from[b]))] = cvt(u8, to[b])
+		b = b + 1
+	let at: i64 = 0
+	let n: i64 = 0
+	let i: i64 = 0
+	while i < len:
+		let end: i64 = i
+		while input[end] != 10:
+			end = end + 1
+		if input[i] == 62:
+			at = emit(out, at, seq, n, &complement[0])
+			n = 0
+			memcpy(ptrcast(*void, offset(out, at)), ptrcast(*void, offset(input, i)), cvt(usize, end + 1 - i))
+			at = at + end + 1 - i
+		else:
+			memcpy(ptrcast(*void, offset(seq, n)), ptrcast(*void, offset(input, i)), cvt(usize, end - i))
+			n = n + end - i
+		i = end + 1
+	at = emit(out, at, seq, n, &complement[0])
+	write(1, ptrcast(*void, out), cvt(usize, at))
+	free(ptrcast(*void, input))
+	free(ptrcast(*void, seq))
+	free(ptrcast(*void, out))
+	ret 0
+
+F memcpy(target: *void, source: *void, count: usize) -> *void extern "memcpy"
+F malloc(bytes: usize) -> *void extern "malloc"
+F free(memory: *void) extern "free"
+F write(fd: i32, data: *void, count: usize) -> i64 extern "write"

@@ -1,0 +1,81 @@
+# Word-frequency (Great Computer Language Shootout's wordfreq), on words made in memory: an open-addressing table
+# of byte strings with FNV-1a hashes and memcmp.
+unit word_freq
+
+C WORDS: i64 = 2000000
+C BITS: u64 = 20
+C CAPACITY: i64 = 1048576
+
+R Entry:
+	hash: u64
+	start: i64
+	len: i64
+	count: i64
+
+F main() -> i32 export "main":
+	let text: *u8 = ptrcast(*u8, malloc(cvt(usize, WORDS * 8)))
+	let starts: *i64 = ptrcast(*i64, malloc(cvt(usize, WORDS) * sizeof(i64)))
+	let lens: *i64 = ptrcast(*i64, malloc(cvt(usize, WORDS) * sizeof(i64)))
+	let state: u64 = 88172645463325252
+	let at: i64 = 0
+	let w: i64 = 0
+	while w < WORDS:
+		state = state ^ state << 13
+		state = state ^ state >> 7
+		state = state ^ state << 17
+		let len: i64 = 1 + cvt(i64, state % 5)
+		starts[w] = at
+		lens[w] = len
+		let i: i64 = 0
+		while i < len:
+			# 97 is a.
+			text[at] = cvt(u8, 97 + state >> cvt(u64, 8 + 3 * i) & 7)
+			at = at + 1
+			i = i + 1
+		w = w + 1
+	let table: *Entry = ptrcast(*Entry, calloc(cvt(usize, CAPACITY), sizeof(Entry)))
+	let distinct: i64 = 0
+	w = 0
+	while w < WORDS:
+		let word: *u8 = offset(text, starts[w])
+		let len: i64 = lens[w]
+		let hash: u64 = 14695981039346656037
+		let i: i64 = 0
+		while i < len:
+			hash = (hash ^ cvt(u64, word[i])) * 1099511628211
+			i = i + 1
+		let h: i64 = cvt(i64, hash >> (64 - BITS))
+		while true:
+			let e: *Entry = &table[h]
+			if e.count == 0:
+				e.hash = hash
+				e.start = starts[w]
+				e.len = len
+				e.count = 1
+				distinct = distinct + 1
+				break
+			if e.hash == hash && e.len == len && memcmp(ptrcast(*void, offset(text, e.start)), ptrcast(*void, word), cvt(usize, len)) == 0:
+				e.count = e.count + 1
+				break
+			h = (h + 1) & (CAPACITY - 1)
+		w = w + 1
+	let most: i64 = 0
+	let checksum: i64 = 0
+	let h: i64 = 0
+	while h < CAPACITY:
+		if table[h].count > most:
+			most = table[h].count
+		checksum = checksum + table[h].count * table[h].len
+		h = h + 1
+	printf("%lld %lld %lld\n\0".data, distinct, most, checksum)
+	free(ptrcast(*void, table))
+	free(ptrcast(*void, text))
+	free(ptrcast(*void, starts))
+	free(ptrcast(*void, lens))
+	ret 0
+
+F printf(format: *const char, ...) -> i32 extern "printf"
+F memcmp(a: *void, b: *void, count: usize) -> i32 extern "memcmp"
+F malloc(bytes: usize) -> *void extern "malloc"
+F calloc(count: usize, size: usize) -> *void extern "calloc"
+F free(memory: *void) extern "free"

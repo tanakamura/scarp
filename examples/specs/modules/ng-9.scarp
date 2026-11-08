@@ -1,0 +1,15 @@
+# Spec: SPEC-static-if
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: static_if, conditional, constant, order
+# Focus: An item-position condition cannot use a C declared in another static_if branch.
+# Pair: ok-8.scarp
+unit spec_example
+
+static_if true:
+	C INNER = 3
+
+static_if INNER == 3:
+	F inner() -> i32:
+		ret 3

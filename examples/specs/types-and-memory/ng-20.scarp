@@ -1,0 +1,11 @@
+# Spec: SPEC-types-tuples
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: tuple, generic
+# Focus: A tuple cannot hold a type parameter by value.
+# Pair: ok-11.scarp
+unit spec_example
+
+F second[T](t: (T, i64)) -> i64:
+	ret t.1

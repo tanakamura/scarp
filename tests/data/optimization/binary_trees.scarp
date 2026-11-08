@@ -1,0 +1,65 @@
+# Binary trees (Computer Language Benchmarks Game) with malloc/free; prints the check sums.
+unit binary_trees
+
+R Node:
+	left: *Node
+	right: *Node
+
+C MAX_DEPTH: u64 = 17
+C MIN_DEPTH: u64 = 4
+
+F main() -> i32 export "main":
+	print_u64(check(build(MAX_DEPTH + 1), true))
+	let long_lived: *Node = build(MAX_DEPTH)
+	let depth: u64 = MIN_DEPTH
+	while depth <= MAX_DEPTH:
+		let iterations: u64 = 1 << (MAX_DEPTH - depth + MIN_DEPTH)
+		let total: u64 = 0
+		let i: u64 = 0
+		while i < iterations:
+			total = total + check(build(depth), true)
+			i = i + 1
+		print_u64(total)
+		depth = depth + 2
+	print_u64(check(long_lived, true))
+	ret 0
+
+F build(depth: u64) -> *Node:
+	let node: *Node = ptrcast(*Node, malloc(sizeof(Node)))
+	if depth == 0:
+		node.left = null
+		node.right = null
+	else:
+		node.left = build(depth - 1)
+		node.right = build(depth - 1)
+	ret node
+
+# Count the nodes under NODE; RELEASE frees them on the way out.
+F check(node: *Node, release: bool) -> u64:
+	let count: u64 = 1
+	let left: *Node = node.left
+	if left != null:
+		count = count + (check(left, release) + check(node.right, release))
+	if release:
+		free(ptrcast(*void, node))
+	ret count
+
+# Write VALUE in decimal followed by a newline.
+F print_u64(value: u64):
+	let digits: [24]u8 = zero([24]u8)
+	let at: u64 = 23
+	digits[23] = 10
+	let rest: u64 = value
+	at = at - 1
+	digits[at] = cvt(u8, 48 + rest % 10)
+	rest = rest / 10
+	while rest != 0:
+		at = at - 1
+		digits[at] = cvt(u8, 48 + rest % 10)
+		rest = rest / 10
+	write(1, ptrcast(*void, &digits[at]), 24 - at)
+	ret
+
+F malloc(bytes: usize) -> *void extern "malloc"
+F free(memory: *void) extern "free"
+F write(fd: i32, data: *void, count: usize) -> i64 extern "write"

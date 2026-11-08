@@ -1,0 +1,14 @@
+# Spec: SPEC-flow-reachability
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: if, reachability, ret, constant
+# Focus: A named true constant is not a literal condition for CFG edge pruning.
+# Pair: ok-3.scarp
+unit spec_example
+
+C YES: bool = true
+
+F value() -> i32:
+	if YES:
+		ret 42

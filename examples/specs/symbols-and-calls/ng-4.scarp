@@ -1,0 +1,14 @@
+# Spec: SPEC-call-variadic
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: function, variadic, type, pointer
+# Focus: ... is part of the function type: a pointer to a function with ... is not a pointer to one without it.
+# Pair: ok-3.scarp
+unit spec_example
+
+F printf(format: *const char, ...) -> i32 extern "printf"
+
+F main() -> i32 export "main":
+	let f: *fn(*const char) -> i32 = &printf
+	ret 0

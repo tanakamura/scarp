@@ -1,0 +1,15 @@
+# Spec: SPEC-types-const
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: pointer, const, copy
+# Focus: A writable pointer may be copied into an immediate-const pointer parameter.
+# Pair: ng-0.scarp
+unit spec_example
+
+F read(p: *const i32) -> i32:
+	ret *p
+
+F main() -> i32 export "main":
+	let n: i32 = 42
+	ret cvt(i32, read(&n) - 42)

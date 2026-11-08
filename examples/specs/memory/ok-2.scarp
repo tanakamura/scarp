@@ -1,0 +1,19 @@
+# Spec: SPEC-memory-lifetime
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: lifetime, slice, descriptor, return
+# Focus: Returning a local slice descriptor copies metadata pointing at still-live caller storage.
+unit spec_example
+
+F describe(p: *i32) -> []i32:
+	let descriptor: []i32 = zero([]i32)
+	descriptor.len = 1
+	descriptor.data = p
+	ret descriptor
+
+F main() -> i32 export "main":
+	let n: i32 = 0
+	let values: []i32 = describe(&n)
+	values[0] = 42
+	ret cvt(i32, n - 42)

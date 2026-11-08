@@ -1,0 +1,102 @@
+# Fasta (Computer Language Benchmarks Game): the ALU repeat and two weighted random sequences, 60 per line.
+unit fasta
+
+C N: i64 = 1000000
+C IM: u64 = 139968
+C IA: u64 = 3877
+C IC: u64 = 29573
+C LINE: i64 = 60
+C BUFFER: i64 = 1048576
+
+# Out is the output not yet written, and the state of the random numbers.
+R Out:
+	data: *u8
+	used: i64
+	last: u64
+
+F main() -> i32 export "main":
+	let out: Out = Out{data: ptrcast(*u8, malloc(cvt(usize, BUFFER))), used: 0, last: 42}
+	let alu = "GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGGGAGGCCGAGGCGGGCGGATCACCTGAGGTCAGGAGTTCGAGACCAGCCTGGCCAACATGGTGAAACCCCGTCTCTACTAAAAATACAAAAATTAGCCGGGCGTGGTGGCGCGCGCCTGTAATCCCAGCTACTCGGGAGGCTGAGGCAGGAGAATCGCTTGAACCCGGGAGGCGGAGGTTGCAGTGAGCCGAGATCGCGCCACTGCACTCCAGCCTGGGCGACAGAGCGAGACTCCGTCTCAAAAA"
+	let iub: []f64 = []f64{0.27, 0.12, 0.12, 0.27, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02}
+	let homo: []f64 = []f64{0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008}
+	put_text(&out, ">ONE Homo sapiens alu\n")
+	repeat_fasta(&out, ptrcast(*const u8, alu.data), cvt(i64, alu.len), 2 * N)
+	put_text(&out, ">TWO IUB ambiguity codes\n")
+	random_fasta(&out, ptrcast(*const u8, "acgtBDHKMNRSVWY".data), iub.data, 15, 3 * N)
+	put_text(&out, ">THREE Homo sapiens frequency\n")
+	random_fasta(&out, ptrcast(*const u8, "acgt".data), homo.data, 4, 5 * N)
+	flush(&out)
+	free(ptrcast(*void, out.data))
+	ret 0
+
+F flush(out: *Out):
+	write(1, ptrcast(*void, out.data), cvt(usize, out.used))
+	out.used = 0
+	ret
+
+F put(out: *Out, data: *const u8, n: i64):
+	if out.used + n > BUFFER:
+		flush(out)
+	memcpy(ptrcast(*void, offset(out.data, out.used)), ptrcast(*void, data), cvt(usize, n))
+	out.used = out.used + n
+	ret
+
+F put_text(out: *Out, text: []const char):
+	put(out, ptrcast(*const u8, text.data), cvt(i64, text.len))
+	ret
+
+F gen_random(out: *Out, max: f64) -> f64:
+	out.last = (out.last * IA + IC) % IM
+	ret max * cvt(f64, out.last) / cvt(f64, IM)
+
+F repeat_fasta(out: *Out, s: *const u8, len: i64, count: i64):
+	let n: i64 = count
+	let pos: i64 = 0
+	let line: [61]u8 = zero([61]u8)
+	while n > 0:
+		let m: i64 = LINE
+		if n < LINE:
+			m = n
+		let i: i64 = 0
+		while i < m:
+			line[cvt(u64, i)] = s[pos]
+			pos = pos + 1
+			if pos == len:
+				pos = 0
+			i = i + 1
+		line[cvt(u64, m)] = 10
+		put(out, &line[0], m + 1)
+		n = n - m
+	ret
+
+F random_fasta(out: *Out, codes: *const u8, probability: *const f64, count: i64, total: i64):
+	let cumulative: [16]f64 = zero([16]f64)
+	let sum: f64 = 0.0
+	let i: i64 = 0
+	while i < count:
+		sum = sum + probability[i]
+		cumulative[cvt(u64, i)] = sum
+		i = i + 1
+	let line: [61]u8 = zero([61]u8)
+	let n: i64 = total
+	while n > 0:
+		let m: i64 = LINE
+		if n < LINE:
+			m = n
+		i = 0
+		while i < m:
+			let r: f64 = gen_random(out, 1.0)
+			let k: i64 = 0
+			while k < count - 1 && r >= cumulative[cvt(u64, k)]:
+				k = k + 1
+			line[cvt(u64, i)] = codes[k]
+			i = i + 1
+		line[cvt(u64, m)] = 10
+		put(out, &line[0], m + 1)
+		n = n - m
+	ret
+
+F malloc(bytes: usize) -> *void extern "malloc"
+F free(memory: *void) extern "free"
+F memcpy(target: *void, source: *void, count: usize) -> *void extern "memcpy"
+F write(fd: i32, data: *void, count: usize) -> i64 extern "write"

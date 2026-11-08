@@ -1,0 +1,9 @@
+# Spec: SPEC-module-visibility
+# Kind: fixture-entry
+# Syntax: accept
+# Tags: module, fixture
+# Focus: Public and private intermediate paths for the numbered visibility examples.
+unit gate
+
+pub mod open
+mod hidden

@@ -1,0 +1,13 @@
+# Spec: SPEC-symbol-data
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: data, global, const, constant
+# Focus: A V the program defines is writable storage; a const type there is invalid, since a constant is a C.
+# Pair: ok-1.scarp
+unit spec_example
+
+V limit: const i64 = 10
+
+F main() -> i32 export "main":
+	ret 0

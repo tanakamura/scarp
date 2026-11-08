@@ -1,0 +1,13 @@
+# Spec: SPEC-module-visibility
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: module, pub, visibility, path
+# Focus: A public member behind a public intermediate module is reachable.
+# Pair: ng-3.scarp
+unit spec_example
+
+mod gate
+
+F main() -> i32 export "main":
+	ret cvt(i32, gate::open::value() - 42)

@@ -1,0 +1,32 @@
+# Spec: SPEC-flow-defer
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: defer, block, ret, order
+# Focus: Bodies run the last first at the end of their block, and a ret that leaves two blocks runs the inner block's bodies first.
+# Pair: ng-0.scarp
+unit spec_example
+
+V trace: i64
+
+F note(digit: i64):
+	trace = trace * 10 + digit
+
+F leave(early: bool) -> i64:
+	defer note(1)
+	defer note(2)
+	do:
+		defer note(3)
+		if early:
+			ret 9
+		note(4)
+	note(5)
+	ret 0
+
+F main() -> i32 export "main":
+	if leave(true) != 9 || trace != 321:
+		ret 1
+	trace = 0
+	if leave(false) != 0 || trace != 43521:
+		ret 2
+	ret 0

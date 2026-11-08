@@ -1,0 +1,912 @@
+unit
+
+# Port of bootstrap/go/frontend/debug.go: the debug information (docs/iter2/debug_server.md).
+# Every machine instruction carries the origins it was made from; a checked node that leads to no
+# instruction carries its fate. Go's maps keyed by structs become vectors; Go's closures and their
+# restore functions become explicit enter/leave pairs carrying the saved state.
+
+pub C ORIGIN_CODE: isize = 1
+pub C ORIGIN_CHECK: isize = 2
+pub C ORIGIN_PROLOGUE: isize = 3
+pub C ORIGIN_EPILOGUE: isize = 4
+pub C ORIGIN_TRAP: isize = 5
+
+# originRoles: the role names of the debug queries.
+pub F origin_role_name(role: isize) -> Str:
+	if role == ORIGIN_CODE:
+		ret "code"
+	if role == ORIGIN_CHECK:
+		ret "check"
+	if role == ORIGIN_PROLOGUE:
+		ret "prologue"
+	if role == ORIGIN_EPILOGUE:
+		ret "epilogue"
+	if role == ORIGIN_TRAP:
+		ret "trap"
+	ret ""
+
+# Origin is one reason an instruction exists. Function is set for every instruction of a function;
+# Node is nil for instructions that belong to no node.
+pub R Origin:
+	node: *Node
+	function: *VFunction
+	role: isize
+	context: isize
+
+# FrameRule is the canonical frame address (CFA) at an instruction: Base+Offset, or
+# *(Base+Deref)+Offset when Indirect. The return address is at CFA-8; once SavedRBP, the caller's
+# rbp is at CFA-16.
+pub R FrameRule:
+	base: isize
+	indirect: bool
+	deref: i64
+	offset: i64
+	saved_rbp: bool
+
+pub F entry_frame() -> FrameRule:
+	ret FrameRule{base: VM_REG_RSP, indirect: false, deref: 0, offset: 8, saved_rbp: false}
+
+# body_frame is the rule once the prologue saved the caller's rsp (CFA-16) at rbp-8.
+pub F body_frame() -> FrameRule:
+	ret FrameRule{base: VM_REG_RBP, indirect: true, deref: -8, offset: 16, saved_rbp: true}
+
+# plain_body_frame is the rule of a frame that needs no more alignment than the call gives (16): rbp is the rsp after
+# the push of rbp, so the CFA is rbp+16.
+pub F plain_body_frame() -> FrameRule:
+	ret FrameRule{base: VM_REG_RBP, indirect: false, deref: 0, offset: 16, saved_rbp: true}
+
+# is_body_frame reports the rule of a function's body, past its prologue: either kind of frame.
+pub F is_body_frame(rule: FrameRule) -> bool:
+	ret frame_rule_eq(rule, body_frame()) || frame_rule_eq(rule, plain_body_frame())
+
+pub F frame_rule_eq(a: FrameRule, b: FrameRule) -> bool:
+	ret a.base == b.base && a.indirect == b.indirect && a.deref == b.deref && a.offset == b.offset && a.saved_rbp == b.saved_rbp
+
+# signed_text is fmt's %+d.
+pub F signed_text(mem: *Arena, v: i64) -> Str:
+	let b = buf_new(mem)
+	if v >= 0:
+		buf_byte(&b, 43)
+	buf_int(&b, v)
+	ret buf_text(&b)
+
+# frame_rule_string is FrameRule.String.
+pub F frame_rule_string(mem: *Arena, r: FrameRule) -> Str:
+	if r.indirect:
+		ret str_cat3(mem, str_cat(mem, "*(", asm_reg(r.base, 8)), signed_text(mem, r.deref), str_cat3(mem, ")", signed_text(mem, r.offset), ""))
+	ret str_cat(mem, asm_reg(r.base, 8), signed_text(mem, r.offset))
+
+# vorigin makes origin the origin of the instructions emitted until vorigin_leave is called with the
+# returned value. It returns the origin in force before.
+pub F vorigin_enter(context: *VProgram, origin_in: Origin) -> *Origin:
+	let saved = context.origin
+	let origin = origin_in
+	if origin.function == null:
+		origin.function = context.current_function
+	let heap = ptrcast(*Origin, arena_alloc(context.lasting, sizeof(Origin)))
+	*heap = origin
+	context.origin = heap
+	if origin.node != null && !context.no_debug_view:
+		flag_set_of(&context.visited, &origin.node, true)
+	ret saved
+
+pub F vorigin_leave(context: *VProgram, saved: *Origin):
+	context.origin = saved
+	ret
+
+# vm_frame_effect records that the frame rule after the last emitted instruction is rule.
+pub F vm_frame_effect(context: *VProgram, rule: FrameRule):
+	let last = &context.machine.data[context.machine.len - 1]
+	let heap = ptrcast(*FrameRule, arena_alloc(context.lasting, sizeof(FrameRule)))
+	*heap = rule
+	last.frame = heap
+	ret
+
+# Trap is the trap of one check: its label and the origin of its ud2.
+pub R Trap:
+	label: *Operand
+	origin: Origin
+
+# DebugFunction is one function's span of the machine instructions and the frame rule before each.
+# DebugFunction: frameless is set for a function none of whose instructions changes the frame rule (it makes no
+# frame: its body runs at the CFA rsp+8 of its entry).
+pub R DebugFunction:
+	function: *VFunction
+	first: isize
+	end: isize
+	frames: Table
+	frameless: bool
+
+# DebugInfo is the debug view of one generated program.
+pub R DebugInfo:
+	program: *VProgram
+	lines: Vec[TextLine]
+	functions: Vec[*DebugFunction]
+	nodes: Table
+	fates: Table
+
+pub F is_instruction(i: *Instruction) -> bool:
+	let op = i.opcode
+	if (op == VM_SYNTAX || op == VM_GLOBAL || op == VM_FUNCTION_TYPE || op == VM_FUNCTION_NAME || op == VM_QUAD ||
+			op == VM_TEXT || op == VM_RODATA || op == VM_LABEL || op == VM_ALIGN):
+		ret false
+	ret true
+
+pub F is_jump(op: isize) -> bool:
+	ret (op == VM_JA || op == VM_JAE || op == VM_JB || op == VM_JBE || op == VM_JE || op == VM_JMP || op == VM_JNE ||
+			op == VM_JNZ || op == VM_JP || op == VM_JZ || op == VM_JGE || op == VM_JL || op == VM_JLE || op == VM_JG)
+
+# vdebug builds the debug view of a generated program and checks its invariants: every instruction
+# has an origin, every checked node has instructions or a fate, and every instruction is reached
+# with one frame rule.
+pub F vdebug(p: *VProgram, lines: Vec[TextLine], out: **DebugInfo) -> Err:
+	let info = ptrcast(*DebugInfo, arena_alloc(p.lasting, sizeof(DebugInfo)))
+	*info = DebugInfo{program: p, lines: lines, functions: vec_new(p.lasting, cvt(isize, sizeof(*DebugFunction))),
+		nodes: table_new(p.lasting, 0, 8, cvt(isize, sizeof(Vec[isize]))), fates: table_new(p.lasting, 0, 8, 16)}
+	*out = info
+	let problems: Vec[Str] = vec_new(p.lasting, cvt(isize, sizeof(Str)))
+	let current: *DebugFunction = null
+	# The functions with a body under each label, in the order of p.functions.
+	let by_label = table_new(p.lasting, 1, 16, cvt(isize, sizeof(Vec[isize])))
+	let g: isize = 0
+	while g < p.functions.len:
+		let gn = p.functions.data[g]
+		if slen(gn.extern_symbol) == 0:
+			let slot = table_get_str(&by_label, gn.label)
+			if slot == null:
+				let empty: Vec[isize] = vec_new(p.lasting, cvt(isize, sizeof(isize)))
+				slot = table_put_str(&by_label, gn.label, ptrcast(*u8, &empty))
+			inline vec_push_isize(ptrcast(*Vec[isize], slot), g)
+		g = g + 1
+	let index: isize = 0
+	while index < p.machine.len:
+		let i = &p.machine.data[index]
+		if i.opcode == VM_LABEL && i.left.kind == VM_OPERAND_SYMBOL:
+			let matches = table_get_str(&by_label, i.left.name)
+			let m: isize = 0
+			while matches != null && m < (*ptrcast(*Vec[isize], matches)).len:
+				let fn = p.functions.data[(ptrcast(*Vec[isize], matches)).data[m]]
+				m = m + 1
+				if true:
+					let df = ptrcast(*DebugFunction, arena_alloc(p.lasting, sizeof(DebugFunction)))
+					df.function = fn
+					df.first = index
+					df.frames = table_new(p.lasting, 0, 8, cvt(isize, sizeof(FrameRule)))
+					current = df
+					vec_push(&info.functions, &current)
+		if i.opcode == VM_RODATA:
+			current = null
+		if current != null:
+			current.end = index + 1
+		if !is_instruction(i):
+			index = index + 1
+			continue
+		if i.origins.len == 0:
+			let msg_origin = str_cat3(p.lasting, "instruction ", itoa(p.lasting, index), str_cat3(p.lasting, " (", asm_opcode(i.opcode), ") has no origin"))
+			vec_push(&problems, &msg_origin)
+		let k: isize = 0
+		while k < i.origins.len:
+			let o = &i.origins.data[k]
+			k = k + 1
+			if o.node != null:
+				let list = vec_list_of(p.lasting, &info.nodes, o.node)
+				vec_push(list, &index)
+		index = index + 1
+	let fi: isize = 0
+	while fi < p.functions.len:
+		let fn2 = p.functions.data[fi]
+		fi = fi + 1
+		if slen(fn2.extern_symbol) != 0:
+			continue
+		let ni: isize = 0
+		while ni < fn2.checked_nodes.len:
+			let n = fn2.checked_nodes.data[ni]
+			ni = ni + 1
+			let list2 = vec_list_of(p.lasting, &info.nodes, n)
+			let fate = tab_get_of(&p.fates, &n)
+			if list2.len > 0:
+				continue
+			if fate != null:
+				let fs = *ptrcast(*Str, fate)
+				tab_put_of(&info.fates, &n, ptrcast(*u8, &fs))
+			elif flag_get_of(&p.visited, &n):
+				let folded = fate_folded()
+				tab_put_of(&info.fates, &n, ptrcast(*u8, &folded))
+			else:
+				let msg_fate = str_cat3(p.lasting, fn2.name, ": ", str_cat(p.lasting, node_kind_name(p.lasting, n.kind), str_cat(p.lasting, " node at ", str_cat(p.lasting, token_place(p.lasting, n.token), " has no instruction and no fate"))))
+				vec_push(&problems, &msg_fate)
+	let di: isize = 0
+	while di < info.functions.len:
+		let df2 = info.functions.data[di]
+		di = di + 1
+		walk_frames(p.lasting, df2, &p.machine, &problems)
+	if problems.len > 0:
+		let b = buf_new(p.lasting)
+		buf_str(&b, "debug information is inconsistent:\n  ")
+		let shown = problems.len
+		if shown > 10:
+			shown = 10
+		let q: isize = 0
+		while q < shown:
+			if q > 0:
+				buf_str(&b, "\n  ")
+			buf_str(&b, problems.data[q])
+			q = q + 1
+		if problems.len > 10:
+			buf_str(&b, str_cat(p.lasting, "\n  ... ", str_cat(p.lasting, itoa(p.lasting, problems.len - 10), " more")))
+		ret errorf_text(buf_text(&b))
+	ret err_none()
+
+# vec_list_of returns the instruction list of a node in the Table of node lists, creating it.
+pub F vec_list_of(mem: *Arena, t: *Table, n: *Node) -> *Vec[isize]:
+	let p = tab_get_of(t, &n)
+	if p != null:
+		ret ptrcast(*Vec[isize], p)
+	let empty: Vec[isize] = vec_new(mem, cvt(isize, sizeof(isize)))
+	let stored = tab_put_of(t, &n, ptrcast(*u8, &empty))
+	ret ptrcast(*Vec[isize], stored)
+
+# errorf_text makes an error carrying text (fmt.Errorf).
+pub F errorf_text(text: Str) -> Err:
+	ret text
+
+# frame_state is one entry of the walk: an instruction index and the rule before it.
+pub R FrameState:
+	at: isize
+	rule: FrameRule
+
+# walk_frames finds the frame rule before each instruction along the control flow, and reports a
+# join that is reached with two rules.
+pub F walk_frames(mem: *Arena, df: *DebugFunction, machine: *Vec[Instruction], problems: *Vec[Str]):
+	let labels = table_new(mem, 1, 16, 8)
+	let index = df.first
+	while index < df.end:
+		let mi = &machine.data[index]
+		if mi.opcode == VM_LABEL:
+			let key = operand_text(mem, mi.left)
+			let at_value = index
+			table_put_str(&labels, key, ptrcast(*u8, &at_value))
+		index = index + 1
+	df.frameless = true
+	let fi = df.first
+	while fi < df.end:
+		if (&machine.data[fi]).frame != null:
+			df.frameless = false
+		fi = fi + 1
+	df.frames = table_new(mem, 0, 8, cvt(isize, sizeof(FrameRule)))
+	table_reserve(&df.frames, df.end - df.first)
+	let work: Vec[FrameState] = vec_new(mem, cvt(isize, sizeof(FrameState)))
+	let start = FrameState{at: df.first, rule: entry_frame()}
+	vec_push(&work, &start)
+	while work.len > 0:
+		let s = work.data[work.len - 1]
+		work.len = work.len - 1
+		let at = s.at
+		let rule = s.rule
+		while at < df.end:
+			let seen = tab_get_of(&df.frames, &at)
+			if seen != null:
+				let seen_rule = *ptrcast(*FrameRule, seen)
+				if !frame_rule_eq(seen_rule, rule):
+					let msg = str_cat(mem, df.function.name, str_cat3(mem, ": instruction ", itoa(mem, at), str_cat3(mem, " is reached with CFA ", frame_rule_string(mem, seen_rule), str_cat(mem, " and ", frame_rule_string(mem, rule)))))
+					vec_push(problems, &msg)
+				break
+			tab_put_of(&df.frames, &at, ptrcast(*u8, &rule))
+			let i = &machine.data[at]
+			if i.frame != null:
+				rule = *i.frame
+			if is_jump(i.opcode) && i.left.kind == VM_OPERAND_LABEL:
+				let tp = table_get_str(&labels, operand_text(mem, i.left))
+				if tp != null:
+					let target = FrameState{at: *ptrcast(*isize, tp), rule: rule}
+					vec_push(&work, &target)
+			if i.opcode == VM_JMP || i.opcode == VM_RET || i.opcode == VM_UD2:
+				break
+			at = at + 1
+	ret
+
+# token_place is the place of a token: "path:line:col" and its data quoted.
+pub F token_place(mem: *Arena, t: *Token) -> Str:
+	if t == null || t.source == null:
+		ret "?"
+	let lc = position_of(mem, t.source.data, t.offset)
+	let line = str_sub(lc, 0, str_index_byte(lc, 58))
+	let column = str_from(lc, str_index_byte(lc, 58) + 1)
+	ret str_cat3(mem, str_cat3(mem, t.source.path, ":", line), ":", str_cat3(mem, column, " ", go_quote(mem, t.data)))
+
+# node_kind_name is fmt's "kind %d".
+pub F node_kind_name(mem: *Arena, kind: isize) -> Str:
+	ret str_cat(mem, "kind ", itoa(mem, kind))
+
+# go_quote is strconv.Quote for the bytes of the sources (printable ASCII and the escapes Go uses).
+pub F go_quote(mem: *Arena, s: Str) -> Str:
+	let b = buf_new(mem)
+	buf_byte(&b, 34)
+	let i: usize = 0
+	while i < s.len:
+		let c = s[i]
+		i = i + 1
+		if c == 34:
+			buf_str(&b, "\\\"")
+		elif c == 92:
+			buf_str(&b, "\\\\")
+		elif c == 10:
+			buf_str(&b, "\\n")
+		elif c == 9:
+			buf_str(&b, "\\t")
+		elif c == 13:
+			buf_str(&b, "\\r")
+		elif c < 32 || c == 127:
+			buf_str(&b, "\\x")
+			if c < 16:
+				buf_byte(&b, 48)
+			buf_hex(&b, cvt(u64, c))
+		else:
+			buf_byte(&b, c)
+	buf_byte(&b, 34)
+	ret buf_text(&b)
+
+# function_at finds the function that contains instruction index (nil when none).
+pub F info_function_at(info: *DebugInfo, index: isize) -> *DebugFunction:
+	let i: isize = 0
+	while i < info.functions.len:
+		let df = info.functions.data[i]
+		i = i + 1
+		if df.first <= index && index < df.end:
+			ret df
+	ret null
+
+# instruction_at finds the instruction that covers offset of .text (-1 when none).
+pub F info_instruction_at(info: *DebugInfo, offset: isize) -> isize:
+	let i: isize = 0
+	while i < info.lines.len:
+		let line = info.lines.data[i]
+		if line.encoded != null && line.offset <= offset && offset < line.offset + cvt(isize, line.encoded.code.len):
+			ret i
+		i = i + 1
+	ret -1
+
+# spelling is the assembly of instruction index.
+pub F info_spelling(mem: *Arena, info: *DebugInfo, index: isize) -> Str:
+	let out = buf_new(mem)
+	asm_instruction(mem, &out, info.program.machine.data[index], info.lines.data[index])
+	let text = buf_text(&out)
+	let at = str_index(text, " # ")
+	if at >= 0:
+		text = str_from(text, at + 3)
+	ret str_trim_space(text)
+
+# codegen_debug generates p and returns its object bytes with the debug view.
+pub F codegen_debug(p: *VProgram, out_info: **DebugInfo, out_obj: *Buf) -> Err:
+	vagenerate(p)
+	let e = vdebug(p, p.image.lines, out_info)
+	*out_obj = object_file(p.lasting, p.image)
+	ret e
+
+# Location is where a value can be: a register (0-15 general, 16-31 xmm) or Width bytes at rbp+Offset.
+pub R Location:
+	register: isize
+	memory: bool
+	offset: i64
+	width: isize
+
+pub F location_string(mem: *Arena, l: Location) -> Str:
+	if l.memory:
+		ret str_cat3(mem, "[rbp", signed_text(mem, l.offset), "]")
+	if l.register >= 16:
+		ret str_cat(mem, "xmm", itoa(mem, l.register - 16))
+	ret asm_reg(l.register, 8)
+
+# ValueEntry maps one location to the expressions whose latest result it holds (a set of nodes).
+pub R ValueEntry:
+	loc: Location
+	nodes: Vec[*Node]
+
+# Values is the flow state: for each location, the set of nodes whose latest result it holds.
+pub R Values:
+	entries: Vec[ValueEntry]
+
+pub F values_new(mem: *Arena) -> Values:
+	ret Values{entries: vec_new(mem, cvt(isize, sizeof(ValueEntry)))}
+
+pub F node_vec_new(mem: *Arena) -> Vec[*Node]:
+	ret vec_new(mem, cvt(isize, sizeof(*Node)))
+
+pub F node_set_has(nodes: *Vec[*Node], n: *Node) -> bool:
+	let i: isize = 0
+	while i < nodes.len:
+		if nodes.data[i] == n:
+			ret true
+		i = i + 1
+	ret false
+
+pub F node_set_add(nodes: *Vec[*Node], n: *Node):
+	if !node_set_has(nodes, n):
+		vec_push(nodes, &n)
+	ret
+
+pub F loc_eq(a: Location, b: Location) -> bool:
+	ret a.register == b.register && a.memory == b.memory && a.offset == b.offset && a.width == b.width
+
+# values_find returns the entry index of loc, or -1.
+pub F values_find(v: *Values, loc: Location) -> isize:
+	let i: isize = 0
+	while i < v.entries.len:
+		if loc_eq((v.entries.data[i]).loc, loc):
+			ret i
+		i = i + 1
+	ret -1
+
+pub F values_clone(mem: *Arena, v: *Values) -> Values:
+	let out = values_new(mem)
+	let i: isize = 0
+	while i < v.entries.len:
+		let e = v.entries.data[i]
+		i = i + 1
+		let copied = ValueEntry{loc: e.loc, nodes: node_vec_new(mem)}
+		let k: isize = 0
+		while k < e.nodes.len:
+			node_set_add(&copied.nodes, e.nodes.data[k])
+			k = k + 1
+		vec_push(&out.entries, &copied)
+	ret out
+
+pub F values_delete(v: *Values, loc: Location):
+	let i = values_find(v, loc)
+	if i < 0:
+		ret
+	let j = i
+	while j + 1 < v.entries.len:
+		v.entries.data[j] = v.entries.data[j + 1]
+		j = j + 1
+	v.entries.len = v.entries.len - 1
+	ret
+
+# values_meet keeps what both hold; it reports whether v changed.
+pub F values_meet(v: *Values, other: *Values) -> bool:
+	let changed = false
+	let i: isize = 0
+	while i < v.entries.len:
+		let entry = &v.entries.data[i]
+		let oi = values_find(other, entry.loc)
+		let k: isize = 0
+		while k < entry.nodes.len:
+			let n = entry.nodes.data[k]
+			let held = false
+			if oi >= 0:
+				held = node_set_has(&(other.entries.data[oi]).nodes, n)
+			if !held:
+				let j = k
+				while j + 1 < entry.nodes.len:
+					entry.nodes.data[j] = entry.nodes.data[j + 1]
+					j = j + 1
+				entry.nodes.len = entry.nodes.len - 1
+				changed = true
+			else:
+				k = k + 1
+		if entry.nodes.len == 0:
+			values_delete(v, entry.loc)
+		else:
+			i = i + 1
+	ret changed
+
+# values_forget_matching drops the node target from every set. With under, a node whose parent chain
+# reaches target is dropped too (vbegin's scope).
+pub F values_forget_matching(v: *Values, target: *Node, parents: *Table, under: bool):
+	let i: isize = 0
+	while i < v.entries.len:
+		let entry = &v.entries.data[i]
+		let k: isize = 0
+		while k < entry.nodes.len:
+			let n = entry.nodes.data[k]
+			let drop = false
+			if under:
+				let cursor = n
+				while cursor != null:
+					if cursor == target:
+						drop = true
+						break
+					cursor = parent_of(parents, cursor)
+			else:
+				drop = n == target
+			if drop:
+				let j = k
+				while j + 1 < entry.nodes.len:
+					entry.nodes.data[j] = entry.nodes.data[j + 1]
+					j = j + 1
+				entry.nodes.len = entry.nodes.len - 1
+			else:
+				k = k + 1
+		if entry.nodes.len == 0:
+			values_delete(v, entry.loc)
+		else:
+			i = i + 1
+	ret
+
+pub F parent_of(parents: *Table, n: *Node) -> *Node:
+	let p = tab_get_of(parents, &n)
+	if p == null:
+		ret null
+	ret *ptrcast(**Node, p)
+
+pub F values_forget(v: *Values, n: *Node, parents: *Table):
+	values_forget_matching(v, n, parents, false)
+	ret
+
+# values_kill drops what location l held.
+pub F values_kill(v: *Values, l: Location):
+	if !l.memory:
+		values_delete(v, l)
+		ret
+	let i: isize = 0
+	while i < v.entries.len:
+		let held = (v.entries.data[i]).loc
+		if held.memory && held.offset < l.offset + cvt(i64, l.width) && l.offset < held.offset + cvt(i64, held.width):
+			values_delete(v, held)
+			i = 0
+		else:
+			i = i + 1
+	ret
+
+# value_size is how many bytes of a location an expression's result takes.
+pub F value_size(n: *Node) -> isize:
+	let ty = unqualified(n.type_ref)
+	if ty.size > 0 && ty.size <= 8 && ty.kind != TYPE_RECORD && ty.kind != TYPE_ARRAY && ty.kind != TYPE_SLICE && ty.kind != TYPE_STORAGE:
+		ret ty.size
+	ret 8
+
+# LocRes is operand_location's result.
+pub R LocRes:
+	loc: Location
+	ok: bool
+
+pub F operand_location(o: *Operand) -> LocRes:
+	if o == null:
+		ret LocRes{loc: zero(Location), ok: false}
+	if o.kind == VM_OPERAND_REG:
+		ret LocRes{loc: Location{register: o.reg, memory: false, offset: 0, width: 0}, ok: true}
+	if o.kind == VM_OPERAND_XMM:
+		ret LocRes{loc: Location{register: 16 + o.reg, memory: false, offset: 0, width: 0}, ok: true}
+	if o.kind == VM_OPERAND_MEMORY && o.reg == VM_REG_RBP && o.index == 0:
+		let width = o.width
+		if width == 0:
+			width = 8
+		ret LocRes{loc: Location{register: 0, memory: true, offset: o.displacement, width: width}, ok: true}
+	ret LocRes{loc: zero(Location), ok: false}
+
+# caller_saved lists the registers a call clobbers.
+pub F caller_saved(mem: *Arena) -> Vec[isize]:
+	let v: Vec[isize] = vec_new(mem, cvt(isize, sizeof(isize)))
+	let regs = zero([9]isize)
+	regs[0] = VM_REG_RAX
+	regs[1] = VM_REG_RCX
+	regs[2] = VM_REG_RDX
+	regs[3] = VM_REG_RSI
+	regs[4] = VM_REG_RDI
+	regs[5] = VM_REG_R8
+	regs[6] = VM_REG_R9
+	regs[7] = VM_REG_R10
+	regs[8] = VM_REG_R11
+	let i: usize = 0
+	while i < 9:
+		vec_push(&v, &regs[i])
+		i = i + 1
+	ret v
+
+# ValueFlow follows where the results of expressions are along a function's control flow.
+pub R ValueFlow:
+	parents: Table
+	df: *DebugFunction
+	machine: *Vec[Instruction]
+	escaped: Vec[Location]
+	all: bool
+
+# ObjectSize is one frame object (start offset and size) of new_value_flow.
+pub R ObjectSize:
+	start: i64
+	size: isize
+
+pub F new_value_flow(mem: *Arena, df: *DebugFunction, machine: *Vec[Instruction]) -> *ValueFlow:
+	let f = ptrcast(*ValueFlow, arena_alloc(mem, sizeof(ValueFlow)))
+	f.df = df
+	f.machine = machine
+	f.parents = table_new(mem, 0, 8, 8)
+	f.escaped = vec_new(mem, cvt(isize, sizeof(Location)))
+	let ni: isize = 0
+	while ni < df.function.checked_nodes.len:
+		let n = df.function.checked_nodes.data[ni]
+		ni = ni + 1
+		let children = node_children(mem, n)
+		let c: isize = 0
+		while c < children.len:
+			let child = children.data[c]
+			c = c + 1
+			tab_put_of(&f.parents, &child, ptrcast(*u8, &n))
+	let objects: Vec[ObjectSize] = vec_new(mem, cvt(isize, sizeof(ObjectSize)))
+	let li: isize = 0
+	while li < df.function.locals.len:
+		let local = df.function.locals.data[li]
+		li = li + 1
+		if local.slot != 0:
+			objects_set(&objects, 0 - cvt(i64, local.slot), unqualified(local.typ).size)
+	let index = df.first
+	while index < df.end:
+		let i = &machine.data[index]
+		index = index + 1
+		if i.opcode != VM_LEA || i.right == null || i.right.kind != VM_OPERAND_MEMORY || i.right.reg != VM_REG_RBP:
+			continue
+		let found = false
+		let oi: isize = 0
+		while oi < objects.len:
+			let ob = objects.data[oi]
+			oi = oi + 1
+			if ob.start <= i.right.displacement && i.right.displacement < ob.start + cvt(i64, ob.size):
+				let escaped_loc = Location{register: 0, memory: true, offset: ob.start, width: ob.size}
+				vec_push(&f.escaped, &escaped_loc)
+				found = true
+		f.all = f.all || !found
+	ret f
+
+# objects_set stores the size of the object starting at key.
+pub F objects_set(objects: *Vec[ObjectSize], key: i64, size: isize):
+	let i: isize = 0
+	while i < objects.len:
+		let ob = &objects.data[i]
+		if ob.start == key:
+			ob.size = size
+			ret
+		i = i + 1
+	let fresh = ObjectSize{start: key, size: size}
+	vec_push(objects, &fresh)
+	ret
+
+pub F value_flow_store_through_pointer(f: *ValueFlow, v: *Values):
+	if f.all:
+		let i: isize = 0
+		while i < v.entries.len:
+			let l = (v.entries.data[i]).loc
+			if l.memory:
+				values_delete(v, l)
+				i = 0
+			else:
+				i = i + 1
+		ret
+	let k: isize = 0
+	while k < f.escaped.len:
+		values_kill(v, f.escaped.data[k])
+		k = k + 1
+	ret
+
+# no_notes stands for the notes of an instruction without any (all empty).
+V no_notes: Notes
+
+# value_flow_step applies instruction i to v.
+pub F value_flow_step(mem: *Arena, f: *ValueFlow, i: Instruction, v: *Values):
+	let bi: isize = 0
+	let notes = i.notes
+	if notes == null:
+		notes = &no_notes
+	while bi < notes.begins.len:
+		let b = notes.begins.data[bi]
+		bi = bi + 1
+		values_forget_matching(v, b, &f.parents, true)
+	let op = i.opcode
+	if (op == VM_CMP || op == VM_TEST || op == VM_UCOMISD || op == VM_UCOMISS || op == VM_PUSH || op == VM_RET || op == VM_UD2 ||
+			op == VM_LABEL || op == VM_FLD || op == VM_FILD || op == VM_FLDCW || op == VM_FUCOMIP || op == VM_FADD || op == VM_FSUB ||
+			op == VM_FRNDINT || op == VM_FNCLEX):
+	elif op == VM_CQO:
+		values_kill(v, Location{register: VM_REG_RDX, memory: false, offset: 0, width: 0})
+	elif op == VM_DIV || op == VM_IDIV || op == VM_MULW || op == VM_IMULW:
+		values_kill(v, Location{register: VM_REG_RAX, memory: false, offset: 0, width: 0})
+		values_kill(v, Location{register: VM_REG_RDX, memory: false, offset: 0, width: 0})
+	elif op == VM_CALL:
+		let saved_regs = caller_saved(mem)
+		let ri: isize = 0
+		while ri < saved_regs.len:
+			values_kill(v, Location{register: saved_regs.data[ri], memory: false, offset: 0, width: 0})
+			ri = ri + 1
+		let xr: isize = 16
+		while xr < 32:
+			values_kill(v, Location{register: xr, memory: false, offset: 0, width: 0})
+			xr = xr + 1
+		value_flow_store_through_pointer(f, v)
+	elif op == VM_REP_MOVSB || op == VM_REP_STOSB:
+		values_kill(v, Location{register: VM_REG_RCX, memory: false, offset: 0, width: 0})
+		values_kill(v, Location{register: VM_REG_RSI, memory: false, offset: 0, width: 0})
+		values_kill(v, Location{register: VM_REG_RDI, memory: false, offset: 0, width: 0})
+		value_flow_store_through_pointer(f, v)
+	elif is_jump(op):
+	else:
+		let copied_ok = false
+		let copied = node_vec_new(mem)
+		if op == VM_MOV || op == VM_MOVQ || op == VM_MOVD || op == VM_MOVSX || op == VM_MOVSXD || op == VM_MOVZX:
+			copied = value_flow_read(mem, v, i.right)
+			copied_ok = copied.len > 0
+		let lr = operand_location(i.left)
+		if !lr.ok:
+			if i.left != null && i.left.kind == VM_OPERAND_MEMORY:
+				if i.left.reg != VM_REG_RSP:
+					value_flow_store_through_pointer(f, v)
+		else:
+			values_kill(v, lr.loc)
+			if copied_ok:
+				let fresh = ValueEntry{loc: lr.loc, nodes: copied}
+				vec_push(&v.entries, &fresh)
+	let ri2: isize = 0
+	while ri2 < notes.results.len:
+		let n = notes.results.data[ri2]
+		ri2 = ri2 + 1
+		values_forget(v, n, &f.parents)
+		let held = Location{register: notes.result_regs.data[ri2 - 1], memory: false, offset: 0, width: 0}
+		let at = values_find(v, held)
+		if at < 0:
+			let fresh2 = ValueEntry{loc: held, nodes: node_vec_new(mem)}
+			vec_push(&v.entries, &fresh2)
+			at = v.entries.len - 1
+		node_set_add(&(v.entries.data[at]).nodes, n)
+	ret
+
+# value_flow_read is what location l, read with operand o, holds.
+pub F value_flow_read(mem: *Arena, v: *Values, o: *Operand) -> Vec[*Node]:
+	let out = node_vec_new(mem)
+	let lr = operand_location(o)
+	if !lr.ok:
+		ret out
+	let width = o.width
+	if width == 0 || (!lr.loc.memory && o.kind == VM_OPERAND_XMM):
+		width = 8
+	let ei: isize = 0
+	while ei < v.entries.len:
+		let entry = &v.entries.data[ei]
+		ei = ei + 1
+		let held = entry.loc
+		if held.memory != lr.loc.memory || held.register != lr.loc.register || (held.memory && held.offset != lr.loc.offset):
+			continue
+		let k: isize = 0
+		while k < entry.nodes.len:
+			let n = entry.nodes.data[k]
+			k = k + 1
+			if value_size(n) <= width && (!held.memory || value_size(n) <= held.width):
+				node_set_add(&out, n)
+	ret out
+
+# value_flow_before finds what holds the results of expressions before instruction at: what every
+# path from the function's entry leaves there.
+pub F value_flow_before(mem: *Arena, f: *ValueFlow, at: isize) -> Values:
+	let labels = table_new(mem, 1, 16, 8)
+	let index = f.df.first
+	while index < f.df.end:
+		let mi = &f.machine.data[index]
+		if mi.opcode == VM_LABEL:
+			let key = operand_text(mem, mi.left)
+			let at_value = index
+			table_put_str(&labels, key, ptrcast(*u8, &at_value))
+		index = index + 1
+	# in maps an instruction index to its state (a list of pairs, filled as the walk reaches it)
+	let ins: Vec[InState] = vec_new(mem, cvt(isize, sizeof(InState)))
+	let first = InState{index: f.df.first, state: values_new(mem)}
+	vec_push(&ins, &first)
+	let work: Vec[isize] = vec_new(mem, cvt(isize, sizeof(isize)))
+	let w0 = f.df.first
+	vec_push(&work, &w0)
+	while work.len > 0:
+		let idx = work.data[work.len - 1]
+		work.len = work.len - 1
+		let v = values_clone(mem, in_state_of(&ins, idx))
+		let i = f.machine.data[idx]
+		value_flow_step(mem, f, i, &v)
+		let next: Vec[isize] = vec_new(mem, cvt(isize, sizeof(isize)))
+		if i.opcode != VM_JMP && i.opcode != VM_RET && i.opcode != VM_UD2 && idx + 1 < f.df.end:
+			let nx = idx + 1
+			vec_push(&next, &nx)
+		if is_jump(i.opcode) && i.left.kind == VM_OPERAND_LABEL:
+			let tp = table_get_str(&labels, operand_text(mem, i.left))
+			if tp != null:
+				let tv = *ptrcast(*isize, tp)
+				vec_push(&next, &tv)
+		let q: isize = 0
+		while q < next.len:
+			let n = next.data[q]
+			q = q + 1
+			let pos = in_state_index(&ins, n)
+			if pos < 0:
+				let fresh = InState{index: n, state: values_clone(mem, &v)}
+				vec_push(&ins, &fresh)
+				vec_push(&work, &n)
+			else:
+				let st = &ins.data[pos]
+				if values_meet(&st.state, &v):
+					vec_push(&work, &n)
+	let found = in_state_index(&ins, at)
+	if found >= 0:
+		ret (ins.data[found]).state
+	ret values_new(mem)
+
+# InState is the flow state before one instruction.
+pub R InState:
+	index: isize
+	state: Values
+
+pub F in_state_index(ins: *Vec[InState], at: isize) -> isize:
+	let i: isize = 0
+	while i < ins.len:
+		if (ins.data[i]).index == at:
+			ret i
+		i = i + 1
+	ret -1
+
+pub F in_state_of(ins: *Vec[InState], at: isize) -> *Values:
+	let i = in_state_index(ins, at)
+	ret &(ins.data[i]).state
+
+# node_children lists the checked nodes directly under n.
+pub F node_children(mem: *Arena, n: *Node) -> Vec[*Node]:
+	let out = node_vec_new(mem)
+	let kind = n.kind
+	let list: *Vec[*Node] = null
+	if kind == NODE_BINARY:
+		node_push_child(&out, as_binary(n).left)
+		node_push_child(&out, as_binary(n).right)
+	elif kind == NODE_SET:
+		node_push_child(&out, as_set(n).target)
+		node_push_child(&out, as_set(n).value)
+	elif kind == NODE_FIELD:
+		node_push_child(&out, as_field(n).base)
+	elif kind == NODE_AREF || kind == NODE_OFFSET:
+		node_push_child(&out, as_index(n).base)
+		node_push_child(&out, as_index(n).index)
+	elif kind == NODE_SUBSLICE:
+		node_push_child(&out, as_subslice(n).base)
+		node_push_child(&out, as_subslice(n).first)
+		node_push_child(&out, as_subslice(n).last)
+	elif kind == NODE_LET:
+		node_push_child(&out, as_let(n).value)
+	elif kind == NODE_CALL:
+		node_push_child(&out, as_call(n).callee)
+		list = &as_call(n).arguments
+	elif kind == NODE_INLINE:
+		node_push_child(&out, as_inline(n).value)
+		list = &as_inline(n).statements
+	elif kind == NODE_IF:
+		node_push_child(&out, as_if(n).condition)
+		node_push_child(&out, as_if(n).then_branch)
+		node_push_child(&out, as_if(n).else_branch)
+	elif kind == NODE_WHILE:
+		node_push_child(&out, as_while(n).condition)
+		node_push_child(&out, as_while(n).body)
+	elif kind == NODE_DEFER:
+		node_push_child(&out, as_defer(n).body)
+	elif kind == NODE_ARRAY_LITERAL:
+		list = &as_array(n).values
+	elif kind == NODE_BLOCK:
+		list = &as_block(n).statements
+	elif kind == NODE_RECORD:
+		let initializers = &as_record(n).initializers
+		let r: isize = 0
+		while r < initializers.len:
+			let init = initializers.data[r]
+			r = r + 1
+			node_push_child(&out, init.value)
+	elif node_unary(kind):
+		node_push_child(&out, as_unary(n).value)
+	if list != null:
+		let k: isize = 0
+		while k < list.len:
+			node_push_child(&out, list.data[k])
+			k = k + 1
+	ret out
+
+pub F node_push_child(out: *Vec[*Node], child: *Node):
+	if child != null:
+		vec_push(out, &child)
+
+# position_of is position (query.go): the line and column of an offset in data, as "line:col". An
+# offset past the end is the end.
+pub F position_of(mem: *Arena, data: Str, offset_in: isize) -> Str:
+	let offset = offset_in
+	if offset > slen(data):
+		offset = slen(data)
+	let before = str_sub(data, 0, offset)
+	let line = str_count(before, "\n") + 1
+	let col = offset - (str_last_index_byte(before, 10) + 1) + 1
+	ret str_cat3(mem, itoa(mem, line), ":", itoa(mem, col))

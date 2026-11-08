@@ -1,0 +1,23 @@
+# Spec: SPEC-types-tuples
+# Kind: fragment
+# Expect: check
+# Syntax: accept
+# Tags: tuple, generic, inference
+# Focus: A tuple holds a pointer to a type parameter, and a call finds its argument through the tuple.
+# Pair: ng-20.scarp
+unit spec_example
+
+R Token:
+	kind: i64
+
+F found[T](p: *T) -> (*T, bool):
+	ret (p, p != null)
+
+F pointer[T](t: (*T, bool)) -> *T:
+	ret t.0
+
+F kind(token: *Token) -> i64:
+	let hit = found(token)
+	if !hit.1:
+		ret -1
+	ret pointer(hit).kind

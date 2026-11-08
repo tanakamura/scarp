@@ -1,0 +1,29 @@
+# Spec: SPEC-types-enums
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: enum, recursion
+# Focus: An enum may hold itself through a pointer.
+# Pair: ng-11.scarp
+unit spec_example
+
+E Tree:
+	LEAF(i64)
+	NODE(*Pair)
+
+R Pair:
+	left: Tree
+	right: Tree
+
+F sum(t: Tree) -> i64:
+	match t:
+		case Tree::LEAF(v):
+			ret v
+		case Tree::NODE(p):
+			ret sum(p.left) + sum(p.right)
+
+F main() -> i32 export "main":
+	let pair = Pair{left: Tree::LEAF(40), right: Tree::LEAF(2)}
+	if sum(Tree::NODE(&pair)) != 42:
+		ret 1
+	ret 0

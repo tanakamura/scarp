@@ -1,0 +1,13 @@
+# Spec: SPEC-flow-reachability
+# Kind: fragment
+# Expect: check
+# Syntax: accept
+# Tags: while, reachability, ret
+# Focus: A nonvoid infinite while true loop is valid without a return; only check it.
+unit spec_example
+
+F forever() -> i32:
+	while true:
+		wait()
+
+F wait() extern "wait_forever"

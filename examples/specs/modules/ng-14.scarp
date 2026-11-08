@@ -1,0 +1,16 @@
+# Spec: SPEC-static-if
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: static_if, conditional, visibility, private
+# Focus: A condition sees only the C visible where it is written; a private C of a child is not.
+unit spec_example
+
+mod sif_conf
+
+static_if sif_conf::SECRET == 1:
+	F secret() -> i32:
+		ret 1
+
+F main() -> i32 export "main":
+	ret 0

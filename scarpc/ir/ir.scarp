@@ -1,0 +1,253 @@
+unit
+
+# The IR of the optimizing backend (docs/implementation_note/scarpc_v1_optimizer.md): one function's
+# checked body as a control-flow graph of blocks holding values. Locals and temporaries live in frame
+# slots; a value is a scalar in a register image. Each value keeps the checked node it was made from,
+# the origin of the instructions it becomes.
+
+# Value kinds: the primitive kinds of the checker (1 bool .. 9 u64, 10 f64, 19 f32), IK_PTR for any
+# 8-byte access value, IK_VOID for an operation without a value.
+pub C IK_VOID: isize = 0
+pub C IK_BOOL: isize = 1
+pub C IK_I8: isize = 2
+pub C IK_U8: isize = 3
+pub C IK_I16: isize = 4
+pub C IK_U16: isize = 5
+pub C IK_I32: isize = 6
+pub C IK_U32: isize = 7
+pub C IK_I64: isize = 8
+pub C IK_U64: isize = 9
+pub C IK_F64: isize = 10
+pub C IK_PTR: isize = 11
+pub C IK_F32: isize = 19
+
+pub F ik_float(k: isize) -> bool:
+	ret k == IK_F64 || k == IK_F32
+
+pub F ik_signed(k: isize) -> bool:
+	ret k == IK_I8 || k == IK_I16 || k == IK_I32 || k == IK_I64
+
+pub F ik_width(k: isize) -> isize:
+	if k == IK_BOOL || k == IK_I8 || k == IK_U8:
+		ret 1
+	if k == IK_I16 || k == IK_U16:
+		ret 2
+	if k == IK_I32 || k == IK_U32 || k == IK_F32:
+		ret 4
+	if k == IK_VOID:
+		ret 0
+	ret 8
+
+# Operations.
+pub C IR_CONST: isize = 1
+pub C IR_ARG: isize = 2
+pub C IR_COPY: isize = 3
+pub C IR_SLOT_ADDR: isize = 4
+pub C IR_SYM_ADDR: isize = 5
+pub C IR_OFF_PTR: isize = 6
+pub C IR_ADD: isize = 7
+pub C IR_SUB: isize = 8
+pub C IR_MUL: isize = 9
+pub C IR_AND: isize = 10
+pub C IR_OR: isize = 11
+pub C IR_XOR: isize = 12
+pub C IR_SHL: isize = 13
+pub C IR_SHR: isize = 14
+pub C IR_SAR: isize = 15
+pub C IR_NEG: isize = 16
+pub C IR_NOT: isize = 17
+pub C IR_DIV: isize = 18
+pub C IR_REM: isize = 19
+pub C IR_CMP: isize = 20
+pub C IR_EXT: isize = 21
+pub C IR_LOAD: isize = 22
+pub C IR_STORE: isize = 23
+pub C IR_CALL: isize = 24
+pub C IR_TRAP_IF: isize = 25
+pub C IR_TRAP: isize = 26
+pub C IR_FENCE: isize = 27
+# IR_MEMCPY and IR_MEMZERO copy or clear aux bytes (args: destination, source); IR_CALL_RESULT is the result
+# register aux (an LIR register: rax, rdx, xmm0 or xmm1) of the call args[0], whose aggregate result it is.
+pub C IR_MEMCPY: isize = 28
+pub C IR_MEMZERO: isize = 29
+pub C IR_CALL_RESULT: isize = 30
+# IR_INCOMING is the address of an incoming stack argument: the caller's rsp at the call + 8 + aux.
+pub C IR_INCOMING: isize = 31
+# IR_FCONV converts args[0] when the conversion node's source or target is a float (vaconvert_float).
+pub C IR_FCONV: isize = 32
+# IR_PHI is the value of a promoted slot where control joins: args[i] when control comes from preds[i] (aux is the
+# variable, ssa.scarp). IR_BITCAST is args[0]'s bits as a value of its kind (an integer's as a float's, of one width).
+pub C IR_PHI: isize = 33
+pub C IR_BITCAST: isize = 34
+# The SSE conversions (irgen's ig_convert): IR_ITOF rounds the 64-bit integer image args[0] to the float kind;
+# IR_FTOI rounds args[0] to a 64-bit integer (by the current mode, toward zero when aux is 1; out of range or NaN
+# gives the integer 1 << 63); IR_F2F rounds to the other float width. The current mode makes them depend on where
+# they run (SPEC-float-rounding): no pass moves or merges them.
+pub C IR_ITOF: isize = 35
+pub C IR_FTOI: isize = 36
+pub C IR_F2F: isize = 37
+# IR_MULHU and IR_MULHS are the high 64 bits of the 128-bit product of args[0] and args[1], unsigned or signed (a
+# division by a constant, opt_divide).
+pub C IR_MULHU: isize = 38
+pub C IR_MULHS: isize = 39
+
+# Integer comparison conditions.
+pub C CC_EQ: isize = 0
+pub C CC_NE: isize = 1
+pub C CC_LT: isize = 2
+pub C CC_LE: isize = 3
+pub C CC_GT: isize = 4
+pub C CC_GE: isize = 5
+pub C CC_B: isize = 6
+pub C CC_BE: isize = 7
+pub C CC_A: isize = 8
+pub C CC_AE: isize = 9
+
+# Block ends.
+pub C BK_PLAIN: isize = 0
+pub C BK_IF: isize = 1
+pub C BK_RET: isize = 2
+pub C BK_TRAP: isize = 3
+
+# IrSlot is a frame slot: a local or a temporary. offset is its distance below rbp, set by the frame layout.
+# IrSlot is a frame slot; promoted marks one whose contents became SSA values (it takes no frame space).
+pub R IrSlot:
+	id: isize
+	size: isize
+	align: isize
+	offset: isize
+	promoted: bool
+	escaped: bool
+	accesses: Vec[*IrValue]
+	vars: Vec[*PVar]
+
+# IrCall is how a call passes its operands: args[i] goes to register regs[i] (an ABI register: GP 1..6, xmm from
+# VABI_FP_REGISTER_BASE), or, when regs[i] is 0, to
+# the stack at rsp + stack[i]: a scalar (sizes[i] 0) or the sizes[i] bytes of the aggregate args[i] points at.
+# target is the callee's symbol, or null when the callee is the call's first operand. twice marks a call that may
+# return more than once (SPEC-attribute-returns-twice). vectors is al for a call of ... (SPEC-call-variadic), -1
+# for other calls.
+pub R IrCall:
+	target: *Operand
+	regs: Vec[isize]
+	stack: Vec[isize]
+	sizes: Vec[isize]
+	stack_bytes: isize
+	stack_align: isize
+	twice: bool
+	vectors: isize
+
+# IrValue is one value: op over args. aux and aux2 hold what the op needs (a constant's bits, an offset, a
+# condition and its operand kind, a store's width); slot and sym name an address. node is the checked node it
+# was made from (its origin); role the origin's role (ORIGIN_CODE, ORIGIN_CHECK).
+pub R IrValue:
+	id: isize
+	op: isize
+	kind: isize
+	args: Vec[*IrValue]
+	aux: i64
+	aux2: isize
+	slot: *IrSlot
+	sym: *Operand
+	call: *IrCall
+	block: *IrBlock
+	node: *Node
+	role: isize
+	ctx: isize
+	results: Vec[*Node]
+	begins: Vec[*Node]
+	pslot: *IrSlot
+	poff: isize
+	uses: isize
+	live: bool
+
+pub R IrBlock:
+	id: isize
+	values: Vec[*IrValue]
+	kind: isize
+	control: *IrValue
+	rets: Vec[*IrValue]
+	ret_regs: Vec[isize]
+	succs: Vec[*IrBlock]
+	preds: Vec[*IrBlock]
+	node: *Node
+	ctx: isize
+	seen: bool
+	rpo: isize
+	idom: *IrBlock
+	kids: Vec[*IrBlock]
+	dfs_in: isize
+	dfs_out: isize
+	frontier: Vec[*IrBlock]
+	def_mark: isize
+	phi_mark: isize
+	phis: Vec[*IrValue]
+
+pub R IrFunc:
+	function: *VFunction
+	program: *VProgram
+	blocks: Vec[*IrBlock]
+	entry: *IrBlock
+	slots: Vec[*IrSlot]
+	locals: Table
+	next_id: isize
+	frame_align: isize
+	arena: *Arena
+	has_call: bool
+
+# ir_func_new makes the IR of function in the arena ar: the IR, and the LIR and the allocation made from it, live in
+# ar until the function's fragment is emitted.
+pub F ir_func_new(function: *VFunction, ar: *Arena) -> *IrFunc:
+	let f = ptrcast(*IrFunc, arena_alloc(ar, sizeof(IrFunc)))
+	f.arena = ar
+	f.function = function
+	f.blocks = vec_new(ar, cvt(isize, sizeof(*IrBlock)))
+	f.slots = vec_new(ar, cvt(isize, sizeof(*IrSlot)))
+	f.next_id = 0
+	f.frame_align = 16
+	ret f
+
+pub F ir_block_new(f: *IrFunc) -> *IrBlock:
+	let b = ptrcast(*IrBlock, arena_alloc(f.arena, sizeof(IrBlock)))
+	b.id = f.blocks.len
+	b.values = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	b.succs = vec_new(f.arena, cvt(isize, sizeof(*IrBlock)))
+	b.preds = vec_new(f.arena, cvt(isize, sizeof(*IrBlock)))
+	b.kids = vec_new(f.arena, cvt(isize, sizeof(*IrBlock)))
+	b.frontier = vec_new(f.arena, cvt(isize, sizeof(*IrBlock)))
+	b.rets = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	b.ret_regs = vec_new(f.arena, cvt(isize, sizeof(isize)))
+	b.kind = BK_TRAP
+	vec_push(&f.blocks, &b)
+	ret b
+
+pub F ir_slot_new(f: *IrFunc, size: isize, align: isize) -> *IrSlot:
+	let s = ptrcast(*IrSlot, arena_alloc(f.arena, sizeof(IrSlot)))
+	s.id = f.slots.len
+	s.size = size
+	if s.size < 1:
+		s.size = 1
+	s.align = align
+	if s.align < 1:
+		s.align = 1
+	if s.align > f.frame_align:
+		f.frame_align = s.align
+	vec_push(&f.slots, &s)
+	ret s
+
+pub F ir_value_new(f: *IrFunc, op: isize, kind: isize) -> *IrValue:
+	let v = ptrcast(*IrValue, arena_alloc(f.arena, sizeof(IrValue)))
+	v.id = f.next_id
+	f.next_id = f.next_id + 1
+	v.op = op
+	v.kind = kind
+	v.args = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	ret v
+
+pub F ir_edge(from: *IrBlock, to: *IrBlock):
+	vec_push(&from.succs, &to)
+	vec_push(&to.preds, &from)
+	ret
+
+pub F ir_arg(v: *IrValue, i: isize) -> *IrValue attr(inline):
+	ret v.args.data[i]

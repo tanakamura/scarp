@@ -1,0 +1,22 @@
+# Source fragment of scene; deliberately has no M declaration.
+# sphere_intersect — direction は正規化済み。最短の正の交点だけを書き戻す。
+unit
+
+F sphere_intersect(sphere: *Sphere, ray: *Ray, hit: *Hit) attr(inline):
+	let displacement: ^super::math::Vec3 = $inline super::math::vec_sub($@ray.origin, $@sphere.center)
+	let direction: ^super::math::Vec3 = $@ray.direction
+	let radius: f64 = sphere.radius
+	let projection: f64 = inline super::math::dot(displacement, direction)
+	let constant: f64 = inline super::math::dot(displacement, displacement) - radius * radius
+	let discriminant: f64 = projection * projection - constant
+	if discriminant <= 0.0:
+		ret
+	let discriminant_root: f64 = super::math::sqrt(discriminant)
+	let distance: f64 = -projection - discriminant_root
+	if distance <= 0.0:
+		distance = -projection + discriminant_root
+	if distance <= 0.0 || distance >= hit.distance:
+		ret
+	let point: ^super::math::Vec3 = $inline super::math::vec_add($@ray.origin, $inline super::math::vec_scale(direction, distance))
+	*hit = Hit{distance: distance, point: ^point, normal: inline super::math::vec_scale($inline super::math::vec_sub(point, $@sphere.center), 1.0 / radius), found: true}
+	ret

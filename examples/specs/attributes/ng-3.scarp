@@ -1,0 +1,16 @@
+# Spec: SPEC-attribute-inline
+# Kind: program
+# Expect: reject
+# Syntax: accept
+# Tags: inline, attribute, fn, type
+# Focus: inline is not part of a fn type.
+unit spec_example
+
+F twice(v: i64) -> i64 attr(inline):
+	ret v * 2
+
+F main() -> i32 export "main":
+	let f: *fn(i64) -> i64 attr(inline) = &twice
+	if (*f)(1) != 2:
+		ret 1
+	ret 0

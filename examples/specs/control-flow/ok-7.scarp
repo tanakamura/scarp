@@ -1,0 +1,41 @@
+# Spec: SPEC-flow-match
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: match, pointer
+# Focus: Matching a pointer binds a pointer to the datum, so match &s writes the local.
+# Pair: ng-8.scarp
+unit spec_example
+
+R Rect:
+	w: i64
+	h: i64
+
+E Shape:
+	RECT(Rect)
+	CIRCLE(i64)
+	EMPTY
+
+F grow(p: *Shape):
+	match p:
+		case Shape::RECT(r):
+			r.w = r.w * 2
+		else:
+			ret
+
+F main() -> i32 export "main":
+	let s = Shape::RECT(Rect{w: 2, h: 3})
+	grow(&s)
+	match &s:
+		case Shape::RECT(r):
+			r.h = 5
+		else:
+			ret 1
+	let p = &s
+	match *p:
+		case Shape::RECT(r):
+			if r.w != 4 || r.h != 5:
+				ret 2
+		else:
+			ret 3
+	ret 0

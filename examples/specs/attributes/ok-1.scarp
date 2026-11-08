@@ -1,0 +1,23 @@
+# Spec: SPEC-attribute-returns-twice
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: returns_twice, operand, evaluation-order
+# Focus: A second return preserves a previously evaluated operand without repeating its side effect.
+# Companion: returns_twice.c
+unit spec_example
+
+R Context
+V context: Context extern "spec_context"
+F save(p: *Context) -> i32 attr(returns_twice) extern "_setjmp"
+F resume() attr(noreturn) extern "spec_resume"
+F before() -> i32 extern "spec_before"
+F count() -> i32 extern "spec_count"
+
+F main() -> i32 export "main":
+	let result: i32 = cvt(i32, before() + save(&context))
+	if result == 40:
+		resume()
+	if result != 42:
+		ret 1
+	ret cvt(i32, count() - 1)

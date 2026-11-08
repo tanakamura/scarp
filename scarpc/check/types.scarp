@@ -1,0 +1,1664 @@
+unit
+
+# Port of bootstrap/go/frontend/types.go: resolution, equality, assignability, layout, literals
+# and node construction. Go (T, error) results are `out: **T` parameters plus an Err result;
+# an Err is nil when empty (see common.scarp).
+
+pub F vlocal_new(mem: *Arena, name: Str, ty: *Type, token: *Token, slot: isize) -> *VLocal:
+	let local = ptrcast(*VLocal, arena_alloc(mem, sizeof(VLocal)))
+	*local = VLocal{name: name, typ: ty, token: token, slot: slot, active: 1}
+	ret local
+
+pub F vcfgvertex_new(mem: *Arena, kind: isize) -> *VCFGVertex:
+	let vertex = ptrcast(*VCFGVertex, arena_alloc(mem, sizeof(VCFGVertex)))
+	vertex.kind = kind
+	ret vertex
+
+pub F vfunction_new(mem: *Arena, name: Str, owner: *VModule, token: *Token, id: isize) -> *VFunction:
+	let function = ptrcast(*VFunction, arena_alloc(mem, sizeof(VFunction)))
+	function.name = name
+	function.owner = owner
+	function.token = token
+	function.id = id
+	function.frame_alignment = 16
+	function.type_params = vec_new(mem, cvt(isize, sizeof(*Type)))
+	function.parameters = vec_new(mem, cvt(isize, sizeof(*VParameter)))
+	function.locals = vec_new(mem, cvt(isize, sizeof(*VLocal)))
+	function.checked_nodes = vec_new(mem, cvt(isize, sizeof(*Node)))
+	ret function
+
+# vfield_find (compares the field names).
+pub F vfield_find(fields: *Vec[*VField], name: Str) -> *VField:
+	let i: isize = 0
+	while i < fields.len:
+		let field = fields.data[i]
+		if str_eq(field.name, name):
+			ret field
+		i = i + 1
+	ret null
+
+pub F vparameter_find(parameters: *Vec[*VParameter], name: Str) -> *VParameter:
+	let i: isize = 0
+	while i < parameters.len:
+		let parameter = parameters.data[i]
+		if str_eq(parameter.name, name):
+			ret parameter
+		i = i + 1
+	ret null
+
+pub F vnamed_value_find(mem: *Arena, owner: *VModule, name: Str) -> *VNamedValue:
+	let constant = vmodule_constant(owner, name)
+	if constant != null:
+		let ref = ptrcast(*VNamedValue, arena_alloc(mem, sizeof(VNamedValue)))
+		ref.kind = VDECL_CONSTANT
+		ref.constant = constant
+		ref.external_data = null
+		ret ref
+	let external_value = vmodule_external(owner, name)
+	if external_value != null:
+		let ref = ptrcast(*VNamedValue, arena_alloc(mem, sizeof(VNamedValue)))
+		ref.kind = VDECL_EXTERNAL_DATA
+		ref.constant = null
+		ref.external_data = external_value
+		ret ref
+	ret null
+
+pub F vtype_new(mem: *Arena, kind: isize, name: Str, owner: *VModule, token: *Token) -> *Type:
+	let ty = ptrcast(*Type, arena_alloc(mem, sizeof(Type)))
+	ty.kind = kind
+	ty.name = name
+	ty.owner = owner
+	ty.token = token
+	ty.record_fields = vec_new(mem, cvt(isize, sizeof(*VField)))
+	ty.parameters = vec_new(mem, cvt(isize, sizeof(*Type)))
+	ty.type_params = vec_new(mem, cvt(isize, sizeof(*Type)))
+	ty.type_args = vec_new(mem, cvt(isize, sizeof(*Type)))
+	ty.instances = vec_new(mem, cvt(isize, sizeof(*Type)))
+	ty.variants = vec_new(mem, cvt(isize, sizeof(*VField)))
+	ret ty
+
+# vstorage_of is the storage type of target: one for each type, made by the first that needs it (owner and token
+# are that one's).
+pub F vstorage_of(mem: *Arena, target: *Type, owner: *VModule, token: *Token) -> *Type:
+	let storage = target.storage
+	if storage != null:
+		rmb
+		ret storage
+	mutex_lock(&type_lock)
+	storage = target.storage
+	if storage == null:
+		storage = vtype_new(mem, TYPE_STORAGE, "", owner, token)
+		storage.target = target
+		wmb
+		target.storage = storage
+	mutex_unlock(&type_lock)
+	ret storage
+
+# vtuple_new makes a tuple type with no element yet; vtuple_add appends the next element. A tuple is
+# a record of fields "0", "1", ... with no declaration (SPEC-types-tuples).
+pub F vtuple_new(mem: *Arena, owner: *VModule, token: *Token) -> *Type:
+	let tuple = vtype_new(mem, TYPE_RECORD, "", owner, token)
+	tuple.is_tuple = true
+	tuple.visible = 1
+	ret tuple
+
+pub F vtuple_add(mem: *Arena, tuple: *Type, element: *Type, token: *Token):
+	let field = vfield_new(mem, itoa(mem, tuple.record_fields.len), element, token)
+	vec_push(&tuple.record_fields, &field)
+	ret
+
+# SPEC-types-kinds, SPEC-float-literals: primitive identities, including usize/char aliases and f32/f64.
+pub F vprimitive_kind(name: Str) -> isize:
+	let kind = prim_kind_of(name)
+	if kind < 0:
+		ret 256
+	ret kind
+
+# vaggregate reports a type copied by memory rather than through a register.
+pub F vaggregate(ty: *Type) -> bool:
+	ret ty.kind == TYPE_RECORD || ty.kind == TYPE_ARRAY || ty.kind == TYPE_SLICE
+
+pub F vfloat_type(kind: isize) -> bool:
+	ret kind == TYPE_F64 || kind == TYPE_F32
+
+pub F vnumeric_type(kind: isize) -> bool:
+	ret (kind >= TYPE_I8 && kind <= TYPE_U64) || vfloat_type(kind)
+
+# vplain strips the outer const.
+pub F vplain(ty: *Type) -> *Type:
+	if ty.kind == TYPE_CONST:
+		ret ty.target
+	ret ty
+
+pub F vqualify(mem: *Arena, owner: *VModule, ty: *Type, token: *Token) -> *Type:
+	if ty.kind == TYPE_CONST:
+		ret ty
+	let qualified = vtype_new(mem, TYPE_CONST, "", owner, token)
+	qualified.target = ty
+	ret qualified
+
+pub F vconstant_new(mem: *Arena, name: Str, owner: *VModule, type_ref: *Type, initializer: *Token, token: *Token) -> *VConstant:
+	let constant = ptrcast(*VConstant, arena_alloc(mem, sizeof(VConstant)))
+	constant.name = name
+	constant.owner = owner
+	constant.type_ref = type_ref
+	constant.initializer = initializer
+	constant.token = token
+	ret constant
+
+pub F vexternal_data_new(mem: *Arena, name: Str, owner: *VModule, type_ref: *Type, token: *Token, symbol: Str) -> *VExternalData:
+	let ext = ptrcast(*VExternalData, arena_alloc(mem, sizeof(VExternalData)))
+	ext.name = name
+	ext.owner = owner
+	ext.type_ref = type_ref
+	ext.token = token
+	ext.symbol = symbol
+	ext.defined = false
+	ext.exported = false
+	ext.initializer = null
+	ext.bits = 0
+	ret ext
+
+pub F vnamed_value_type(value: *VNamedValue) -> *Type:
+	if value.kind == VDECL_CONSTANT:
+		ret value.constant.typ
+	ret value.external_data.typ
+
+pub F vfield_new(mem: *Arena, name: Str, type_ref: *Type, token: *Token) -> *VField:
+	let field = ptrcast(*VField, arena_alloc(mem, sizeof(VField)))
+	field.name = name
+	field.type_ref = type_ref
+	field.token = token
+	ret field
+
+pub F vparameter_new(mem: *Arena, name: Str, type_ref: *Type, token: *Token) -> *VParameter:
+	let parameter = ptrcast(*VParameter, arena_alloc(mem, sizeof(VParameter)))
+	parameter.name = name
+	parameter.type_ref = type_ref
+	parameter.token = token
+	ret parameter
+
+pub F vword(value: Str, word: Str) -> bool:
+	ret str_eq(value, word)
+
+pub F vprim(context: *VProgram, kind: isize) -> *Type:
+	ret context.primitives.data[kind]
+
+# SPEC-types-kinds, SPEC-types-records, SPEC-types-const: transparent aliases, valid targets and normalized const.
+# type_lock orders the changes of the types several Body tasks share: resolving or laying out a type
+# that is not done yet, and making the instances of generic records. A done type (state 2) is only read.
+# The lock is recursive, since resolving and laying out recurse. type_lock_init runs before any thread.
+V type_lock: Mutex
+
+pub F type_lock_init():
+	mutex_init_recursive(&type_lock)
+	if type_arena == null:
+		type_arena = arena_new(MEM_SHARED)
+	ret
+
+# type_arena holds what threads share under the type lock: the list of the instances of each generic record. The
+# process gives it back when it ends (type_arena_free).
+V type_arena: *Arena
+
+pub F type_arena_free():
+	arena_free(type_arena)
+	type_arena = null
+	ret
+
+pub F vresolve_type(context: *VProgram, ty: *Type, out: **Type) -> Err:
+	let kind = ty.kind
+	if kind != TYPE_NAT && !ty.is_tuple:
+		if kind <= TYPE_F64 || kind == TYPE_RECORD || kind == TYPE_FORWARD_RECORD:
+			*out = ty
+			ret err_none()
+		if ty.resolve_state == 2:
+			rmb
+			*out = ty.canonical
+			ret err_none()
+	# A type a Body made from its syntax is its own: no other thread sees it until it is resolved.
+	if ty.private:
+		ret vresolve_type_held(context, ty, out)
+	mutex_lock(&type_lock)
+	let e = vresolve_type_held(context, ty, out)
+	mutex_unlock(&type_lock)
+	ret e
+
+pub F vresolve_type_held(context: *VProgram, ty: *Type, out: **Type) -> Err:
+	if ty.kind == TYPE_NAT:
+		let e = vd_abort(context)
+		if err_is(e):
+			ret e
+	if ty.is_tuple:
+		ret vresolve_tuple(context, ty, out)
+	let kind = ty.kind
+	if kind <= TYPE_F64 || kind == TYPE_RECORD || kind == TYPE_FORWARD_RECORD:
+		*out = ty
+		ret err_none()
+	if ty.resolve_state == 2:
+		*out = ty.canonical
+		ret err_none()
+	if ty.resolve_state == 1:
+		*out = null
+		ret vf_fail(context, ty.token, 205, "cyclic transparent type alias [SPEC-types-records]")
+	ty.resolve_state = 1
+	if kind == TYPE_NAMED:
+		let primitive = vprimitive_kind(ty.name)
+		let named: *Type = null
+		if primitive != 256:
+			named = vprim(context, primitive)
+		else:
+			let e = vlookup_type(context, ty.owner, ty.name, ty.token, &named)
+			if err_is(e):
+				*out = null
+				ret e
+		let resolved: *Type = null
+		let e2 = vresolve_type(context, named, &resolved)
+		if err_is(e2):
+			*out = null
+			ret e2
+		if !(ty.bare && ty.type_args.len == 0):
+			let applied: *Type = null
+			let e3 = vapply_type_args(context, ty, resolved, &applied)
+			if err_is(e3):
+				*out = null
+				ret e3
+			resolved = applied
+		ty.canonical = resolved
+		ty.resolve_state = 2
+		*out = ty.canonical
+		ret err_none()
+	if kind == TYPE_ALIAS:
+		let resolved: *Type = null
+		let e = vresolve_type(context, ty.target, &resolved)
+		if err_is(e):
+			*out = null
+			ret e
+		ty.canonical = resolved
+		ty.resolve_state = 2
+		*out = ty.canonical
+		ret err_none()
+	if kind == TYPE_PTR || kind == TYPE_ARRAY || kind == TYPE_VIEW || kind == TYPE_STORAGE || kind == TYPE_SLICE || kind == TYPE_CONST:
+		let target: *Type = null
+		let e = vresolve_type(context, ty.target, &target)
+		if err_is(e):
+			*out = null
+			ret e
+		if kind == TYPE_PTR && target.kind == TYPE_STORAGE:
+			*out = null
+			ret vf_fail(context, ty.token, 205, "*storage T is invalid [SPEC-types-kinds]")
+		if kind == TYPE_VIEW && (target.kind == TYPE_FUNCTION || target.kind == TYPE_VOID):
+			*out = null
+			ret vf_fail(context, ty.token, 205, "view target must be a data or storage type [SPEC-types-kinds]")
+		if kind == TYPE_STORAGE:
+			if target.kind == TYPE_STORAGE || target.kind == TYPE_VOID:
+				*out = null
+				ret vf_fail(context, ty.token, 205, "invalid storage target type [SPEC-types-kinds]")
+			if target.kind == TYPE_FUNCTION:
+				ty.target = target
+				ty.canonical = ty
+				ty.resolve_state = 2
+				*out = ty
+				ret err_none()
+		if kind == TYPE_CONST:
+			if target.kind == TYPE_STORAGE || target.kind == TYPE_FUNCTION || target.kind == TYPE_VOID:
+				*out = null
+				ret vf_fail(context, ty.token, 205, "const requires a data type [SPEC-types-const]")
+			if target.kind == TYPE_CONST:
+				ty.canonical = target
+				ty.resolve_state = 2
+				*out = target
+				ret err_none()
+		ty.target = target
+	if kind == TYPE_FUNCTION:
+		let resolved_params: Vec[*Type] = vec_new(context.lasting, cvt(isize, sizeof(*Type)))
+		let i: isize = 0
+		while i < ty.parameters.len:
+			let arg = ty.parameters.data[i]
+			let parameter: *Type = null
+			let e = vresolve_type(context, arg, &parameter)
+			if err_is(e):
+				*out = null
+				ret e
+			let e2 = vlayout(context, parameter, ty.token)
+			if err_is(e2):
+				*out = null
+				ret e2
+			vec_push(&resolved_params, &parameter)
+			i = i + 1
+		ty.parameters = resolved_params
+		let result_type: *Type = null
+		let e3 = vresolve_type(context, ty.result, &result_type)
+		if err_is(e3):
+			*out = null
+			ret e3
+		ty.result = result_type
+		if result_type.kind != TYPE_VOID:
+			let e4 = vlayout(context, result_type, ty.token)
+			if err_is(e4):
+				*out = null
+				ret e4
+	ty.canonical = ty
+	ty.resolve_state = 2
+	*out = ty
+	ret err_none()
+
+# vresolve_tuple resolves the element types of a tuple. Its layout comes with the type's use (a value, a
+# parameter, a result or a pointer's target), which reports an element that is not complete data.
+pub F vresolve_tuple(context: *VProgram, ty: *Type, out: **Type) -> Err:
+	if ty.resolve_state == 2:
+		*out = ty
+		ret err_none()
+	let i: isize = 0
+	while i < ty.record_fields.len:
+		let field = ty.record_fields.data[i]
+		i = i + 1
+		let element: *Type = null
+		let e = vresolve_type(context, field.type_ref, &element)
+		if err_is(e):
+			*out = null
+			ret e
+		field.type_ref = element
+	ty.canonical = ty
+	ty.resolve_state = 2
+	*out = ty
+	ret err_none()
+
+# vapply_type_args gives a generic record the arguments written on a name. SPEC-types-generics.
+pub F vapply_type_args(context: *VProgram, named: *Type, record: *Type, out: **Type) -> Err:
+	if record.type_params.data == null && named.type_args.len > 0:
+		*out = null
+		let msg = str_cat(context.lasting, record.name, " is not generic [SPEC-types-generics]")
+		ret vf_fail(context, named.token, 205, msg)
+	if named.type_args.len != record.type_params.len:
+		*out = null
+		let msg = buf_new(context.lasting)
+		buf_str(&msg, record.name)
+		buf_str(&msg, " takes ")
+		buf_int(&msg, record.type_params.len)
+		buf_str(&msg, " type arguments [SPEC-types-generics]")
+		ret vf_fail(context, named.token, 205, buf_text(&msg))
+	if record.type_params.data == null:
+		*out = record
+		ret err_none()
+	let args: Vec[*Type] = vec_new(context.lasting, cvt(isize, sizeof(*Type)))
+	let i: isize = 0
+	while i < named.type_args.len:
+		let arg = named.type_args.data[i]
+		let resolved: *Type = null
+		let e = vresolve_type(context, arg, &resolved)
+		if err_is(e):
+			*out = null
+			ret e
+		vec_push(&args, &resolved)
+		i = i + 1
+	*out = vinstance(context.lasting, record, &args)
+	ret err_none()
+
+# vinstance is the one record of a generic record for these arguments. Its fields are made by
+# vlayout, so a record may name itself.
+pub F vinstance(mem: *Arena, generic: *Type, args: *Vec[*Type]) -> *Type:
+	mutex_lock(&type_lock)
+	let instance = vinstance_held(mem, generic, args)
+	mutex_unlock(&type_lock)
+	ret instance
+
+pub F vinstance_held(mem: *Arena, generic: *Type, args: *Vec[*Type]) -> *Type:
+	let k: isize = 0
+	while k < generic.instances.len:
+		let instance = generic.instances.data[k]
+		let same = true
+		let i: isize = 0
+		while i < args.len:
+			if !vteq(args.data[i], instance.type_args.data[i]):
+				same = false
+				break
+			i = i + 1
+		if same:
+			ret instance
+		k = k + 1
+	let name = buf_new(mem)
+	buf_str(&name, generic.name)
+	buf_byte(&name, 91)
+	let i: isize = 0
+	while i < args.len:
+		if i > 0:
+			buf_str(&name, ", ")
+		vd_type(&name, args.data[i])
+		i = i + 1
+	buf_byte(&name, 93)
+	let instance = vtype_new(mem, TYPE_RECORD, buf_text(&name), generic.owner, generic.token)
+	instance.visible = generic.visible
+	instance.attributes = generic.attributes
+	instance.generic = generic
+	instance.enum_type = generic.enum_type
+	instance.union = generic.union
+	instance.type_args = *args
+	if generic.instances.arena != type_arena:
+		# The list grows under the type lock, from any thread.
+		let moved: Vec[*Type] = vec_new(type_arena, cvt(isize, sizeof(*Type)))
+		let m: isize = 0
+		while m < generic.instances.len:
+			vec_push(&moved, &generic.instances.data[m])
+			m = m + 1
+		generic.instances = moved
+	vec_push(&generic.instances, &instance)
+	ret instance
+
+# vsubst replaces the type parameters of binds in a resolved type.
+pub F vsubst(mem: *Arena, ty: *Type, binds: *Table) -> *Type:
+	let kind = ty.kind
+	if kind == TYPE_FORWARD_RECORD:
+		let bound = ptrcast(**Type, tab_get_of(binds, &ty))
+		if bound != null && *bound != null:
+			ret *bound
+	if kind == TYPE_PTR || kind == TYPE_VIEW || kind == TYPE_STORAGE || kind == TYPE_CONST || kind == TYPE_SLICE || kind == TYPE_ARRAY:
+		let target = vsubst(mem, ty.target, binds)
+		if target == ty.target:
+			ret ty
+		if kind == TYPE_CONST && target.kind == TYPE_CONST:
+			ret target
+		let made = ptrcast(*Type, arena_alloc(mem, sizeof(Type)))
+		*made = *ty
+		made.target = target
+		made.canonical = made
+		made.layout_state = 0
+		made.record_fields = vec_new(mem, cvt(isize, sizeof(*VField)))
+		# The view and the storage type of ty are ty's (vautoview, vstorage_of), made by whichever thread read it
+		# first: the new type makes its own.
+		made.view = null
+		made.storage = null
+		ret made
+	if kind == TYPE_FUNCTION:
+		let made = ptrcast(*Type, arena_alloc(mem, sizeof(Type)))
+		*made = *ty
+		made.canonical = made
+		made.view = null
+		made.storage = null
+		made.parameters = vec_new(mem, cvt(isize, sizeof(*Type)))
+		let i: isize = 0
+		while i < ty.parameters.len:
+			let p = vsubst(mem, ty.parameters.data[i], binds)
+			vec_push(&made.parameters, &p)
+			i = i + 1
+		made.result = vsubst(mem, ty.result, binds)
+		ret made
+	if kind == TYPE_RECORD && ty.is_tuple:
+		let made = vtuple_new(mem, ty.owner, ty.token)
+		let changed = false
+		let t: isize = 0
+		while t < ty.record_fields.len:
+			let element_field = ty.record_fields.data[t]
+			t = t + 1
+			let element = vsubst(mem, element_field.type_ref, binds)
+			if element != element_field.type_ref:
+				changed = true
+			vtuple_add(mem, made, element, element_field.token)
+		if !changed:
+			ret ty
+		ret made
+	if kind == TYPE_RECORD:
+		if ty.generic != null:
+			let args: Vec[*Type] = vec_new(mem, cvt(isize, sizeof(*Type)))
+			let i: isize = 0
+			while i < ty.type_args.len:
+				let a = vsubst(mem, ty.type_args.data[i], binds)
+				vec_push(&args, &a)
+				i = i + 1
+			ret vinstance(mem, ty.generic, &args)
+	ret ty
+
+# vunify binds the type parameters of formal, the keys of binds, from the type of an argument or
+# of the position of a call. A mismatch binds nothing: the argument is checked afterwards.
+pub F vunify(formal: *Type, actual: *Type, binds: *Table):
+	let slot = ptrcast(**Type, tab_get_of(binds, &formal))
+	if slot != null:
+		if *slot == null:
+			let value = actual
+			tab_put_of(binds, &formal, ptrcast(*u8, &value))
+		ret
+	if formal.kind == TYPE_CONST:
+		vunify(formal.target, vplain(actual), binds)
+		ret
+	let plain = vplain(actual)
+	if formal.kind != plain.kind:
+		ret
+	let kind = formal.kind
+	if kind == TYPE_PTR || kind == TYPE_VIEW || kind == TYPE_STORAGE || kind == TYPE_SLICE || kind == TYPE_ARRAY:
+		vunify(formal.target, plain.target, binds)
+	elif kind == TYPE_RECORD:
+		if formal.is_tuple:
+			if plain.is_tuple && formal.record_fields.len == plain.record_fields.len:
+				let i: isize = 0
+				while i < formal.record_fields.len:
+					vunify((formal.record_fields.data[i]).type_ref, (plain.record_fields.data[i]).type_ref, binds)
+					i = i + 1
+		elif formal.generic != null && formal.generic == plain.generic:
+			let i: isize = 0
+			while i < formal.type_args.len:
+				vunify(formal.type_args.data[i], plain.type_args.data[i], binds)
+				i = i + 1
+	elif kind == TYPE_FUNCTION:
+		if formal.parameters.len == plain.parameters.len:
+			let i: isize = 0
+			while i < formal.parameters.len:
+				vunify(formal.parameters.data[i], plain.parameters.data[i], binds)
+				i = i + 1
+		vunify(formal.result, plain.result, binds)
+	ret
+
+# vunbound reports whether ty holds a type parameter that binds has no type for.
+pub F vunbound(ty: *Type, binds: *Table) -> bool:
+	let slot = ptrcast(**Type, tab_get_of(binds, &ty))
+	if slot != null:
+		ret *slot == null
+	let kind = ty.kind
+	if kind == TYPE_PTR || kind == TYPE_VIEW || kind == TYPE_STORAGE || kind == TYPE_CONST || kind == TYPE_SLICE || kind == TYPE_ARRAY:
+		ret vunbound(ty.target, binds)
+	if kind == TYPE_RECORD:
+		if ty.is_tuple:
+			let f: isize = 0
+			while f < ty.record_fields.len:
+				if vunbound((ty.record_fields.data[f]).type_ref, binds):
+					ret true
+				f = f + 1
+			ret false
+		let i: isize = 0
+		while i < ty.type_args.len:
+			if vunbound(ty.type_args.data[i], binds):
+				ret true
+			i = i + 1
+	if kind == TYPE_FUNCTION:
+		let i: isize = 0
+		while i < ty.parameters.len:
+			if vunbound(ty.parameters.data[i], binds):
+				ret true
+			i = i + 1
+		ret vunbound(ty.result, binds)
+	ret false
+
+# SPEC-types-kinds, SPEC-module-identity, SPEC-attribute-function-types: nominal records and structural access/function identities.
+pub F vteq(left: *Type, right: *Type) -> bool:
+	if left == null || right == null:
+		ret false
+	if left == right:
+		ret true
+	let kind = left.kind
+	if kind != right.kind:
+		ret false
+	if kind <= TYPE_F64:
+		ret true
+	if kind == TYPE_PTR:
+		ret vteq(left.target, right.target)
+	if kind == TYPE_VIEW || kind == TYPE_STORAGE:
+		ret vteq(left.target, right.target)
+	if kind == TYPE_SLICE || kind == TYPE_CONST:
+		ret vteq(left.target, right.target)
+	if kind == TYPE_F32:
+		ret true
+	if kind == TYPE_ARRAY:
+		ret left.field_count == right.field_count && vteq(left.target, right.target)
+	if kind == TYPE_FUNCTION:
+		if left.attributes != right.attributes:
+			ret false
+		if !vvalue_type_eq(left.result, right.result):
+			ret false
+		if left.parameters.len != right.parameters.len:
+			ret false
+		let i: isize = 0
+		while i < left.parameters.len:
+			if !vvalue_type_eq(left.parameters.data[i], right.parameters.data[i]):
+				ret false
+			i = i + 1
+		ret true
+	if kind == TYPE_RECORD && left.is_tuple && right.is_tuple:
+		if left.record_fields.len != right.record_fields.len:
+			ret false
+		let f: isize = 0
+		while f < left.record_fields.len:
+			if !vteq((left.record_fields.data[f]).type_ref, (right.record_fields.data[f]).type_ref):
+				ret false
+			f = f + 1
+		ret true
+	ret false
+
+pub F vvalue_type_eq(left: *Type, right: *Type) -> bool:
+	if left == null || right == null:
+		ret false
+	let l = vplain(left)
+	let r = vplain(right)
+	if l == null || r == null:
+		ret false
+	ret vteq(l, r)
+
+# SPEC-types-const: observation and immediate-target qualification when copying.
+pub F vvalue_assignable(actual: *Type, expected: *Type) -> bool:
+	if vvalue_type_eq(actual, expected):
+		ret true
+	if actual == null || expected == null:
+		ret false
+	let a = vplain(actual)
+	let e = vplain(expected)
+	if a.kind != e.kind:
+		ret false
+	if e.kind == TYPE_PTR || e.kind == TYPE_SLICE:
+		let source_element = a.target
+		let target_element = e.target
+		if target_element.kind == TYPE_CONST:
+			if source_element.kind == TYPE_CONST:
+				ret false
+			ret vteq(source_element, target_element.target)
+	if e.kind == TYPE_VIEW:
+		if a.target.kind == TYPE_STORAGE && e.target.kind == TYPE_STORAGE:
+			let from = a.target.target
+			let to = e.target.target
+			ret to.kind == TYPE_CONST && vteq(from, to.target)
+		let view_source_element = a.target
+		let view_target_element = e.target
+		if view_target_element.kind == TYPE_CONST:
+			if view_source_element.kind == TYPE_CONST:
+				ret false
+			ret vteq(view_source_element, view_target_element.target)
+	ret false
+
+# SPEC-types-const: whole-value mutation follows fields/array elements, not access targets.
+pub F vwriteable(ty: *Type) -> bool:
+	if ty.kind == TYPE_CONST:
+		ret false
+	if ty.kind == TYPE_RECORD:
+		let i: isize = 0
+		while i < ty.record_fields.len:
+			if !vwriteable((ty.record_fields.data[i]).typ):
+				ret false
+			i = i + 1
+	if ty.kind == TYPE_ARRAY:
+		ret vwriteable(ty.target)
+	ret true
+
+# SPEC-values-copy: zero cannot synthesize a view, including nested aggregate views.
+pub F vcontains_view(ty: *Type) -> bool:
+	if ty == null:
+		ret false
+	let kind = ty.kind
+	if kind == TYPE_VIEW:
+		ret true
+	if kind == TYPE_CONST || kind == TYPE_ARRAY:
+		ret vcontains_view(ty.target)
+	if kind == TYPE_RECORD:
+		let i: isize = 0
+		while i < ty.record_fields.len:
+			if vcontains_view((ty.record_fields.data[i]).typ):
+				ret true
+			i = i + 1
+	ret false
+
+# vlayout_align (overflow-checked rounding). SPEC-types-layout: alignment rounding must fit
+# usize, including trailing padding.
+# vunion_member reports whether every bit pattern of ty is a value of it, as a union field must be:
+# integers, floats and pointers, and arrays, records and unions of them (SPEC-types-unions).
+pub F vunion_member(ty: *Type) -> bool:
+	let k = ty.kind
+	if k == TYPE_ALIAS || k == TYPE_NAMED:
+		ret ty.canonical != null && vunion_member(ty.canonical)
+	if k == TYPE_PTR || k == TYPE_F32:
+		ret true
+	if k == TYPE_ARRAY:
+		ret vunion_member(ty.target)
+	if k == TYPE_RECORD:
+		if ty.enum_type:
+			ret false
+		let i: isize = 0
+		while i < ty.record_fields.len:
+			if !vunion_member(ty.record_fields.data[i].typ):
+				ret false
+			i = i + 1
+		ret true
+	ret k <= TYPE_F64 && k != TYPE_BOOL && k != TYPE_VOID
+
+pub F vlayout_align(context: *VProgram, size: isize, alignment: isize, token: *Token, out: *isize) -> Err:
+	let sum = cvt(u64, size) + cvt(u64, alignment - 1)
+	if sum < cvt(u64, size) || sum > 9223372036854775807:
+		*out = 0
+		ret vf_fail(context, token, 205, "aligned size exceeds usize [SPEC-types-layout]")
+	*out = cvt(isize, sum & ~(cvt(u64, alignment - 1)))
+	ret err_none()
+
+# SPEC-types-layout, SPEC-types-records, SPEC-aggregate-slices: ordered fields, complete data and finite access representations.
+pub F vlayout(context: *VProgram, ty: *Type, token: *Token) -> Err:
+	if ty.layout_state == 2 && !ty.is_param && ty.kind != TYPE_ALIAS:
+		rmb
+		ret err_none()
+	mutex_lock(&type_lock)
+	let e = vlayout_held(context, ty, token)
+	mutex_unlock(&type_lock)
+	ret e
+
+pub F vlayout_held(context: *VProgram, ty: *Type, token: *Token) -> Err:
+	let kind = ty.kind
+	if ty.is_param:
+		ret vf_fail(context, token, 205, str_cat3(context.lasting, "type parameter ", ty.name, " has no size; keep it behind a pointer [SPEC-types-generics]"))
+	if kind == TYPE_VOID || kind == TYPE_FORWARD_RECORD:
+		ret vf_fail(context, token, 205, "operation needs a complete non-void type [SPEC-types-layout]")
+	if kind == TYPE_ALIAS:
+		let alias_target: *Type = null
+		let e = vresolve_type(context, ty, &alias_target)
+		if err_is(e):
+			ret e
+		if alias_target.kind == TYPE_STORAGE:
+			ret err_none()
+		let e2 = vlayout(context, alias_target, token)
+		if err_is(e2):
+			ret e2
+		ty.size = alias_target.size
+		ty.alignment = alias_target.alignment
+		ret err_none()
+	if kind == TYPE_STORAGE:
+		ret vf_fail(context, token, 205, "storage type is not a data type [SPEC-types-layout]")
+	if kind == TYPE_FUNCTION:
+		ret vf_fail(context, token, 205, "function type is not a data type; use *fn for callbacks [SPEC-types-layout]")
+	if ty.layout_state == 2:
+		ret err_none()
+	if ty.layout_state == 1:
+		ret vf_fail(context, token, 205, "recursive value layout [SPEC-types-records]")
+	ty.layout_state = 1
+	if kind == TYPE_VIEW:
+		let viewed_type = ty.target
+		if viewed_type.kind == TYPE_STORAGE:
+			let view_target = viewed_type.target
+			if view_target.kind != TYPE_FUNCTION && view_target.kind != TYPE_FORWARD_RECORD:
+				if view_target.layout_state != 1:
+					let e = vlayout(context, view_target, token)
+					if err_is(e):
+						ret e
+		else:
+			if viewed_type.layout_state != 1 && !vinstance_open(viewed_type):
+				let e = vlayout(context, viewed_type, token)
+				if err_is(e):
+					ret e
+		ty.size = 8
+		ty.alignment = 8
+	if kind == TYPE_CONST:
+		let target = ty.target
+		let e = vlayout(context, target, token)
+		if err_is(e):
+			ret e
+		ty.size = target.size
+		ty.alignment = target.alignment
+	if kind == TYPE_SLICE:
+		if ty.target.layout_state != 1 && !ty.target.is_param && !vinstance_open(ty.target):
+			let e = vlayout(context, ty.target, token)
+			if err_is(e):
+				ret e
+		ty.size = 16
+		ty.alignment = 8
+		if ty.record_fields.len == 0:
+			let length = vfield_new(context.lasting, "len", vprim(context, TYPE_U64), token)
+			length.typ = length.type_ref
+			let data = vfield_new(context.lasting, "data", vpointer(context.lasting, ty.owner, ty.target, token), token)
+			data.typ = data.type_ref
+			data.offset = 8
+			# The slice may have been made on another thread (a signature's): its fields go in a list of this one.
+			let fields: Vec[*VField] = vec_new(context.lasting, cvt(isize, sizeof(*VField)))
+			vec_push(&fields, &length)
+			vec_push(&fields, &data)
+			ty.record_fields = fields
+	if kind == TYPE_F32:
+		ty.size = 4
+		ty.alignment = 4
+	if kind <= TYPE_F64:
+		let bytes: isize = 8
+		if kind < TYPE_F64:
+			bytes = width(kind)
+		ty.size = bytes
+		ty.alignment = bytes
+	if kind == TYPE_PTR:
+		ty.size = 8
+		ty.alignment = 8
+	if kind == TYPE_ARRAY:
+		let element = ty.target
+		let e = vlayout(context, element, token)
+		if err_is(e):
+			ret e
+		let count = ty.array_count
+		let count_value: u64 = 0
+		if count.kind == TOKEN_INTEGER:
+			let v: u64 = 0
+			let e2 = vbits(context, count, vprim(context, TYPE_U64), &v)
+			if err_is(e2):
+				ret e2
+			count_value = v
+		else:
+			let found = zero(VDeclaration)
+			let e3 = vlookup_expr(context, ty.owner, count.data, count, &found)
+			if err_is(e3):
+				ret e3
+			let named_value = found.value
+			if named_value == null:
+				ret vf_fail(context, token, 205, "array count constant must be u64 [SPEC-values-constants]")
+			if named_value.kind != VDECL_CONSTANT:
+				ret vf_fail(context, token, 205, "array count constant must be u64 [SPEC-values-constants]")
+			let e4 = vnamed_value_resolve(context, named_value)
+			if err_is(e4):
+				ret e4
+			let constant_value = named_value.constant
+			if constant_value.untyped:
+				let literal = zero(I128)
+				let e5 = untyped_value(context, constant_value, &literal)
+				if err_is(e5):
+					ret e5
+				if i128_sign(literal) <= 0 || literal.hi != 0:
+					ret vf_fail(context, token, 205, "array count constant must be positive [SPEC-values-constants]")
+				count_value = literal.lo
+			else:
+				if vplain(constant_value.typ).kind != TYPE_U64:
+					ret vf_fail(context, token, 205, "array count constant must be u64 [SPEC-values-constants]")
+				count_value = constant_value.bits
+		if count_value == 0 || count_value > 18446744073709551615 / cvt(u64, element.size):
+			ret vf_fail(context, token, 205, "invalid or oversized fixed array [SPEC-types-layout]")
+		ty.field_count = cvt(isize, count_value)
+		ty.size = cvt(isize, count_value * cvt(u64, element.size))
+		ty.alignment = element.alignment
+	if kind == TYPE_RECORD:
+		if ty.generic != null:
+			if vinstance_open(ty):
+				ret vf_fail(context, token, 205, "recursive value layout [SPEC-types-records]")
+			let e = vinstance_fields(context, ty)
+			if err_is(e):
+				ret e
+		if ty.enum_type:
+			let e = vlayout_enum(context, ty)
+			if err_is(e):
+				ret e
+			ty.layout_state = 2
+			ret err_none()
+		let size: isize = 0
+		let alignment: isize = 1
+		if ty.record_fields.len == 0:
+			ret vf_fail(context, token, 599, "empty record definition is invalid [SPEC-types-records]")
+		let i: isize = 0
+		while i < ty.record_fields.len:
+			let field = ty.record_fields.data[i]
+			let field_type: *Type = null
+			let e = vresolve_type(context, field.type_ref, &field_type)
+			if err_is(e):
+				ret e
+			field.typ = field_type
+			let field_token = field.token
+			if ty.is_tuple:
+				field_token = token
+			let e2 = vlayout(context, field_type, field_token)
+			if err_is(e2):
+				ret e2
+			let field_alignment = field_type.alignment
+			if field_alignment > alignment:
+				alignment = field_alignment
+			if ty.union:
+				if !vunion_member(field_type):
+					ret vf_fail(context, field_token, 205, "a union field is an integer, a float, a pointer, or an array, record or union of them [SPEC-types-unions]")
+				if field_type.size > size:
+					size = field_type.size
+				i = i + 1
+				continue
+			let aligned: isize = 0
+			let e3 = vlayout_align(context, size, field_alignment, token, &aligned)
+			if err_is(e3):
+				ret e3
+			size = aligned
+			field.offset = size
+			if cvt(u64, size) + cvt(u64, field_type.size) > 9223372036854775807:
+				ret vf_fail(context, token, 205, "record size exceeds usize [SPEC-types-layout]")
+			size = size + field_type.size
+			i = i + 1
+		let requested = ty.attributes
+		if requested != 0:
+			if requested < alignment:
+				ret vf_fail(context, token, 205, "record align is below a field alignment [SPEC-types-layout]")
+			alignment = requested
+		let aligned_size: isize = 0
+		let e4 = vlayout_align(context, size, alignment, token, &aligned_size)
+		if err_is(e4):
+			ret e4
+		ty.size = aligned_size
+		ty.alignment = alignment
+	ty.layout_state = 2
+	ret err_none()
+
+# vinstance_open reports a value of an instance whose generic record is being laid out. T stays behind
+# pointers, so every instance has the same shape: holding one by value in another never ends.
+pub F vinstance_open(ty_in: *Type) -> bool:
+	let ty = ty_in
+	while ty.kind == TYPE_CONST || ty.kind == TYPE_ARRAY:
+		ty = ty.target
+	if ty.kind != TYPE_RECORD || ty.generic == null:
+		ret false
+	if ty.generic.layout_state == 1:
+		ret true
+	let i: isize = 0
+	while i < ty.generic.instances.len:
+		let other = ty.generic.instances.data[i]
+		if other != ty && other.layout_state == 1:
+			ret true
+		i = i + 1
+	ret false
+
+# vlayout_enum places the tag and, at one offset, the data of every variant (SPEC-types-enums).
+pub F vlayout_enum(context: *VProgram, ty: *Type) -> Err:
+	let size: isize = 0
+	let alignment: isize = 8
+	let i: isize = 0
+	while i < ty.variants.len:
+		let variant = ty.variants.data[i]
+		i = i + 1
+		if variant.type_ref == null:
+			continue
+		let payload: *Type = null
+		let e = vresolve_type(context, variant.type_ref, &payload)
+		if err_is(e):
+			ret e
+		variant.typ = payload
+		let e2 = vlayout(context, payload, variant.token)
+		if err_is(e2):
+			ret e2
+		size = inline imax(size, payload.size)
+		alignment = inline imax(alignment, payload.alignment)
+	let tag = vfield_new(context.lasting, "$tag", vprim(context, TYPE_U64), ty.token)
+	tag.typ = tag.type_ref
+	ty.record_fields = vec_new(context.lasting, cvt(isize, sizeof(*VField)))
+	vec_push(&ty.record_fields, &tag)
+	let offset = inline alignTo(8, alignment)
+	let j: isize = 0
+	while j < ty.variants.len:
+		let variant = ty.variants.data[j]
+		j = j + 1
+		if variant.typ != null:
+			let data = vfield_new(context.lasting, str_cat(context.lasting, "$", variant.name), variant.typ, variant.token)
+			data.typ = variant.typ
+			data.offset = offset
+			vec_push(&ty.record_fields, &data)
+	ty.size = inline alignTo(offset + size, alignment)
+	ty.alignment = alignment
+	ret err_none()
+
+# vinstance_fields gives an instance the fields of its generic record.
+pub F vinstance_fields(context: *VProgram, ty: *Type) -> Err:
+	# The instance may be another thread's; its fields are made here at once, under the type lock, in this
+	# thread's arena.
+	ty.record_fields = vec_new(context.lasting, cvt(isize, sizeof(*VField)))
+	ty.variants = vec_new(context.lasting, cvt(isize, sizeof(*VField)))
+	let binds = table_new(context.lasting, 0, 8, 8)
+	let i: isize = 0
+	while i < ty.generic.type_params.len:
+		let param = ty.generic.type_params.data[i]
+		let arg = ty.type_args.data[i]
+		tab_put_of(&binds, &param, ptrcast(*u8, &arg))
+		i = i + 1
+	let j: isize = 0
+	while j < ty.generic.variants.len:
+		let generic = ty.generic.variants.data[j]
+		j = j + 1
+		let variant = vfield_new(context.lasting, generic.name, null, generic.token)
+		variant.tag = generic.tag
+		if generic.type_ref != null:
+			let declared: *Type = null
+			let e = vresolve_type(context, generic.type_ref, &declared)
+			if err_is(e):
+				ret e
+			variant.type_ref = vsubst(context.lasting, declared, &binds)
+		vec_push(&ty.variants, &variant)
+	let k: isize = 0
+	while k < ty.generic.record_fields.len:
+		let field = ty.generic.record_fields.data[k]
+		k = k + 1
+		let declared: *Type = null
+		let e = vresolve_type(context, field.type_ref, &declared)
+		if err_is(e):
+			ret e
+		let added = vfield_new(context.lasting, field.name, vsubst(context.lasting, declared, &binds), field.token)
+		vec_push(&ty.record_fields, &added)
+	ret err_none()
+
+# SPEC-values-literals, SPEC-float-literals: contextual range checks and direct format rounding.
+pub F vbits(context: *VProgram, token: *Token, ty: *Type, out: *u64) -> Err:
+	let kind = vplain(ty).kind
+	let token_kind = token.kind
+	let value = token.data
+	*out = 0
+	if token_kind == 257:
+		if vfloat_type(kind):
+			if vword(value, "nan"):
+				if kind == TYPE_F32:
+					*out = 2143289344
+					ret err_none()
+				*out = 9221120237041090560
+				ret err_none()
+			if vword(value, "inf"):
+				if kind == TYPE_F32:
+					*out = 2139095040
+					ret err_none()
+				*out = 9218868437227405312
+				ret err_none()
+		if kind == TYPE_BOOL && (vword(value, "true") || vword(value, "false")):
+			if vword(value, "true"):
+				*out = 1
+				ret err_none()
+			*out = 0
+			ret err_none()
+		if (kind == TYPE_PTR || kind == TYPE_FUNCTION) && vword(value, "null"):
+			*out = 0
+			ret err_none()
+		vd_literal_context(context, token, ty)
+		ret vf_fail(context, token, 507, "literal does not match its type [SPEC-values-literals]")
+	if token_kind == 260:
+		if !vfloat_type(kind):
+			vd_literal_context(context, token, ty)
+			ret vf_fail(context, token, 501, "float literal requires f32 or f64 [SPEC-float-literals]")
+		if kind == TYPE_F32:
+			let single_bits: u64 = 0
+			let e = vf_float32_bits(context.lasting, value, &single_bits)
+			if err_is(e):
+				ret e
+			if single_bits & 2139095040 == 2139095040:
+				ret vf_fail(context, token, 507, "non-finite float literal [SPEC-float-literals]")
+			*out = single_bits
+			ret err_none()
+		let bits: u64 = 0
+		let e2 = vf_float_bits(context.lasting, value, &bits)
+		if err_is(e2):
+			ret e2
+		if (bits >> 52) & 2047 == 2047:
+			ret vf_fail(context, token, 507, "non-finite float literal [SPEC-float-literals]")
+		*out = bits
+		ret err_none()
+	if token_kind != 256 || kind < TYPE_I8 || kind > TYPE_U64:
+		vd_literal_context(context, token, ty)
+		ret vf_fail(context, token, 507, "integer literal requires integer type [SPEC-values-literals]")
+	let pos: isize = 0
+	let negative = vb(value, 0) == 45
+	if negative:
+		pos = 1
+	let base: u64 = 10
+	if vb(value, pos) == 48 && vb(value, pos + 1) == 120:
+		base = 16
+		pos = pos + 2
+	let digits = pos
+	let magnitude: u64 = 0
+	while vb(value, pos) != 0:
+		let digit = cvt(u64, hex(vb(value, pos)))
+		if digit >= base || magnitude > (18446744073709551615 - digit) / base:
+			ret vf_fail(context, token, 103, "invalid or overflowing integer [SPEC-values-literals]")
+		magnitude = magnitude * base + digit
+		pos = pos + 1
+	if digits == pos:
+		ret vf_fail(context, token, 101, "integer needs digits [SPEC-values-literals]")
+	let bits_width = cvt(u64, width(kind) * 8)
+	if signedp(kind):
+		let limit = cvt(u64, 1) << (bits_width - 1)
+		if (negative && magnitude > limit) || (!negative && magnitude >= limit):
+			ret vf_fail(context, token, 507, "signed integer literal out of range [SPEC-values-literals]")
+	else:
+		if negative && magnitude != 0:
+			ret vf_fail(context, token, 507, "negative unsigned literal [SPEC-values-literals]")
+		if bits_width < 64 && magnitude >= cvt(u64, 1) << bits_width:
+			ret vf_fail(context, token, 507, "unsigned integer literal out of range [SPEC-values-literals]")
+	if negative:
+		*out = 0 - magnitude
+		ret err_none()
+	*out = magnitude
+	ret err_none()
+
+# SPEC-values-constants: check scalar constants even when unused.
+pub F vconstant(context: *VProgram, constant: *VConstant) -> Err:
+	if constant.state == 2:
+		ret err_none()
+	if constant.state == 1:
+		ret vf_fail(context, constant.token, 205, "recursive constant/type dependency [SPEC-values-constants]")
+	constant.state = 1
+	if constant.untyped:
+		# A C without a type has no type and no storage: its integer literal is checked, even when unused.
+		if !is_integer_text(constant.initializer.data):
+			constant.state = 2
+			ret vf_fail(context, constant.initializer, 205, "a C without a type takes an integer literal; write C NAME: T = literal for other values [SPEC-values-constants]")
+		let literal = zero(I128)
+		let el = untyped_value(context, constant, &literal)
+		if err_is(el):
+			constant.state = 2
+			ret el
+		constant.state = 2
+		ret err_none()
+	let ty: *Type = null
+	let e = vresolve_type(context, constant.type_ref, &ty)
+	if err_is(e):
+		ret e
+	constant.typ = ty
+	let e2 = vlayout(context, ty, constant.token)
+	if err_is(e2):
+		ret e2
+	let bits: u64 = 0
+	let e3 = vbits(context, constant.initializer, ty, &bits)
+	if err_is(e3):
+		ret e3
+	constant.bits = bits
+	constant.state = 2
+	ret err_none()
+
+# SPEC-source-external-data: storable data or address-only opaque storage.
+pub F vexternal_resolve(context: *VProgram, external_value: *VExternalData) -> Err:
+	let ty: *Type = null
+	let e = vresolve_type(context, external_value.type_ref, &ty)
+	if err_is(e):
+		ret e
+	external_value.typ = ty
+	if external_value.defined:
+		let e3 = vdefined_type(context, external_value, ty)
+		if err_is(e3):
+			ret e3
+	if ty.kind != TYPE_FORWARD_RECORD:
+		let e2 = vlayout(context, ty, external_value.token)
+		if err_is(e2):
+			ret e2
+	if external_value.defined:
+		let e4 = vdefined_literal(context, external_value, ty)
+		if err_is(e4):
+			ret e4
+	if external_value.visible != 0:
+		let seen = table_new(context.lasting, 0, 8, 1)
+		ret vpublic_type(context, ty, external_value.token, &seen)
+	ret err_none()
+
+# vdefined_type checks the type of a V the program defines (SPEC-symbol-data): it is not const, and it has a size.
+pub F vdefined_type(context: *VProgram, external_value: *VExternalData, ty: *Type) -> Err:
+	if ty.kind == TYPE_CONST:
+		ret vf_fail(context, external_value.token, 501, "a V that the program defines is writable; a constant is a C [SPEC-symbol-data]")
+	if ty.kind == TYPE_VOID || ty.kind == TYPE_FORWARD_RECORD || ty.kind == TYPE_FUNCTION || ty.kind == TYPE_STORAGE || ty.kind == TYPE_VIEW:
+		ret vf_fail(context, external_value.token, 501, "V defines storage of a type with a size; this type has none [SPEC-symbol-data]")
+	ret err_none()
+
+# vdefined_literal gives the value of a V the program defines (SPEC-symbol-data) in bits: its literal, read as the
+# literal of a C of that type; a V without a literal starts as zero.
+pub F vdefined_literal(context: *VProgram, external_value: *VExternalData, ty: *Type) -> Err:
+	if external_value.initializer == null:
+		ret err_none()
+	let bits: u64 = 0
+	let e = vbits(context, external_value.initializer, ty, &bits)
+	if err_is(e):
+		ret e
+	external_value.bits = bits
+	ret err_none()
+
+pub F vnamed_value_resolve(context: *VProgram, value: *VNamedValue) -> Err:
+	if value.kind == VDECL_CONSTANT:
+		ret vconstant(context, value.constant)
+	ret vexternal_resolve(context, value.external_data)
+
+pub F vpointer(mem: *Arena, owner: *VModule, pointee: *Type, token: *Token) -> *Type:
+	let ty = vtype_new(mem, TYPE_PTR, "", owner, token)
+	ty.target = pointee
+	ty.canonical = ty
+	ty.resolve_state = 2
+	ty.size = 8
+	ty.alignment = 8
+	ty.layout_state = 2
+	ret ty
+
+# vnode_struct: allocate a checked Node and register it in the current function's checked_nodes.
+pub F vnode_struct(fc: *VCheckContext, kind: isize, ty: *Type, token: *Token) -> *Node:
+	let node = node_new(fc.program.lasting, kind, ty, token)
+	let checked_function = fc.function
+	vec_push(&checked_function.checked_nodes, &node)
+	ret node
+
+pub F vcheck_function_owner(fc: *VCheckContext) -> *VModule:
+	ret fc.function.owner
+
+pub F vcheck_function_result(fc: *VCheckContext) -> *Type:
+	ret fc.function.result
+
+# SPEC-module-use, SPEC-module-linkage: resolve aliases and compare program-wide external names.
+pub F vprogram_resolve(context: *VProgram) -> Err:
+	let e = vprogram_resolve_declarations(context)
+	if err_is(e):
+		ret e
+	let e2 = vresolve_functions(context, 0, context.functions.len)
+	if err_is(e2):
+		ret e2
+	ret vprogram_resolve_linkage(context)
+
+# vprogram_resolve_declarations resolves the imports, the types, the constants and the external data; then the
+# functions' signatures (vresolve_functions) and their linkage (vprogram_resolve_linkage) are resolved.
+pub F vprogram_resolve_declarations(context: *VProgram) -> Err:
+	vresolve_imports(context)
+	let i: isize = 0
+	while i < context.types.len:
+		let declared = context.types.data[i]
+		let e2 = vd_resolve_type_decl(context, declared)
+		if err_is(e2):
+			ret e2
+		i = i + 1
+	i = 0
+	while i < context.constants.len:
+		let constant = context.constants.data[i]
+		let e3 = vd_resolve_constant(context, constant)
+		if err_is(e3):
+			ret e3
+		i = i + 1
+	i = 0
+	while i < context.external_data.len:
+		let external = context.external_data.data[i]
+		let e4 = vd_resolve_external(context, external)
+		if err_is(e4):
+			ret e4
+		i = i + 1
+	ret err_none()
+
+# vresolve_functions resolves the signatures of the functions from up to to. Several ranges may be resolved at
+# once, each with its own context: a function's parameter and result types are its own (private), and what they
+# share (named types, instances, layouts) takes the type lock.
+pub F vresolve_functions(context: *VProgram, from: isize, to: isize) -> Err:
+	let i = from
+	while i < to:
+		let function = context.functions.data[i]
+		let e5 = vd_resolve_function(context, function, i)
+		if err_is(e5):
+			ret e5
+		i = i + 1
+	ret err_none()
+
+# vprogram_resolve_linkage checks the C names of the functions and of the external data (SPEC-module-linkage),
+# once every signature is resolved.
+pub F vprogram_resolve_linkage(context: *VProgram) -> Err:
+	let i: isize = 0
+	while i < context.functions.len:
+		let current = context.functions.data[i]
+		if current.signature.kind == TYPE_NAT:
+			i = i + 1
+			continue
+		let ci = VLINK_EXPORT
+		while ci <= VLINK_EXTERN:
+			let c_name = str_empty()
+			if ci == VLINK_EXPORT:
+				c_name = current.export_symbol
+			else:
+				c_name = current.extern_symbol
+			if slen(c_name) > 0:
+				let before: isize = 0
+				while before < i:
+					let other = context.functions.data[before]
+					if other.signature.kind == TYPE_NAT:
+						before = before + 1
+						continue
+					let oi = VLINK_EXPORT
+					while oi <= VLINK_EXTERN:
+						let other_name = str_empty()
+						if oi == VLINK_EXPORT:
+							other_name = other.export_symbol
+						else:
+							other_name = other.extern_symbol
+						if slen(other_name) > 0 && str_eq(c_name, other_name):
+							if current.owner == other.owner || (ci == VLINK_EXPORT && oi == VLINK_EXPORT):
+								ret vf_fail(context, current.token, 207, "duplicate C linkage name [SPEC-module-linkage]")
+							if !vteq(current.signature, other.signature):
+								ret vf_fail(context, current.token, 501, "conflicting C linkage signatures [SPEC-module-linkage]")
+						oi = oi + 1
+					before = before + 1
+			ci = ci + 1
+		i = i + 1
+	ret vcheck_data_linkage(context)
+
+# SPEC-module-linkage: external data retains every const position and target kind.
+pub F vcheck_data_linkage(context: *VProgram) -> Err:
+	let index: isize = 0
+	while index < context.external_data.len:
+		let current = context.external_data.data[index]
+		index = index + 1
+		if current.typ.kind == TYPE_NAT:
+			continue
+		let k: isize = 0
+		while k < index - 1:
+			let other = context.external_data.data[k]
+			k = k + 1
+			if other.typ.kind == TYPE_NAT:
+				continue
+			if !str_eq(current.symbol, other.symbol):
+				continue
+			if current.owner == other.owner:
+				ret vf_fail(context, current.token, 207, "duplicate C linkage name [SPEC-module-linkage]")
+			if !vteq(current.typ, other.typ):
+				ret vf_fail(context, current.token, 501, "conflicting C data types [SPEC-module-linkage]")
+		let f: isize = 0
+		while f < context.functions.len:
+			let function = context.functions.data[f]
+			f = f + 1
+			let by_export = slen(function.export_symbol) > 0 && str_eq(current.symbol, function.export_symbol)
+			let by_extern = slen(function.extern_symbol) > 0 && str_eq(current.symbol, function.extern_symbol)
+			if by_export || by_extern:
+				ret vf_fail(context, current.token, 501, "C linkage target kind mismatch [SPEC-module-linkage]")
+	ret err_none()
+
+pub F vd_resolve_type_decl_inner(context: *VProgram, declared: *Type) -> Err:
+	let canonical: *Type = null
+	let e = vresolve_type(context, declared, &canonical)
+	if err_is(e):
+		ret e
+	if canonical.kind != TYPE_VOID && canonical.kind != TYPE_FORWARD_RECORD && canonical.kind != TYPE_FUNCTION && canonical.kind != TYPE_STORAGE:
+		let e2 = vlayout(context, canonical, declared.token)
+		if err_is(e2):
+			ret e2
+	if declared.visible != 0:
+		# A public alias cannot hide a private R; a public R publishes its fields' types.
+		let seen = table_new(context.lasting, 0, 8, 1)
+		let e3 = vpublic_type(context, canonical, declared.token, &seen)
+		if err_is(e3):
+			ret e3
+		if canonical.kind == TYPE_RECORD:
+			let i: isize = 0
+			while i < canonical.record_fields.len:
+				let field = canonical.record_fields.data[i]
+				i = i + 1
+				let seen2 = table_new(context.lasting, 0, 8, 1)
+				let e4 = vpublic_type(context, field.typ, declared.token, &seen2)
+				if err_is(e4):
+					ret e4
+	ret err_none()
+
+pub F vd_resolve_function_inner(context: *VProgram, function: *VFunction, i: isize) -> Err:
+	let token = function.token
+	let result: *Type = null
+	let e = vresolve_type(context, function.result_ref, &result)
+	if err_is(e):
+		ret e
+	function.result = result
+	if result.kind != TYPE_VOID:
+		let e2 = vlayout(context, result, token)
+		if err_is(e2):
+			ret e2
+	let ftype = vtype_new(context.lasting, TYPE_FUNCTION, "", function.owner, token)
+	ftype.attributes = function.attributes
+	ftype.result = result
+	let i2: isize = 0
+	while i2 < function.parameters.len:
+		let parameter = function.parameters.data[i2]
+		i2 = i2 + 1
+		let ptype: *Type = null
+		let e3 = vresolve_type(context, parameter.type_ref, &ptype)
+		if err_is(e3):
+			ret e3
+		let e4 = vlayout(context, ptype, parameter.token)
+		if err_is(e4):
+			ret e4
+		parameter.typ = ptype
+		vec_push(&ftype.parameters, &ptype)
+	ftype.canonical = ftype
+	ftype.resolve_state = 2
+	ftype.size = 8
+	ftype.alignment = 8
+	ftype.layout_state = 2
+	function.signature = ftype
+	if function.visible != 0:
+		let seen = table_new(context.lasting, 0, 8, 1)
+		let e5 = vpublic_type(context, ftype, token, &seen)
+		if err_is(e5):
+			ret e5
+	if slen(function.export_symbol) > 0 || slen(function.extern_symbol) > 0:
+		let idx: isize = -1
+		while idx < ftype.parameters.len:
+			let ty = ftype.result
+			if idx >= 0:
+				ty = ftype.parameters.data[idx]
+			idx = idx + 1
+			let plain = vplain(ty)
+			if plain.enum_type:
+				let e6 = vlayout(context, plain, token)
+				if err_is(e6):
+					ret e6
+				if plain.record_fields.len != 1:
+					ret vf_fail(context, token, 205, "an enum with data has no C form [SPEC-types-enums]")
+	if slen(function.export_symbol) > 0:
+		let e7 = vcname(context, function.export_symbol, token)
+		if err_is(e7):
+			ret e7
+	if slen(function.extern_symbol) > 0:
+		let e8 = vcname(context, function.extern_symbol, token)
+		if err_is(e8):
+			ret e8
+		function.label = function.extern_symbol
+	if slen(function.extern_symbol) == 0:
+		function.label = str_cat(context.lasting, ".Lscarp_fn_", itoa(context.lasting, i))
+	ret err_none()
+
+# vd_resolve_type_decl: on a recorded diagnostic the declaration becomes an error type.
+pub F vd_resolve_type_decl(context: *VProgram, declared: *Type) -> Err:
+	let e = vd_resolve_type_decl_inner(context, declared)
+	if err_is(e):
+		if !str_eq(e, errDiagnostic()):
+			ret e
+		declared.kind = TYPE_NAT
+		declared.canonical = declared
+		declared.resolve_state = 2
+		declared.layout_state = 2
+	ret err_none()
+
+pub F vd_resolve_function(context: *VProgram, function: *VFunction, i: isize) -> Err:
+	let e = vd_resolve_function_inner(context, function, i)
+	if err_is(e):
+		if !str_eq(e, errDiagnostic()):
+			ret e
+		let t = vtype_new(context.lasting, TYPE_NAT, "NaT", function.owner, function.token)
+		function.signature = t
+		function.result = t
+	ret err_none()
+
+pub F vd_resolve_constant(context: *VProgram, item: *VConstant) -> Err:
+	let e = vconstant(context, item)
+	if err_is(e):
+		if !str_eq(e, errDiagnostic()):
+			ret e
+		item.typ = vtype_new(context.lasting, TYPE_NAT, "NaT", item.owner, item.token)
+		item.state = 2
+	ret err_none()
+
+pub F vd_resolve_external(context: *VProgram, item: *VExternalData) -> Err:
+	let e = vexternal_resolve(context, item)
+	if err_is(e):
+		if !str_eq(e, errDiagnostic()):
+			ret e
+		item.typ = vtype_new(context.lasting, TYPE_NAT, "NaT", item.owner, item.token)
+	ret err_none()
+
+# node_unary is whether kind's record is NUnary.
+pub F node_unary(kind: isize) -> bool:
+	ret kind == NODE_ADDRESS || kind == NODE_AUTOVIEW || kind == NODE_CAST || kind == NODE_CONVERT || kind == NODE_DEREF || kind == NODE_DISCARD_CALL || kind == NODE_SUPPRESS_VIEW || kind == NODE_RETURN
+
+# node_size is the size of the record of a node kind (the head alone for a kind without one).
+pub F node_size(kind: isize) -> usize:
+	if kind == NODE_LITERAL:
+		ret sizeof(NLiteral)
+	if kind == NODE_STRING:
+		ret sizeof(NString)
+	if kind == NODE_LOCAL:
+		ret sizeof(NLocal)
+	if kind == NODE_EXTERNAL:
+		ret sizeof(NExternal)
+	if kind == NODE_FUNCTION || kind == NODE_FUNCTION_ADDRESS:
+		ret sizeof(NFunction)
+	if node_unary(kind):
+		ret sizeof(NUnary)
+	if kind == NODE_BINARY:
+		ret sizeof(NBinary)
+	if kind == NODE_FIELD:
+		ret sizeof(NField)
+	if kind == NODE_AREF || kind == NODE_OFFSET:
+		ret sizeof(NIndex)
+	if kind == NODE_SUBSLICE:
+		ret sizeof(NSubslice)
+	if kind == NODE_CALL:
+		ret sizeof(NCall)
+	if kind == NODE_INLINE:
+		ret sizeof(NInline)
+	if kind == NODE_RECORD:
+		ret sizeof(NRecord)
+	if kind == NODE_ARRAY_LITERAL:
+		ret sizeof(NArray)
+	if kind == NODE_BLOCK:
+		ret sizeof(NBlock)
+	if kind == NODE_LET:
+		ret sizeof(NLet)
+	if kind == NODE_SET:
+		ret sizeof(NSet)
+	if kind == NODE_IF:
+		ret sizeof(NIf)
+	if kind == NODE_WHILE:
+		ret sizeof(NWhile)
+	if kind == NODE_DEFER:
+		ret sizeof(NDefer)
+	if kind == NODE_FENCE:
+		ret sizeof(NFence)
+	ret sizeof(Node)
+
+# node_new allocates a checked node of kind, zeroed, with its lists initialized.
+pub F node_new(mem: *Arena, kind: isize, ty: *Type, token: *Token) -> *Node:
+	let node = ptrcast(*Node, arena_alloc(mem, node_size(kind)))
+	node.kind = kind
+	node.type_ref = ty
+	node.token = token
+	if kind == NODE_CALL:
+		as_call(node).arguments = vec_new(mem, cvt(isize, sizeof(*Node)))
+	elif kind == NODE_INLINE:
+		as_inline(node).statements = vec_new(mem, cvt(isize, sizeof(*Node)))
+	elif kind == NODE_RECORD:
+		as_record(node).initializers = vec_new(mem, cvt(isize, sizeof(*VRecordInitializer)))
+	elif kind == NODE_ARRAY_LITERAL:
+		as_array(node).values = vec_new(mem, cvt(isize, sizeof(*Node)))
+	elif kind == NODE_BLOCK:
+		as_block(node).statements = vec_new(mem, cvt(isize, sizeof(*Node)))
+	ret node
+
+# node_wrong_kind is the internal error of an as_* function given a node of another kind.
+pub F node_wrong_kind(n: *Node, record: Str):
+	let digits = zero([24]u8)
+	fatal4("checked node of kind ", decimal_into(&digits[0], cvt(u64, n.kind)), " read as ", record)
+
+pub F as_literal(n: *Node) -> *NLiteral:
+	if n.kind != NODE_LITERAL:
+		node_wrong_kind(n, "NLiteral")
+	ret ptrcast(*NLiteral, n)
+
+pub F as_string(n: *Node) -> *NString:
+	if n.kind != NODE_STRING:
+		node_wrong_kind(n, "NString")
+	ret ptrcast(*NString, n)
+
+pub F as_local(n: *Node) -> *NLocal:
+	if n.kind != NODE_LOCAL:
+		node_wrong_kind(n, "NLocal")
+	ret ptrcast(*NLocal, n)
+
+pub F as_external(n: *Node) -> *NExternal:
+	if n.kind != NODE_EXTERNAL:
+		node_wrong_kind(n, "NExternal")
+	ret ptrcast(*NExternal, n)
+
+pub F as_function(n: *Node) -> *NFunction:
+	if n.kind != NODE_FUNCTION && n.kind != NODE_FUNCTION_ADDRESS:
+		node_wrong_kind(n, "NFunction")
+	ret ptrcast(*NFunction, n)
+
+pub F as_unary(n: *Node) -> *NUnary:
+	if !node_unary(n.kind):
+		node_wrong_kind(n, "NUnary")
+	ret ptrcast(*NUnary, n)
+
+pub F as_binary(n: *Node) -> *NBinary:
+	if n.kind != NODE_BINARY:
+		node_wrong_kind(n, "NBinary")
+	ret ptrcast(*NBinary, n)
+
+pub F as_field(n: *Node) -> *NField:
+	if n.kind != NODE_FIELD:
+		node_wrong_kind(n, "NField")
+	ret ptrcast(*NField, n)
+
+pub F as_index(n: *Node) -> *NIndex:
+	if n.kind != NODE_AREF && n.kind != NODE_OFFSET:
+		node_wrong_kind(n, "NIndex")
+	ret ptrcast(*NIndex, n)
+
+pub F as_subslice(n: *Node) -> *NSubslice:
+	if n.kind != NODE_SUBSLICE:
+		node_wrong_kind(n, "NSubslice")
+	ret ptrcast(*NSubslice, n)
+
+pub F as_call(n: *Node) -> *NCall:
+	if n.kind != NODE_CALL:
+		node_wrong_kind(n, "NCall")
+	ret ptrcast(*NCall, n)
+
+pub F as_inline(n: *Node) -> *NInline:
+	if n.kind != NODE_INLINE:
+		node_wrong_kind(n, "NInline")
+	ret ptrcast(*NInline, n)
+
+pub F as_record(n: *Node) -> *NRecord:
+	if n.kind != NODE_RECORD:
+		node_wrong_kind(n, "NRecord")
+	ret ptrcast(*NRecord, n)
+
+pub F as_array(n: *Node) -> *NArray:
+	if n.kind != NODE_ARRAY_LITERAL:
+		node_wrong_kind(n, "NArray")
+	ret ptrcast(*NArray, n)
+
+pub F as_block(n: *Node) -> *NBlock:
+	if n.kind != NODE_BLOCK:
+		node_wrong_kind(n, "NBlock")
+	ret ptrcast(*NBlock, n)
+
+pub F as_let(n: *Node) -> *NLet:
+	if n.kind != NODE_LET:
+		node_wrong_kind(n, "NLet")
+	ret ptrcast(*NLet, n)
+
+pub F as_set(n: *Node) -> *NSet:
+	if n.kind != NODE_SET:
+		node_wrong_kind(n, "NSet")
+	ret ptrcast(*NSet, n)
+
+pub F as_if(n: *Node) -> *NIf:
+	if n.kind != NODE_IF:
+		node_wrong_kind(n, "NIf")
+	ret ptrcast(*NIf, n)
+
+pub F as_while(n: *Node) -> *NWhile:
+	if n.kind != NODE_WHILE:
+		node_wrong_kind(n, "NWhile")
+	ret ptrcast(*NWhile, n)
+
+pub F as_defer(n: *Node) -> *NDefer:
+	if n.kind != NODE_DEFER:
+		node_wrong_kind(n, "NDefer")
+	ret ptrcast(*NDefer, n)
+
+pub F as_fence(n: *Node) -> *NFence:
+	if n.kind != NODE_FENCE:
+		node_wrong_kind(n, "NFence")
+	ret ptrcast(*NFence, n)
+
+
+# node_condition is the condition of an IF or a WHILE.
+pub F node_condition(n: *Node) -> *Node:
+	if n.kind == NODE_WHILE:
+		ret as_while(n).condition
+	ret as_if(n).condition
+
+# width is the byte width of a primitive kind.
+pub F width(k: isize) -> isize:
+	if k == TYPE_VOID:
+		ret 0
+	if k == TYPE_BOOL || k == TYPE_I8 || k == TYPE_U8:
+		ret 1
+	if k == TYPE_I16 || k == TYPE_U16:
+		ret 2
+	if k == TYPE_I32 || k == TYPE_U32 || k == TYPE_F32:
+		ret 4
+	ret 8
+
+pub F signedp(k: isize) -> bool:
+	ret k >= TYPE_I8 && k <= TYPE_I64 && k % 2 == 0

@@ -1,0 +1,16 @@
+# Spec: SPEC-values-literals
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: literal, integer, type, operator
+# Focus: One integer literal type serves as u8 and as u16 operands in different positions.
+# Pair: ng-8.scarp
+unit spec_example
+
+F main() -> i32 export "main":
+	let a: u8 = 200
+	let b: u16 = 300
+	let x: u8 = cvt(u8, a + 55)
+	let y: u16 = cvt(u16, b + 1)
+	let z: i32 = cvt(i32, y)
+	ret cvt(i32, z - 301)

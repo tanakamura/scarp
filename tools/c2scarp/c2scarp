@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+"""Generate checked SCARP C bindings from a TOML export list."""
+import sys
+
+if sys.version_info < (3, 11):
+    sys.exit('c2scarp: Python 3.11 or newer is required')
+
+from c2scarp import main
+
+if __name__ == '__main__':
+    raise SystemExit(main())

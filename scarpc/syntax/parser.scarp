@@ -1,0 +1,2370 @@
+unit
+
+# Port of bootstrap/go/frontend/parser.go: source text -> AST (docs/language_spec/syntax-to-ast.md).
+# Go's panic(parseBail{}) and its recover are the setjmp/longjmp pair: every recover point
+# (header, item, stmtOrSkip) pushes a jump buffer; parse_fail reports and jumps to the innermost.
+
+pub C TNAME: isize = 0
+pub C TINT: isize = 1
+pub C TFLOAT: isize = 2
+pub C TSTRING: isize = 3
+pub C TOP: isize = 4
+pub C TCOMMENT: isize = 5
+pub C TNEWLINE: isize = 6
+pub C TINDENT: isize = 7
+pub C TDEDENT: isize = 8
+pub C TERROR: isize = 9
+pub C TEOF: isize = 10
+# TBODY stands for the body of a function that is not lexed (a lazy source, vlex): start is the body's first line,
+# end the line after it, aux the end of its last token.
+pub C TBODY: isize = 11
+
+pub F _setjmp(env: *u8) -> i32 attr(returns_twice) extern "_setjmp"
+pub F longjmp(env: *u8, value: i32) attr(noreturn) extern "longjmp"
+
+# ptok is one token. A name holds module paths (root::m::x); a string its decoded bytes; a
+# comment its lines without '#'. top marks the first token of a line at depth 0: an item.
+pub R PTok:
+	kind: isize
+	text: Str
+	start: isize
+	end: isize
+	top: bool
+	aux: isize
+
+pub R Lexer:
+	program: *VProgram
+	source: *VSource
+	data: Str
+	pos: isize
+	toks: Vec[PTok]
+	indents: Vec[isize]
+	brackets: Vec[isize]
+	top: bool
+
+pub F identstart(c: isize) -> bool attr(inline):
+	ret c == 95 || (c >= 97 && c <= 122) || (c >= 65 && c <= 90)
+
+pub F identchar(c: isize) -> bool attr(inline):
+	ret inline identstart(c) || (c >= 48 && c <= 57)
+
+pub F pdigit(c: isize) -> bool:
+	ret c >= 48 && c <= 57
+
+# linecol spells the line and column of offset i in data: "line:col".
+pub F linecol(mem: *Arena, data: Str, i: isize) -> Str:
+	let prefix = str_sub(data, 0, i)
+	let line = 1 + str_count(prefix, "\n")
+	let col = i - str_last_index_byte(prefix, 10)
+	ret str_cat3(mem, itoa(mem, line), ":", itoa(mem, col))
+
+pub F lx_at(l: *Lexer, i: isize) -> isize attr(inline):
+	if i < slen(l.data) && i >= 0:
+		ret cvt(isize, l.data[cvt(usize, i)])
+	ret 0
+
+pub F lx_emit(l: *Lexer, kind: isize, text: Str, start: isize, end: isize):
+	let t = PTok{kind: kind, text: text, start: start, end: end, top: false, aux: 0}
+	if l.top && kind != TINDENT && kind != TDEDENT:
+		t.top = true
+		l.top = false
+	vec_push(&l.toks, &t)
+	ret
+
+# lx_fail reports an error and leaves a TERROR token where it was.
+pub F lx_fail(l: *Lexer, start: isize, end: isize, code: isize, message: Str):
+	let e = imin(inline imax(end, start), slen(l.data))
+	let tok = vtoken_new(l.program.lasting, TOKEN_IDENTIFIER, str_sub(l.data, start, e), start, l.source)
+	tok.end = e
+	vf_fail(l.program, tok, code, message)
+	lx_emit(l, TERROR, str_empty(), start, e)
+	ret
+
+pub F lx_line_end(l: *Lexer, i: isize) -> isize:
+	let rest = str_from(l.data, i)
+	let at = str_index_byte(rest, 10)
+	if at >= 0:
+		ret i + at
+	ret slen(l.data)
+
+# lx_blank reports whether the rest of the line from i is whitespace.
+pub F lx_blank(l: *Lexer, i: isize) -> bool:
+	ret slen(str_trim_space(str_sub(l.data, i, lx_line_end(l, i)))) == 0
+
+# vlex returns the tokens of the source.
+pub F vlex(program: *VProgram, source: *VSource) -> Vec[PTok]:
+	ret vlex_range(program, source, 0, slen(source.data))
+
+# vlex_range lexes the bytes from up to to of the source, as if the file ended at to. Of a lazy source
+# (VSource.lazy) the body of each function at the left margin is one TBODY token, lexed when it is needed
+# (vparse_body).
+pub F vlex_range(program: *VProgram, source: *VSource, from: isize, to: isize) -> Vec[PTok]:
+	let l = Lexer{program: program, source: source, data: str_sub(source.data, 0, to), pos: from,
+		toks: heap_vec_new(cvt(isize, sizeof(PTok))), indents: vec_new(program.lasting, cvt(isize, sizeof(isize))),
+		brackets: vec_new(program.lasting, cvt(isize, sizeof(isize))), top: false}
+	inline vec_push_isize(&l.indents, 0)
+	if from > 0:
+		# A body: the line before it ended with the function's line.
+		lx_emit(&l, TNEWLINE, str_empty(), from - 1, from - 1)
+	while l.pos < slen(l.data):
+		if l.brackets.len == 0 && !lx_line(&l):
+			continue
+		let header = source.lazy && l.top && function_line(l.data, l.pos)
+		lx_rest(&l)
+		let n = l.toks.len
+		if header && l.brackets.len == 0 && n >= 2 && (l.toks.data[n - 1]).kind == TNEWLINE && (l.toks.data[n - 2]).kind == TOP && str_eq((l.toks.data[n - 2]).text, ":"):
+			let last: isize = 0
+			let next = body_extent(l.data, l.pos, &last)
+			lx_emit(&l, TBODY, str_empty(), l.pos, next)
+			(l.toks.data[l.toks.len - 1]).aux = last
+			l.pos = next
+	if l.brackets.len > 0:
+		let open = l.brackets.data[l.brackets.len - 1]
+		l.brackets.len = 0
+		lx_fail(&l, open, open + 1, 106, str_cat3(program.lasting, "'", str_sub(l.data, open, open + 1), str_cat3(program.lasting, "' at ", linecol(program.lasting, l.data, open), " is not closed by the end of the file [syntax-to-ast]")))
+	let n = l.toks.len
+	if n > 0 && (l.toks.data[n - 1]).kind != TNEWLINE && (l.toks.data[n - 1]).kind != TDEDENT && (l.toks.data[n - 1]).kind != TBODY:
+		lx_emit(&l, TNEWLINE, str_empty(), slen(l.data), slen(l.data))
+	while l.indents.len > 1:
+		l.indents.len = l.indents.len - 1
+		lx_emit(&l, TDEDENT, str_empty(), slen(l.data), slen(l.data))
+	lx_emit(&l, TEOF, str_empty(), slen(l.data), slen(l.data))
+	ret l.toks
+
+# function_line reports a line at the left margin that declares a function: F, or pub F.
+pub F function_line(data: Str, at: isize) -> bool:
+	let rest = str_from(data, at)
+	ret str_has_prefix(rest, "F ") || str_has_prefix(rest, "pub F ")
+
+# body_extent finds the end of the body whose first line starts at start: the first line at the left margin
+# that is not blank, outside brackets, which it returns. last is the end of the body's last token: the last
+# byte that is not blank of its last line of code, or the end of its last comment line.
+pub F body_extent(data: Str, start: isize, last: *isize) -> isize:
+	let n = slen(data)
+	let pos = start
+	let depth: isize = 0
+	*last = start
+	while pos < n:
+		let q = pos
+		while q < n && (data[cvt(usize, q)] == 9 || data[cvt(usize, q)] == 32 || data[cvt(usize, q)] == 13):
+			q = q + 1
+		if depth == 0:
+			if q >= n || data[cvt(usize, q)] == 10:
+				pos = q + 1
+				continue
+			if data[cvt(usize, pos)] != 9:
+				break
+			if data[cvt(usize, q)] == 35:
+				let e = q
+				while e < n && data[cvt(usize, e)] != 10:
+					e = e + 1
+				*last = e
+				pos = e + 1
+				continue
+		let i = q
+		while i < n && data[cvt(usize, i)] != 10:
+			let c = data[cvt(usize, i)]
+			if c == 34:
+				i = i + 1
+				while i < n && data[cvt(usize, i)] != 34 && data[cvt(usize, i)] != 10:
+					if data[cvt(usize, i)] == 92:
+						i = i + 1
+					i = i + 1
+			elif c == 40 || c == 91 || c == 123:
+				depth = depth + 1
+			elif (c == 41 || c == 93 || c == 125) && depth > 0:
+				depth = depth - 1
+			if i < n && data[cvt(usize, i)] != 32 && data[cvt(usize, i)] != 9 && data[cvt(usize, i)] != 13 && data[cvt(usize, i)] != 10:
+				*last = i + 1
+			if i < n && data[cvt(usize, i)] != 10:
+				i = i + 1
+		pos = i + 1
+	if pos > n:
+		pos = n
+	ret pos
+
+# lx_line reads the indentation of a line. A blank line is skipped and a comment read whole; it
+# reports whether code follows on the line.
+pub F lx_line(l: *Lexer) -> bool:
+	let start = l.pos
+	while lx_at(l, l.pos) == 9:
+		l.pos = l.pos + 1
+	let level = l.pos - start
+	if lx_blank(l, l.pos):
+		l.pos = imin(lx_line_end(l, l.pos) + 1, slen(l.data))
+		ret false
+	let c = lx_at(l, l.pos)
+	if c == 32 || c == 13:
+		# Its depth is unknown: the line is left out, and the item holding it with it.
+		let end = lx_line_end(l, l.pos)
+		c = lx_at(l, l.pos)
+		while c == 32 || c == 9 || c == 13:
+			l.pos = l.pos + 1
+			c = lx_at(l, l.pos)
+		lx_fail(l, start, l.pos, 201, "indent with tabs only: this line has spaces before its first word [syntax-to-ast]")
+		lx_emit(l, TNEWLINE, str_empty(), end, end)
+		l.pos = imin(end + 1, slen(l.data))
+		ret false
+	lx_indent(l, level, l.pos)
+	if lx_at(l, l.pos) != 35:
+		ret true
+	# A comment: its '#' lines at the same depth with no blank line between them.
+	let first = l.pos
+	let lines = buf_new(l.program.lasting)
+	let count: isize = 0
+	while true:
+		let end = lx_line_end(l, l.pos)
+		let text = str_sub(l.data, l.pos + 1, end)
+		text = str_trim_suffix(text, "\x0d")
+		text = str_trim_prefix(text, " ")
+		if count > 0:
+			buf_byte(&lines, 10)
+		buf_str(&lines, text)
+		count = count + 1
+		let last = end
+		l.pos = imin(end + 1, slen(l.data))
+		let next = l.pos
+		while next < slen(l.data) && l.data[cvt(usize, next)] == 9:
+			next = next + 1
+		if next - l.pos != level || lx_at(l, next) != 35 || end >= slen(l.data):
+			lx_emit(l, TCOMMENT, buf_text(&lines), first, last)
+			lx_emit(l, TNEWLINE, str_empty(), last, last)
+			ret false
+		l.pos = next
+	ret false
+
+# lx_indent opens or closes blocks for a line at level.
+pub F lx_indent(l: *Lexer, level: isize, at: isize):
+	let top = l.indents.data[l.indents.len - 1]
+	if level > top:
+		inline vec_push_isize(&l.indents, level)
+		lx_emit(l, TINDENT, str_empty(), at, at)
+		if level > top + 1:
+			lx_fail(l, at - level + top, at, 201, str_cat3(l.program.lasting, "this line is ", itoa(l.program.lasting, level - top), " tabs deeper than the line before; a block is one tab deeper [syntax-to-ast]"))
+	elif level < top:
+		while level < l.indents.data[l.indents.len - 1]:
+			l.indents.len = l.indents.len - 1
+			lx_emit(l, TDEDENT, str_empty(), at, at)
+		if level > l.indents.data[l.indents.len - 1]:
+			inline vec_push_isize(&l.indents, level)
+			lx_fail(l, at - level, at, 201, "this line's depth matches no open block [syntax-to-ast]")
+	l.top = level == 0
+	ret
+
+# line words start a line that cannot continue an expression.
+pub F is_line_word(w: Str) -> bool:
+	ret (str_eq(w, "F") || str_eq(w, "R") || str_eq(w, "U") || str_eq(w, "E") || str_eq(w, "T") || str_eq(w, "C") || str_eq(w, "V") ||
+			str_eq(w, "pub") || str_eq(w, "mod") || str_eq(w, "source") || str_eq(w, "use") || str_eq(w, "unit") ||
+			str_eq(w, "static_if") || str_eq(w, "let") || str_eq(w, "ret") || str_eq(w, "if") || str_eq(w, "elif") || str_eq(w, "else") ||
+			str_eq(w, "while") || str_eq(w, "match") || str_eq(w, "case") || str_eq(w, "break") || str_eq(w, "continue") ||
+			str_eq(w, "defer"))
+
+# lx_unclosed reports, at the start of a line inside brackets, a line that starts an item or a
+# statement: the innermost bracket was left open, and lexing goes on from this line.
+pub F lx_unclosed(l: *Lexer) -> bool:
+	let i = l.pos
+	while lx_at(l, i) == 9 || lx_at(l, i) == 32:
+		i = i + 1
+	let word = i
+	while identchar(lx_at(l, i)):
+		i = i + 1
+	let w = str_sub(l.data, word, i)
+	let after = lx_at(l, i)
+	let is_word = lx_at(l, word) == 35 || (is_line_word(w) && (after == 32 || after == 10 || after == 13 || after == 0))
+	if !is_word:
+		ret false
+	let open = l.brackets.data[l.brackets.len - 1]
+	l.brackets.len = 0
+	let at = linecol(l.program.lasting, l.data, l.pos)
+	let line_text = str_sub(at, 0, str_index_byte(at, 58))
+	lx_fail(l, open, open + 1, 106, str_cat3(l.program.lasting, "'", str_sub(l.data, open, open + 1), str_cat3(l.program.lasting, "' at ", linecol(l.program.lasting, l.data, open), str_cat3(l.program.lasting, " is not closed before line ", line_text, " [syntax-to-ast]"))))
+	lx_emit(l, TNEWLINE, str_empty(), l.pos, l.pos)
+	ret true
+
+# lx_op_of returns the operator starting at pos, or "" (the longest two-character operator first).
+# lx_op_of is the operator at l.pos, whose first byte is c: three or two bytes when they spell one, else c alone
+# when it is an operator, else empty.
+pub F lx_op_of(l: *Lexer, c: isize) -> Str:
+	let n = inline lx_at(l, l.pos + 1)
+	let len: isize = 0
+	# . - < > = ! & | are 46 45 60 62 61 33 38 124.
+	if c == 46 && n == 46 && inline lx_at(l, l.pos + 2) == 46:
+		len = 3
+	elif (c == 45 && n == 62 || c == 60 && (n == 60 || n == 61) || c == 62 && (n == 62 || n == 61) || c == 61 && n == 61 ||
+			c == 33 && n == 61 || c == 38 && n == 38 || c == 124 && n == 124):
+		len = 2
+	elif inline one_char_op(c):
+		len = 1
+	if len == 0:
+		ret str_empty()
+	ret str_sub(l.data, l.pos, l.pos + len)
+
+# one_char_op reports a byte that is an operator by itself: + - * / % & | ^ ~ ! < > = ( ) [ ] { } , : . @ $.
+pub F one_char_op(c: isize) -> bool attr(inline):
+	if c < 0 || c >= 128:
+		ret false
+	if c < 64:
+		ret (cvt(u64, 8358961773490995200) >> cvt(u64, c)) & 1 != 0
+	ret (cvt(u64, 8646911286296182785) >> cvt(u64, c - 64)) & 1 != 0
+
+# closer_open gives the opening bracket of a closing one.
+pub F closer_open(c: isize) -> isize:
+	if c == 41:
+		ret 40
+	if c == 93:
+		ret 91
+	if c == 125:
+		ret 123
+	ret 0
+
+# lx_rest reads the tokens of a line, and of the lines after it while a bracket is open.
+pub F lx_rest(l: *Lexer):
+	while l.pos < slen(l.data):
+		let start = l.pos
+		let c = cvt(isize, l.data[cvt(usize, l.pos)])
+		if c == 10:
+			l.pos = l.pos + 1
+			if l.brackets.len == 0:
+				lx_emit(l, TNEWLINE, str_empty(), start, start)
+				ret
+			if lx_unclosed(l):
+				ret
+		elif c == 32 || c == 9 || c == 13:
+			l.pos = l.pos + 1
+		elif c == 35:
+			l.pos = lx_line_end(l, l.pos)
+			lx_fail(l, start, l.pos, 201, "a comment must be on a line of its own; move it to the line above [syntax-to-ast]")
+		elif c == 34:
+			lx_str(l)
+		elif pdigit(c):
+			lx_number(l)
+		elif inline identstart(c):
+			while (inline identchar(inline lx_at(l, l.pos)) ||
+					(inline lx_at(l, l.pos) == 58 && inline lx_at(l, l.pos + 1) == 58 && inline identstart(inline lx_at(l, l.pos + 2)))):
+				if inline lx_at(l, l.pos) == 58:
+					l.pos = l.pos + 1
+				l.pos = l.pos + 1
+			lx_emit(l, TNAME, str_sub(l.data, start, l.pos), start, l.pos)
+		else:
+			let op = lx_op_of(l, c)
+			if slen(op) == 0:
+				l.pos = l.pos + 1
+				lx_fail(l, start, l.pos, 201, str_cat3(l.program.lasting, "unexpected character ", quote_byte(l.program.lasting, c), " [syntax-to-ast]"))
+				continue
+			l.pos = l.pos + slen(op)
+			if c == 40 || c == 91 || c == 123:
+				inline vec_push_isize(&l.brackets, start)
+			elif c == 41 || c == 93 || c == 125:
+				if l.brackets.len == 0:
+					lx_fail(l, start, l.pos, 201, str_cat3(l.program.lasting, "'", str_sub(l.data, start, start + 1), "' closes nothing [syntax-to-ast]"))
+					continue
+				let open = l.brackets.data[l.brackets.len - 1]
+				l.brackets.len = l.brackets.len - 1
+				if cvt(isize, l.data[cvt(usize, open)]) != closer_open(c):
+					lx_fail(l, start, l.pos, 201, str_cat3(l.program.lasting, "'", str_sub(l.data, start, start + 1), str_cat3(l.program.lasting, "' closes the '", str_sub(l.data, open, open + 1), str_cat3(l.program.lasting, "' at ", linecol(l.program.lasting, l.data, open), " [syntax-to-ast]"))))
+					continue
+			lx_emit(l, TOP, op, start, l.pos)
+
+# quote_byte spells a byte as Go's %q does for a byte value.
+pub F quote_byte(mem: *Arena, c: isize) -> Str:
+	let b = buf_new(mem)
+	buf_byte(&b, 39)
+	if c == 39:
+		buf_str(&b, "\\'")
+	elif c == 92:
+		buf_str(&b, "\\\\")
+	elif c >= 32 && c <= 126:
+		buf_byte(&b, cvt(u8, c))
+	else:
+		buf_str(&b, "\\x")
+		if c < 16:
+			buf_byte(&b, 48)
+		buf_hex(&b, cvt(u64, c))
+	buf_byte(&b, 39)
+	ret buf_text(&b)
+
+pub F lx_str(l: *Lexer):
+	let start = l.pos
+	l.pos = l.pos + 1
+	let out = buf_new(l.program.lasting)
+	while true:
+		if l.pos >= slen(l.data) || l.data[cvt(usize, l.pos)] == 10:
+			lx_fail(l, start, l.pos, 106, "unterminated string [SPEC-lexical-strings]")
+			ret
+		let c = cvt(isize, l.data[cvt(usize, l.pos)])
+		if c == 34:
+			l.pos = l.pos + 1
+			break
+		if c == 92:
+			let e = lx_at(l, l.pos + 1)
+			if e == 92 || e == 34:
+				buf_byte(&out, cvt(u8, e))
+			elif e == 110:
+				buf_byte(&out, 10)
+			elif e == 116:
+				buf_byte(&out, 9)
+			elif e == 48:
+				buf_byte(&out, 0)
+			elif e == 120:
+				let h = hex(lx_at(l, l.pos + 2))
+				let lo = hex(lx_at(l, l.pos + 3))
+				if h < 0 || lo < 0 || h > 15 || lo > 15:
+					lx_fail(l, l.pos, l.pos + 2, 104, "\\x needs two hexadecimal digits [SPEC-lexical-strings]")
+					l.pos = lx_line_end(l, l.pos)
+					ret
+				buf_byte(&out, cvt(u8, h * 16 + lo))
+				l.pos = l.pos + 2
+			else:
+				lx_fail(l, l.pos, l.pos + 2, 104, "unknown string escape [SPEC-lexical-strings]")
+				l.pos = lx_line_end(l, l.pos)
+				ret
+			l.pos = l.pos + 2
+			continue
+		if c < 32 || c > 126:
+			lx_fail(l, l.pos, l.pos + 1, 104, "string bytes must be printable ASCII or escapes [SPEC-lexical-strings]")
+			l.pos = lx_line_end(l, l.pos)
+			ret
+		buf_byte(&out, cvt(u8, c))
+		l.pos = l.pos + 1
+	lx_emit(l, TSTRING, buf_text(&out), start, l.pos)
+	ret
+
+pub F lx_number(l: *Lexer):
+	let start = l.pos
+	# After '.', digits are one element index: t.0.1 is name, '.', 0, '.', 1 (SPEC-types-tuples).
+	if lx_at(l, start - 1) == 46:
+		while pdigit(lx_at(l, l.pos)):
+			l.pos = l.pos + 1
+		lx_emit(l, TINT, str_sub(l.data, start, l.pos), start, l.pos)
+		ret
+	while true:
+		let c = lx_at(l, l.pos)
+		let prev = lx_at(l, l.pos - 1)
+		let sign_exp = (c == 43 || c == 45) && (prev == 101 || prev == 69) && !str_has_prefix(str_from(l.data, start), "0x")
+		if identchar(c) || (c == 46 && pdigit(lx_at(l, l.pos + 1))) || sign_exp:
+			l.pos = l.pos + 1
+			continue
+		break
+	let text = str_sub(l.data, start, l.pos)
+	if is_integer_text(text):
+		lx_emit(l, TINT, text, start, l.pos)
+	elif is_float_text(text):
+		lx_emit(l, TFLOAT, text, start, l.pos)
+	else:
+		lx_fail(l, start, l.pos, 201, str_cat3(l.program.lasting, "malformed number ", text, " [SPEC-lexical-numbers]"))
+	ret
+
+# literal_word: literals wherever a name could stand; they name nothing.
+pub F literal_word(w: Str) -> bool:
+	ret str_eq(w, "true") || str_eq(w, "false") || str_eq(w, "null") || str_eq(w, "nan") || str_eq(w, "inf")
+
+# path_anchor: anchors of a module path (SPEC-module-paths); they name nothing.
+pub F path_anchor(w: Str) -> bool:
+	ret str_eq(w, "root") || str_eq(w, "self") || str_eq(w, "super")
+
+pub F is_identifier(text: Str) -> bool:
+	if text.len == 0:
+		ret false
+	let c0 = cvt(isize, text[0])
+	if !(c0 == 95 || (c0 >= 97 && c0 <= 122) || (c0 >= 65 && c0 <= 90)):
+		ret false
+	let i: usize = 0
+	while i < text.len:
+		if !identchar(cvt(isize, text[i])):
+			ret false
+		i = i + 1
+	ret true
+
+# is_path reports whether text is a module path: [root:: | self:: | super::...] name::...::name
+# with at least one '::'.
+pub F is_path(mem: *Arena, text: Str) -> bool:
+	let parts = str_split(mem, text, "::")
+	if parts.len < 2:
+		ret false
+	let i: isize = 0
+	let first = parts.data[0]
+	if str_eq(first, "root") || str_eq(first, "self"):
+		i = 1
+	while i < parts.len - 1 && str_eq(parts.data[i], "super"):
+		i = i + 1
+	while i < parts.len:
+		let part = parts.data[i]
+		if !is_identifier(part) || path_anchor(part) || literal_word(part):
+			ret false
+		i = i + 1
+	ret true
+
+pub F is_integer_text(text: Str) -> bool:
+	let t = str_trim_prefix(text, "-")
+	if str_has_prefix(t, "0x"):
+		t = str_from(t, 2)
+		if t.len == 0:
+			ret false
+		let i: usize = 0
+		while i < t.len:
+			let h = hex(cvt(isize, t[i]))
+			if h < 0 || h > 15:
+				ret false
+			i = i + 1
+		ret true
+	if t.len == 0:
+		ret false
+	let i2: usize = 0
+	while i2 < t.len:
+		if t[i2] < 48 || t[i2] > 57:
+			ret false
+		i2 = i2 + 1
+	ret true
+
+# digits_of skips decimal digits of s; ok reports whether there were any.
+pub F digits_skip(s: Str, ok: *bool) -> Str:
+	let i: usize = 0
+	while i < s.len && s[i] >= 48 && s[i] <= 57:
+		i = i + 1
+	*ok = i > 0
+	ret str_from(s, cvt(isize, i))
+
+pub F is_float_text(text: Str) -> bool:
+	let t = str_trim_prefix(text, "-")
+	let ok = false
+	let rest = digits_skip(t, &ok)
+	if !ok:
+		ret false
+	let fraction = false
+	if str_has_prefix(rest, "."):
+		rest = digits_skip(str_from(rest, 1), &ok)
+		if !ok:
+			ret false
+		fraction = true
+	if str_has_prefix(rest, "e") || str_has_prefix(rest, "E"):
+		rest = str_from(rest, 1)
+		if str_has_prefix(rest, "+") || str_has_prefix(rest, "-"):
+			rest = str_from(rest, 1)
+		rest = digits_skip(rest, &ok)
+		if !ok:
+			ret false
+		ret rest.len == 0
+	ret fraction && rest.len == 0
+
+# op_code gives the binary operator of a symbol, or -1.
+pub F op_code(s: Str) -> isize:
+	if s.len == 0 || s.len > 2:
+		ret -1
+	# + - * / % & | ^ < > = ! are 43 45 42 47 37 38 124 94 60 62 61 33.
+	let c = cvt(isize, cvt(u8, s[0]))
+	if s.len == 1:
+		if c == 43:
+			ret OP_ADD
+		if c == 45:
+			ret OP_SUB
+		if c == 42:
+			ret OP_MUL
+		if c == 47:
+			ret OP_DIV
+		if c == 37:
+			ret OP_REM
+		if c == 38:
+			ret OP_AND
+		if c == 124:
+			ret OP_OR
+		if c == 94:
+			ret OP_XOR
+		if c == 60:
+			ret OP_LT
+		if c == 62:
+			ret OP_GT
+		ret -1
+	let d = cvt(isize, cvt(u8, s[1]))
+	if c == 60 && d == 60:
+		ret OP_SHL
+	if c == 62 && d == 62:
+		ret OP_SHR
+	if c == 38 && d == 38:
+		ret OP_LAND
+	if c == 124 && d == 124:
+		ret OP_LOR
+	if c == 61 && d == 61:
+		ret OP_EQ
+	if c == 33 && d == 61:
+		ret OP_NE
+	if c == 60 && d == 61:
+		ret OP_LE
+	if c == 62 && d == 61:
+		ret OP_GE
+	ret -1
+
+# prim_kind_of gives the primitive kind of a keyword (primitiveKinds), or -1.
+pub F prim_kind_of(s: Str) -> isize:
+	if s.len < 2 || s.len > 5:
+		ret -1
+	# The first letter picks the few names to compare: v b i u c f are 118 98 105 117 99 102.
+	let c = cvt(isize, cvt(u8, s[0]))
+	if c == 118 && str_eq(s, "void"):
+		ret TYPE_VOID
+	if c == 98 && str_eq(s, "bool"):
+		ret TYPE_BOOL
+	if c == 105:
+		if str_eq(s, "i8"):
+			ret TYPE_I8
+		if str_eq(s, "i16"):
+			ret TYPE_I16
+		if str_eq(s, "i32"):
+			ret TYPE_I32
+		if str_eq(s, "i64") || str_eq(s, "isize"):
+			ret TYPE_I64
+	if c == 117:
+		if str_eq(s, "u8"):
+			ret TYPE_U8
+		if str_eq(s, "u16"):
+			ret TYPE_U16
+		if str_eq(s, "u32"):
+			ret TYPE_U32
+		if str_eq(s, "u64") || str_eq(s, "usize"):
+			ret TYPE_U64
+	if c == 99 && str_eq(s, "char"):
+		ret TYPE_U8
+	if c == 102:
+		if str_eq(s, "f64"):
+			ret TYPE_F64
+		if str_eq(s, "f32"):
+			ret TYPE_F32
+	ret -1
+
+# Parser.
+
+# A recover point is a jump buffer: handlers holds one for each depth reached, the first depth of them in use
+# (the innermost last). A buffer is used again by the next guarded parse at its depth.
+pub R Parser:
+	program: *VProgram
+	source: *VSource
+	toks: Vec[PTok]
+	i: isize
+	last_end: isize
+	handlers: Vec[*u8]
+	depth: isize
+
+pub F p_peek(p: *Parser) -> PTok:
+	ret p.toks.data[p.i]
+
+pub F p_peek_at(p: *Parser, n: isize) -> PTok:
+	let at = imin(p.i + n, p.toks.len - 1)
+	ret p.toks.data[at]
+
+pub F p_next(p: *Parser) -> PTok:
+	let t = p.toks.data[p.i]
+	if t.kind != TEOF:
+		p.i = p.i + 1
+	if t.kind < TNEWLINE:
+		p.last_end = t.end
+	ret t
+
+pub F p_token(p: *Parser, t: PTok) -> *Token:
+	let kind = TOKEN_IDENTIFIER
+	if t.kind == TINT:
+		kind = TOKEN_INTEGER
+	elif t.kind == TFLOAT:
+		kind = TOKEN_FLOAT
+	elif t.kind == TSTRING:
+		kind = TOKEN_STRING
+	let tok = ptrcast(*Token, arena_alloc(p.program.lasting, sizeof(Token)))
+	*tok = Token{kind: kind, data: t.text, offset: t.start, end: t.end, source: p.source}
+	ret tok
+
+# p_span is the token of a node that starts at start and ends with the last token read.
+pub F p_span(p: *Parser, start: isize, data: Str) -> *Token:
+	let tok = ptrcast(*Token, arena_alloc(p.program.lasting, sizeof(Token)))
+	*tok = Token{kind: TOKEN_IDENTIFIER, data: data, offset: start, end: inline imax(p.last_end, start), source: p.source}
+	ret tok
+
+# p_fail reports a diagnostic (unless the token is already a lexer error) and abandons the
+# current guarded parse.
+pub F p_fail(p: *Parser, t: PTok, code: isize, message: Str):
+	if t.kind != TERROR:
+		vf_fail(p.program, p_token(p, t), code, message)
+	parse_bail(p)
+	ret
+
+pub F parse_bail(p: *Parser):
+	let top = p.handlers.data[p.depth - 1]
+	longjmp(top, 1)
+	ret
+
+# p_guard_enter pushes a recover point and returns its jump buffer.
+pub F p_guard_enter(p: *Parser) -> *u8:
+	if p.depth == p.handlers.len:
+		let made = mem_take(MEM_TASK, 512)
+		vec_push(&p.handlers, &made)
+	let env = p.handlers.data[p.depth]
+	p.depth = p.depth + 1
+	ret env
+
+# p_guard_leave pops the innermost recover point.
+pub F p_guard_leave(p: *Parser):
+	p.depth = p.depth - 1
+	ret
+
+pub F describe(mem: *Arena, t: PTok) -> Str:
+	if t.kind == TNEWLINE:
+		ret "the end of the line"
+	if t.kind == TINDENT:
+		ret "a deeper line"
+	if t.kind == TDEDENT:
+		ret "the end of the block"
+	if t.kind == TEOF:
+		ret "the end of the file"
+	if t.kind == TSTRING:
+		ret "a string"
+	if t.kind == TCOMMENT:
+		ret "a comment"
+	ret str_cat3(mem, "'", t.text, "'")
+
+pub F p_is_op(p: *Parser, op: Str) -> bool:
+	let t = p_peek(p)
+	ret t.kind == TOP && str_eq(t.text, op)
+
+pub F p_is_word(p: *Parser, word: Str) -> bool:
+	let t = p_peek(p)
+	ret t.kind == TNAME && str_eq(t.text, word)
+
+pub F p_expect_op(p: *Parser, op: Str, context: Str) -> PTok:
+	if !p_is_op(p, op):
+		p_fail(p, p_peek(p), 201, str_cat3(p.program.lasting, str_cat3(p.program.lasting, "expected '", op, "' "), context, str_cat3(p.program.lasting, ", found ", describe(p.program.lasting, p_peek(p)), " [syntax-to-ast]")))
+	ret p_next(p)
+
+pub F p_expect_newline(p: *Parser, after: Str):
+	if p_peek(p).kind != TNEWLINE:
+		p_fail(p, p_peek(p), 201, str_cat3(p.program.lasting, "expected the end of the line after ", after, str_cat3(p.program.lasting, ", found ", describe(p.program.lasting, p_peek(p)), " [syntax-to-ast]")))
+	p_next(p)
+	ret
+
+# reserved_word reports why name cannot name a declaration of the given kind, or "".
+pub F reserved_word(mem: *Arena, name: Str, what: Str) -> Str:
+	if literal_word(name):
+		ret str_cat(mem, name, " is a literal and cannot be a name")
+	if path_anchor(name):
+		ret str_cat(mem, name, " starts a module path and cannot be a name")
+	if keyword_word(name) && str_eq(what, "function"):
+		ret str_cat3(mem, name, " is a keyword, so a function cannot be named ", str_cat3(mem, name, "; rename it, as ", str_cat(mem, name, "_")))
+	ret str_empty()
+
+# keyword_word: keywords cannot name a function. The first letter picks the few to compare (most names are none).
+pub F keyword_word(w: Str) -> bool:
+	if w.len == 0 || w.len > 9:
+		ret false
+	let c = cvt(u8, w[0])
+	if c == 67:
+		ret str_eq(w, "C")
+	elif c == 69:
+		ret str_eq(w, "E")
+	elif c == 70:
+		ret str_eq(w, "F")
+	elif c == 82:
+		ret str_eq(w, "R")
+	elif c == 84:
+		ret str_eq(w, "T")
+	elif c == 85:
+		ret str_eq(w, "U")
+	elif c == 86:
+		ret str_eq(w, "V")
+	elif c == 97:
+		ret str_eq(w, "as") || str_eq(w, "alignof") || str_eq(w, "attr")
+	elif c == 98:
+		ret str_eq(w, "break")
+	elif c == 99:
+		ret str_eq(w, "case") || str_eq(w, "continue") || str_eq(w, "cvt") || str_eq(w, "const")
+	elif c == 100:
+		ret str_eq(w, "do") || str_eq(w, "defer")
+	elif c == 101:
+		ret str_eq(w, "elif") || str_eq(w, "else") || str_eq(w, "export") || str_eq(w, "extern")
+	elif c == 102:
+		ret str_eq(w, "fn")
+	elif c == 105:
+		ret str_eq(w, "if")
+	elif c == 108:
+		ret str_eq(w, "let")
+	elif c == 109:
+		ret str_eq(w, "mod") || str_eq(w, "match") || str_eq(w, "mb")
+	elif c == 111:
+		ret str_eq(w, "offset")
+	elif c == 112:
+		ret str_eq(w, "pub") || str_eq(w, "ptrcast")
+	elif c == 114:
+		ret str_eq(w, "ret") || str_eq(w, "rmb")
+	elif c == 115:
+		ret str_eq(w, "source") || str_eq(w, "static_if") || str_eq(w, "sizeof") || str_eq(w, "subslice") || str_eq(w, "storage")
+	elif c == 117:
+		ret str_eq(w, "use") || str_eq(w, "unit")
+	elif c == 119:
+		ret str_eq(w, "while") || str_eq(w, "wmb")
+	elif c == 122:
+		ret str_eq(w, "zero")
+	ret false
+
+# statement_word starts a statement unless an assignment or a call follows them (defer = 3).
+pub F statement_word(w: Str) -> bool:
+	ret (str_eq(w, "let") || str_eq(w, "ret") || str_eq(w, "if") || str_eq(w, "elif") || str_eq(w, "else") ||
+			str_eq(w, "static_if") || str_eq(w, "while") || str_eq(w, "do") || str_eq(w, "match") || str_eq(w, "break") || str_eq(w, "continue") ||
+			str_eq(w, "defer") || str_eq(w, "rmb") || str_eq(w, "wmb") || str_eq(w, "mb"))
+
+# p_name reads an identifier that is not a reserved word.
+pub F p_name(p: *Parser, what: Str) -> *Token:
+	let t = p_peek(p)
+	if t.kind != TNAME || str_index(t.text, "::") >= 0:
+		p_fail(p, t, 206, str_cat3(p.program.lasting, "expected ", what, str_cat3(p.program.lasting, " name, found ", describe(p.program.lasting, t), " [syntax-to-ast]")))
+	let reason = reserved_word(p.program.lasting, t.text, what)
+	if slen(reason) > 0:
+		p_fail(p, t, 206, str_cat(p.program.lasting, reason, " [syntax-to-ast]"))
+	ret p_token(p, p_next(p))
+
+# p_ref reads the name of a reference: a name, or a module path to a declaration.
+pub F p_ref(p: *Parser, what: Str) -> *Token:
+	let t = p_peek(p)
+	if t.kind == TNAME && str_index(t.text, "::") >= 0:
+		if !is_path(p.program.lasting, t.text):
+			p_fail(p, t, 206, "a module path is [root:: | self:: | super::...] name::...::name [SPEC-module-paths]")
+		ret p_token(p, p_next(p))
+	ret p_name(p, what)
+
+# vparse reads one file into a compilation unit. An item with an error is reported and left out.
+pub F vparse(program: *VProgram, source: *VSource, out: **CompilationUnit) -> Err:
+	let count = program.diagnostics.len
+	let pp = ptrcast(*Parser, arena_alloc(program.lasting, sizeof(Parser)))
+	*pp = Parser{program: program, source: source, toks: vlex(program, source), i: 0, last_end: 0,
+		handlers: heap_vec_new(cvt(isize, sizeof(*u8))), depth: 0}
+	let unit = ptrcast(*CompilationUnit, arena_alloc(program.lasting, sizeof(CompilationUnit)))
+	*unit = CompilationUnit{path: source.path, header: vec_new(program.lasting, cvt(isize, sizeof(AstDecl))), name: null, decls: vec_new(program.lasting, cvt(isize, sizeof(AstDecl)))}
+	while p_peek(pp).kind == TCOMMENT:
+		let t = p_next(pp)
+		let tc = ptrcast(*TopComment, arena_alloc(program.lasting, sizeof(TopComment)))
+		tc.token = p_token(pp, t)
+		tc.text = t.text
+		let hd = AstDecl::TOP_COMMENT(tc)
+		vec_push(&unit.header, &hd)
+		p_next(pp)
+	parse_header(pp, unit)
+	while p_peek(pp).kind != TEOF:
+		parse_item(pp, unit)
+	# The unit holds tokens of its own (p_token); the lexer's list and the jump buffers go.
+	let h: isize = 0
+	while h < pp.handlers.len:
+		mem_give(MEM_TASK, pp.handlers.data[h], 512)
+		h = h + 1
+	vec_free(&pp.handlers)
+	vec_free(&pp.toks)
+	*out = unit
+	if program.diagnostics.len > count:
+		ret errDiagnostic()
+	ret err_none()
+
+# parse_header reads the unit line: unit name for a module entry, unit for a source fragment.
+pub F parse_header(p: *Parser, unit: *CompilationUnit):
+	if !p_is_word(p, "unit"):
+		vf_fail(p.program, p_token(p, p_peek(p)), 201, "a file starts with 'unit name' (a module entry) or 'unit' (a source fragment) [SPEC-module-composition]")
+		ret
+	let start = p.i
+	let env = p_guard_enter(p)
+	if _setjmp(env) == 0:
+		p_next(p)
+		if p_peek(p).kind == TNAME:
+			unit.name = p_name(p, "module")
+		p_expect_newline(p, "the unit line")
+		p_guard_leave(p)
+		ret
+	p_guard_leave(p)
+	recover_item(p, start)
+	ret
+
+# recover_item ends an item that failed: its name is marked broken and reading resumes at the
+# next line at depth 0.
+pub F recover_item(p: *Parser, start: isize):
+	let i = start
+	if p.toks.len > i && (p.toks.data[i]).kind == TNAME && str_eq((p.toks.data[i]).text, "pub"):
+		i = i + 1
+	let t = p.toks.data[i]
+	if t.kind == TNAME && is_decl_letter(t.text) && (p.toks.data[i + 1]).kind == TNAME:
+		vbroken(p.program, (p.toks.data[i + 1]).text)
+	if p.i <= start:
+		p.i = start + 1
+	while p_peek(p).kind != TEOF && !p_peek(p).top:
+		p.i = p.i + 1
+	ret
+
+pub F is_decl_letter(w: Str) -> bool:
+	ret w.len == 1 && (w[0] == 70 || w[0] == 82 || w[0] == 69 || w[0] == 84 || w[0] == 67 || w[0] == 86)
+
+# parse_item reads one item; a failure inside it leaves it out.
+pub F parse_item(p: *Parser, unit: *CompilationUnit):
+	let start = p.i
+	let count = p.program.diagnostics.len
+	# The lexer reported its errors before; an item holding one of its TERROR tokens is broken.
+	let lexed = false
+	let i = start
+	while i < p.toks.len && (i == start || !(p.toks.data[i]).top):
+		lexed = lexed || (p.toks.data[i]).kind == TERROR
+		i = i + 1
+	let env = p_guard_enter(p)
+	if _setjmp(env) == 0:
+		let decl = parse_decl(p)
+		if !is_static_if_decl(decl) && (lexed || p.program.diagnostics.len > count):
+			# a statement in it failed
+			parse_bail(p)
+		p_guard_leave(p)
+		vec_push(&unit.decls, &decl)
+		ret
+	p_guard_leave(p)
+	recover_item(p, start)
+	ret
+
+# parse_decl reads one declaration (the decl of the Go parser).
+pub F parse_decl(p: *Parser) -> AstDecl:
+	let first = p_peek(p)
+	if first.kind == TCOMMENT:
+		p_next(p)
+		p_next(p)
+		let tc = ptrcast(*TopComment, arena_alloc(p.program.lasting, sizeof(TopComment)))
+		tc.token = p_token(p, first)
+		tc.text = first.text
+		ret AstDecl::TOP_COMMENT(tc)
+	if first.kind == TINDENT:
+		p_fail(p, first, 201, "unexpected indent: items start at the beginning of the line [syntax-to-ast]")
+	if first.kind != TNAME && first.kind != TINDENT:
+		p_fail(p, first, 201, str_cat(p.program.lasting, str_cat(p.program.lasting, "expected an item (F, R, U, E, T, C, V, mod, source, use or a comment), found ", describe(p.program.lasting, first)), " [syntax-to-ast]"))
+	let is_pub = false
+	if p_is_word(p, "pub"):
+		p_next(p)
+		is_pub = true
+		let t = p_peek(p)
+		if t.kind != TNAME || !(str_eq(t.text, "F") || str_eq(t.text, "R") || str_eq(t.text, "U") || str_eq(t.text, "E") || str_eq(t.text, "T") || str_eq(t.text, "C") || str_eq(t.text, "V") || str_eq(t.text, "mod")):
+			p_fail(p, t, 201, "pub goes before F, R, U, E, T, C, V or mod [SPEC-module-visibility]")
+	let word = p_next(p)
+	let decl = zero(AstDecl)
+	if str_eq(word.text, "F"):
+		decl = parse_function(p, first.start)
+	elif str_eq(word.text, "R"):
+		decl = parse_record(p, first.start, false)
+	elif str_eq(word.text, "U"):
+		decl = parse_record(p, first.start, true)
+	elif str_eq(word.text, "E"):
+		decl = parse_enum(p, first.start)
+	elif str_eq(word.text, "T"):
+		let n = p_name(p, "type")
+		p_expect_op(p, "=", "after the type name, as in T Name = type")
+		let target = parse_typ(p)
+		let al = ptrcast(*Alias, arena_alloc(p.program.lasting, sizeof(Alias)))
+		al.token = p_span(p, first.start, "T")
+		al.name = n
+		al.target = target
+		decl = AstDecl::ALIAS(al)
+		p_expect_newline(p, "the type")
+	elif str_eq(word.text, "C"):
+		let n2 = p_name(p, "constant")
+		let ty = AstType::NIL
+		if p_is_op(p, ":"):
+			p_next(p)
+			ty = parse_typ(p)
+		p_expect_op(p, "=", "before the constant's value, as in C NAME = 1 or C NAME: T = 1")
+		let at = p_peek(p)
+		let e = parse_expr(p)
+		let literal: *Lit = null
+		match e:
+			case AstExpr::LIT(x):
+				literal = x
+			else:
+				literal = null
+		if literal == null || literal.kind == LIT_STR:
+			p_fail(p, at, 201, "C needs a scalar literal [SPEC-values-constants]")
+		let cn = ptrcast(*Const, arena_alloc(p.program.lasting, sizeof(Const)))
+		cn.token = p_span(p, first.start, "C")
+		cn.name = n2
+		cn.type_ref = ty
+		cn.value = literal
+		decl = AstDecl::CONST(cn)
+		p_expect_newline(p, "the constant")
+	elif str_eq(word.text, "V"):
+		let n3 = p_name(p, "external data")
+		p_expect_op(p, ":", "after the name, as in V name: T extern \"symbol\"")
+		let ty2 = parse_typ(p)
+		let ed = ptrcast(*ExternData, arena_alloc(p.program.lasting, sizeof(ExternData)))
+		ed.token = p_span(p, first.start, "V")
+		ed.name = n3
+		ed.type_ref = ty2
+		ed.defined = false
+		ed.initializer = null
+		ed.symbol = null
+		if p_is_word(p, "extern"):
+			ed.symbol = parse_linkage(p, "extern")
+			p_expect_newline(p, "the symbol")
+		else:
+			# V name: T [= literal] [export "sym"]: the program defines the object (SPEC-symbol-data)
+			ed.defined = true
+			if p_is_op(p, "="):
+				p_next(p)
+				let at_value = p_peek(p)
+				let value = parse_expr(p)
+				let scalar: *Lit = null
+				match value:
+					case AstExpr::LIT(x):
+						scalar = x
+					else:
+						scalar = null
+				if scalar == null || scalar.kind == LIT_STR:
+					p_fail(p, at_value, 201, "V takes a scalar literal, or no value for zero [SPEC-symbol-data]")
+				ed.initializer = scalar.token
+			if p_is_word(p, "export"):
+				ed.symbol = parse_linkage(p, "export")
+			ed.token = p_span(p, first.start, "V")
+			p_expect_newline(p, "the V")
+		decl = AstDecl::EXTERN_DATA(ed)
+	elif str_eq(word.text, "mod"):
+		let md = ptrcast(*Mod, arena_alloc(p.program.lasting, sizeof(Mod)))
+		md.token = p_span(p, first.start, "mod")
+		md.name = p_name(p, "module")
+		decl = AstDecl::MOD(md)
+		p_expect_newline(p, "the module name")
+	elif str_eq(word.text, "source"):
+		let fr = ptrcast(*Fragment, arena_alloc(p.program.lasting, sizeof(Fragment)))
+		fr.token = p_span(p, first.start, "source")
+		fr.name = p_name(p, "module")
+		decl = AstDecl::FRAGMENT(fr)
+		p_expect_newline(p, "the fragment name")
+	elif str_eq(word.text, "static_if"):
+		decl = AstDecl::STATIC_IF(parse_static_if_items(p, first.start, "static_if"))
+	elif str_eq(word.text, "use"):
+		let path = p_peek(p)
+		if path.kind != TNAME || !(is_path(p.program.lasting, path.text) || is_identifier(path.text)) || path_anchor(path.text):
+			p_fail(p, path, 206, "a use path is [root:: | self:: | super::...] name::...::name [SPEC-module-paths]")
+		p_next(p)
+		let us = ptrcast(*Use, arena_alloc(p.program.lasting, sizeof(Use)))
+		us.path = p_token(p, path)
+		if p_is_word(p, "as"):
+			p_next(p)
+			us.alias = p_name(p, "alias")
+		us.token = p_span(p, first.start, "use")
+		decl = AstDecl::USE(us)
+		p_expect_newline(p, "the use path")
+	else:
+		let hint = ""
+		if str_eq(word.text, "def") || str_eq(word.text, "fn") || str_eq(word.text, "func"):
+			hint = "; a function is F name(p: T) -> R:"
+		elif str_eq(word.text, "struct") || str_eq(word.text, "class"):
+			hint = "; a record is R Name: with a field per line"
+		elif str_eq(word.text, "import"):
+			hint = "; use path"
+		p_fail(p, word, 201, str_cat3(p.program.lasting, str_cat(p.program.lasting, "expected an item (F, R, U, E, T, C, V, mod, source, use or a comment), found ", describe(p.program.lasting, word)), hint, " [syntax-to-ast]"))
+	if is_pub:
+		set_pub(&decl)
+	ret decl
+
+# set_pub marks a declaration public (the Go code sets its Pub field by reflection).
+pub F set_pub(decl: *AstDecl):
+	match *decl:
+		case AstDecl::FUNC(x):
+			x.pub_flag = true
+		case AstDecl::EXTERN_FUNC(x):
+			x.pub_flag = true
+		case AstDecl::RECORD(x):
+			x.pub_flag = true
+		case AstDecl::ENUM(x):
+			x.pub_flag = true
+		case AstDecl::OPAQUE(x):
+			x.pub_flag = true
+		case AstDecl::ALIAS(x):
+			x.pub_flag = true
+		case AstDecl::CONST(x):
+			x.pub_flag = true
+		case AstDecl::EXTERN_DATA(x):
+			x.pub_flag = true
+		case AstDecl::MOD(x):
+			x.pub_flag = true
+		else:
+			ret
+	ret
+
+# parse_linkage reads word "symbol".
+pub F parse_linkage(p: *Parser, word: Str) -> *Token:
+	if !p_is_word(p, word):
+		p_fail(p, p_peek(p), 201, str_cat3(p.program.lasting, str_cat3(p.program.lasting, "expected ", word, " \"symbol\", found "), describe(p.program.lasting, p_peek(p)), " [SPEC-source-functions]"))
+	p_next(p)
+	if p_peek(p).kind != TSTRING:
+		p_fail(p, p_peek(p), 201, str_cat3(p.program.lasting, "expected ", word, " \"symbol\" [SPEC-source-functions]"))
+	ret p_token(p, p_next(p))
+
+# parse_attrs reads attr(item, ...) if it stands next (nil when none).
+pub F parse_attrs(p: *Parser) -> Vec[*AstAttr]:
+	let result: Vec[*AstAttr] = vec_new(p.program.lasting, cvt(isize, sizeof(*AstAttr)))
+	if !p_is_word(p, "attr"):
+		ret result
+	let word = p_next(p)
+	p_expect_op(p, "(", "after attr")
+	while !p_is_op(p, ")"):
+		let t = p_peek(p)
+		if p_is_word(p, "noreturn"):
+			let a = ptrcast(*AstAttr, arena_alloc(p.program.lasting, sizeof(AstAttr)))
+			a.kind = ATTR_NORETURN
+			a.token = p_token(p, p_next(p))
+			vec_push(&result, &a)
+		elif p_is_word(p, "returns_twice"):
+			let b = ptrcast(*AstAttr, arena_alloc(p.program.lasting, sizeof(AstAttr)))
+			b.kind = ATTR_RETURNS_TWICE
+			b.token = p_token(p, p_next(p))
+			vec_push(&result, &b)
+		elif p_is_word(p, "align"):
+			p_next(p)
+			p_expect_op(p, "(", "after align")
+			let count = p_peek(p)
+			if count.kind != TINT:
+				p_fail(p, count, 201, "align takes an integer [SPEC-attribute-validation]")
+			p_next(p)
+			p_expect_op(p, ")", "after the alignment")
+			let tok = p_span(p, t.start, "align")
+			let bits: u64 = 0
+			let err = vbits(p.program, p_token(p, count), vprim(p.program, TYPE_U64), &bits)
+			if err_is(err):
+				parse_bail(p)
+			if bits == 0 || bits & (bits - 1) != 0:
+				p_fail(p, t, 201, "align must be a positive power of two [SPEC-attribute-validation]")
+			let c = ptrcast(*AstAttr, arena_alloc(p.program.lasting, sizeof(AstAttr)))
+			c.kind = ATTR_ALIGN
+			c.bytes = cvt(isize, bits)
+			c.token = tok
+			vec_push(&result, &c)
+		elif p_is_word(p, "inline"):
+			let d = ptrcast(*AstAttr, arena_alloc(p.program.lasting, sizeof(AstAttr)))
+			d.kind = ATTR_INLINE
+			d.token = p_token(p, p_next(p))
+			vec_push(&result, &d)
+		else:
+			p_fail(p, t, 201, str_cat(p.program.lasting, "unknown attribute ", describe(p.program.lasting, t)))
+		if !p_is_op(p, ")"):
+			p_expect_op(p, ",", "between attributes")
+	p_next(p)
+	if result.len == 0:
+		p_fail(p, word, 201, "empty attribute list [SPEC-attribute-validation]")
+	ret result
+
+# attr_find gives the attribute of kind in attrs, or nil when there is none.
+pub F attr_find(attrs: *Vec[*AstAttr], kind: isize) -> *AstAttr:
+	let i: isize = 0
+	while i < attrs.len:
+		let a = attrs.data[i]
+		i = i + 1
+		if a.kind == kind:
+			ret a
+	ret null
+
+# parse_returns reads -> R, or gives void when there is none.
+pub F parse_returns(p: *Parser, at: PTok) -> AstType:
+	if p_is_op(p, "->"):
+		p_next(p)
+		ret parse_typ(p)
+	let tok = ptrcast(*Token, arena_alloc(p.program.lasting, sizeof(Token)))
+	*tok = Token{kind: TOKEN_IDENTIFIER, data: "void", offset: at.start, end: at.end, source: p.source}
+	let pr = ptrcast(*Prim, arena_alloc(p.program.lasting, sizeof(Prim)))
+	pr.token = tok
+	pr.kind = 0
+	ret AstType::PRIM(pr)
+
+# parse_type_params reads [T, U] after the name of a function or record (nil when none).
+pub F parse_type_params(p: *Parser) -> Vec[*Token]:
+	let params: Vec[*Token] = vec_new(p.program.lasting, cvt(isize, sizeof(*Token)))
+	if !p_is_op(p, "["):
+		ret params
+	p_next(p)
+	while true:
+		let tp = p_name(p, "type parameter")
+		vec_push(&params, &tp)
+		if !p_is_op(p, ","):
+			break
+		p_next(p)
+	p_expect_op(p, "]", "after the type parameters, as in F name[T](p: *T):")
+	ret params
+
+pub F parse_function(p: *Parser, start: isize) -> AstDecl:
+	let n = p_name(p, "function")
+	let type_params = parse_type_params(p)
+	p_expect_op(p, "(", "after the function name, as in F name(p: T) -> R:")
+	let params: Vec[*AstParam] = vec_new(p.program.lasting, cvt(isize, sizeof(*AstParam)))
+	let variadic = false
+	let dots: *Token = null
+	while !p_is_op(p, ")"):
+		if p_is_op(p, "..."):
+			dots = p_token(p, p_next(p))
+			variadic = true
+			parse_dots_end(p)
+			break
+		let pn = p_name(p, "parameter")
+		p_expect_op(p, ":", "after the parameter name, as in p: T")
+		let prm = ptrcast(*AstParam, arena_alloc(p.program.lasting, sizeof(AstParam)))
+		prm.name = pn
+		prm.type_ref = parse_typ(p)
+		vec_push(&params, &prm)
+		if !p_is_op(p, ")"):
+			p_expect_op(p, ",", "between parameters")
+	let closing = p_next(p)
+	let ret_type = parse_returns(p, closing)
+	let attrs = parse_attrs(p)
+	if type_params.data != null && (p_is_word(p, "extern") || p_is_word(p, "export")):
+		p_fail(p, p_peek(p), 201, "a generic function has no C symbol [SPEC-types-generics]")
+	if p_is_word(p, "extern"):
+		let symbol = parse_linkage(p, "extern")
+		let tok = p_span(p, start, "F")
+		p_expect_newline(p, "an extern function, which has no body")
+		let ef = ptrcast(*ExternFunc, arena_alloc(p.program.lasting, sizeof(ExternFunc)))
+		ef.token = tok
+		ef.name = n
+		ef.params = params
+		ef.ret = ret_type
+		ef.attrs = attrs
+		ef.symbol = symbol
+		ef.variadic = variadic
+		ret AstDecl::EXTERN_FUNC(ef)
+	if variadic:
+		vf_fail(p.program, dots, 201, "only an extern F takes ...; a function with a body has a fixed list of parameters [SPEC-call-variadic]")
+		parse_bail(p)
+	let export: *Token = null
+	if p_is_word(p, "export"):
+		export = parse_linkage(p, "export")
+	if !p_is_op(p, ":"):
+		p_fail(p, p_peek(p), 201, str_cat3(p.program.lasting, "a function's line ends with ':' and its body follows one tab deeper; found ", describe(p.program.lasting, p_peek(p)), " [syntax-to-ast]"))
+	p_next(p)
+	let f = ptrcast(*Func, arena_alloc(p.program.lasting, sizeof(Func)))
+	f.name = n
+	f.type_params = type_params
+	f.params = params
+	f.ret = ret_type
+	f.attrs = attrs
+	f.export = export
+	let head = p_span(p, start, "F")
+	f.head = head
+	f.source = p.source
+	f.body_start = p_peek(p).start + 1
+	if p_peek(p).kind == TNEWLINE && p_peek_at(p, 1).kind == TBODY:
+		# A body not lexed: its tokens end where its last token does.
+		p_next(p)
+		let body = p_next(p)
+		f.body_next = body.end
+		p.last_end = body.aux
+	else:
+		f.body = parse_block(p, head)
+	f.token = p_span(p, start, "F")
+	ret AstDecl::FUNC(f)
+
+# vparse_body parses the body of a function of a lazy source, as vparse would have (the same tokens, at the same
+# places).
+pub F vparse_body(program: *VProgram, f: *Func) -> *AstBlock:
+	let pp = ptrcast(*Parser, arena_alloc(program.lasting, sizeof(Parser)))
+	*pp = Parser{program: program, source: f.source, toks: vlex_range(program, f.source, f.body_start, f.body_next), i: 0,
+		last_end: 0, handlers: heap_vec_new(cvt(isize, sizeof(*u8))), depth: 0}
+	let block = parse_block(pp, f.head)
+	let h: isize = 0
+	while h < pp.handlers.len:
+		mem_give(MEM_TASK, pp.handlers.data[h], 512)
+		h = h + 1
+	vec_free(&pp.handlers)
+	vec_free(&pp.toks)
+	ret block
+
+# parse_record reads R Name: (U Name: for a union) and its fields, one per line one tab deeper; R Name
+# alone is opaque.
+pub F parse_record(p: *Parser, start: isize, union: bool) -> AstDecl:
+	let word = "R"
+	if union:
+		word = "U"
+	let n = p_name(p, "record")
+	let type_params = parse_type_params(p)
+	let attrs = parse_attrs(p)
+	if !p_is_op(p, ":"):
+		if union:
+			p_fail(p, p_peek(p), 201, "a union needs fields: U Name: with a field per line one tab deeper [SPEC-types-unions]")
+		if attrs.data != null || type_params.data != null:
+			p_fail(p, p_peek(p), 201, "a record needs fields; R Name declares an opaque type [SPEC-types-records]")
+		let tok = p_span(p, start, "R")
+		p_expect_newline(p, "the record name; a record with fields is R Name: with a field per line")
+		let op = ptrcast(*Opaque, arena_alloc(p.program.lasting, sizeof(Opaque)))
+		op.token = tok
+		op.name = n
+		ret AstDecl::OPAQUE(op)
+	p_next(p)
+	p_expect_newline(p, "':'; the fields go on the next lines, one tab deeper")
+	let record = ptrcast(*Record, arena_alloc(p.program.lasting, sizeof(Record)))
+	record.name = n
+	record.type_params = type_params
+	record.attrs = attrs
+	record.union = union
+	record.fields = vec_new(p.program.lasting, cvt(isize, sizeof(*AstParam)))
+	if p_peek(p).kind != TINDENT:
+		if union:
+			p_fail(p, p_peek(p), 201, "a union needs fields, one per line one tab deeper [SPEC-types-unions]")
+		p_fail(p, p_peek(p), 201, "a record needs fields, one per line one tab deeper; R Name declares an opaque type [SPEC-types-records]")
+	p_next(p)
+	while p_peek(p).kind != TDEDENT:
+		if p_peek(p).kind == TCOMMENT:
+			p_fail(p, p_peek(p), 201, "a comment cannot stand among record fields; put it above the record [syntax-to-ast]")
+		let fn = p_name(p, "field")
+		p_expect_op(p, ":", "after the field name, as in x: T")
+		let fld = ptrcast(*AstParam, arena_alloc(p.program.lasting, sizeof(AstParam)))
+		fld.name = fn
+		fld.type_ref = parse_typ(p)
+		vec_push(&record.fields, &fld)
+		p_expect_newline(p, "the field")
+	p_next(p)
+	record.token = p_span(p, start, word)
+	ret AstDecl::RECORD(record)
+
+# parse_enum reads E Name: and its variants, one per line one tab deeper.
+pub F parse_enum(p: *Parser, start: isize) -> AstDecl:
+	let result = ptrcast(*Enum, arena_alloc(p.program.lasting, sizeof(Enum)))
+	result.name = p_name(p, "enum")
+	result.type_params = parse_type_params(p)
+	result.variants = vec_new(p.program.lasting, cvt(isize, sizeof(*Variant)))
+	p_colon(p, "E")
+	p_expect_newline(p, "':'; the variants go on the next lines, one tab deeper")
+	if p_peek(p).kind != TINDENT:
+		p_fail(p, p_peek(p), 201, "an enum needs variants, one per line one tab deeper [SPEC-types-enums]")
+	p_next(p)
+	while p_peek(p).kind != TDEDENT:
+		if p_peek(p).kind == TCOMMENT:
+			p_fail(p, p_peek(p), 201, "a comment cannot stand among variants; put it above the enum [syntax-to-ast]")
+		let variant = ptrcast(*Variant, arena_alloc(p.program.lasting, sizeof(Variant)))
+		variant.name = p_name(p, "variant")
+		variant.payload = AstType::NIL
+		if p_is_op(p, "("):
+			p_next(p)
+			variant.has_payload = true
+			variant.payload = parse_typ(p)
+			p_expect_op(p, ")", "after the type of the variant's data")
+		vec_push(&result.variants, &variant)
+		p_expect_newline(p, "the variant")
+	p_next(p)
+	result.token = p_span(p, start, "E")
+	ret AstDecl::ENUM(result)
+
+# p_colon reads the ':' that ends the line of a block-opening form.
+# is_static_if_decl reports whether a declaration is a static_if at item position.
+pub F is_static_if_decl(decl: AstDecl) -> bool:
+	match decl:
+		case AstDecl::STATIC_IF(x):
+			ret true
+		else:
+			ret false
+	ret false
+
+# parse_static_if_items reads a static_if (or an elif, word) at item position: its condition, its
+# branch items one tab deeper, and the elif or else that follows (SPEC-static-if). start is the offset
+# of the keyword.
+pub F parse_static_if_items(p: *Parser, start: isize, word: Str) -> *StaticIfItems:
+	let si = ptrcast(*StaticIfItems, arena_alloc(p.program.lasting, sizeof(StaticIfItems)))
+	si.cond = parse_expr(p)
+	p_colon(p, word)
+	si.then_items = parse_branch_items(p)
+	si.token = p_span(p, start, word)
+	si.else_items = vec_new(p.program.lasting, cvt(isize, sizeof(AstDecl)))
+	si.has_else = false
+	si.chosen = 0
+	if p_is_word(p, "elif"):
+		let at = p_next(p)
+		let nested = parse_static_if_items(p, at.start, "elif")
+		let nd = AstDecl::STATIC_IF(nested)
+		vec_push(&si.else_items, &nd)
+		si.has_else = true
+	elif p_is_word(p, "else"):
+		p_next(p)
+		p_colon(p, "else")
+		si.else_items = parse_branch_items(p)
+		si.has_else = true
+	ret si
+
+# parse_branch_items reads the items of a branch: the lines one tab deeper than the line ending ':'.
+# An item that fails is left out and the rest of the branch is read (parse_branch_item).
+pub F parse_branch_items(p: *Parser) -> Vec[AstDecl]:
+	let items: Vec[AstDecl] = vec_new(p.program.lasting, cvt(isize, sizeof(AstDecl)))
+	if p_peek(p).kind != TNEWLINE:
+		p_fail(p, p_peek(p), 201, str_cat(p.program.lasting, "the branch goes on the lines after ':', one tab deeper; found ", str_cat(p.program.lasting, describe(p.program.lasting, p_peek(p)), " after ':' [syntax-to-ast]")))
+	p_next(p)
+	if p_peek(p).kind != TINDENT:
+		ret items
+	p_next(p)
+	while p_peek(p).kind != TDEDENT && p_peek(p).kind != TEOF:
+		parse_branch_item(p, &items)
+	p_next(p)
+	ret items
+
+# parse_branch_item reads one item of a static_if branch. A failing item is reported and dropped alone:
+# the lines after it at its depth are read as items of the branch.
+pub F parse_branch_item(p: *Parser, items: *Vec[AstDecl]):
+	let start = p.i
+	let count = p.program.diagnostics.len
+	let env = p_guard_enter(p)
+	if _setjmp(env) == 0:
+		let decl = parse_decl(p)
+		let nested = is_static_if_decl(decl)
+		if !nested && (lexed_between(p, start, p.i) || p.program.diagnostics.len > count):
+			parse_bail(p)
+		p_guard_leave(p)
+		vec_push(items, &decl)
+		ret
+	p_guard_leave(p)
+	skip_branch_item(p, start)
+	ret
+
+# lexed_between reports whether a lexer error token lies in the tokens from start to end.
+pub F lexed_between(p: *Parser, start: isize, end: isize) -> bool:
+	let i = start
+	while i < end && i < p.toks.len:
+		if (p.toks.data[i]).kind == TERROR:
+			ret true
+		i = i + 1
+	ret false
+
+# skip_branch_item drops a branch item that failed: its line, and the block it opens. A dropped
+# declaration's name is marked broken, as recover_item does.
+pub F skip_branch_item(p: *Parser, start: isize):
+	let i = start
+	if i < p.toks.len && (p.toks.data[i]).kind == TNAME && str_eq((p.toks.data[i]).text, "pub"):
+		i = i + 1
+	if i + 1 < p.toks.len:
+		let t = p.toks.data[i]
+		if t.kind == TNAME && is_decl_letter(t.text) && (p.toks.data[i + 1]).kind == TNAME:
+			vbroken(p.program, (p.toks.data[i + 1]).text)
+	p.i = start
+	while p_peek(p).kind != TNEWLINE && p_peek(p).kind != TDEDENT && p_peek(p).kind != TINDENT && p_peek(p).kind != TEOF:
+		p_next(p)
+	if p_peek(p).kind == TNEWLINE:
+		p_next(p)
+	if p_peek(p).kind == TINDENT:
+		let depth: isize = 0
+		while true:
+			let k = p_next(p).kind
+			if k == TINDENT:
+				depth = depth + 1
+			elif k == TDEDENT:
+				depth = depth - 1
+			elif k == TEOF:
+				break
+			if depth == 0:
+				break
+	ret
+
+# parse_static_if_stmt reads a static_if at statement position (SPEC-static-if): an if whose chosen
+# block's statements stand in the enclosing block.
+pub F parse_static_if_stmt(p: *Parser, t: PTok) -> AstStmt:
+	let result = ptrcast(*StaticIf, arena_alloc(p.program.lasting, sizeof(StaticIf)))
+	result.cond = parse_expr(p)
+	p_colon(p, "static_if")
+	result.then_block = parse_block(p, p_span(p, t.start, "static_if"))
+	result.has_else = false
+	result.chosen = 0
+	let last = result
+	while p_is_word(p, "elif"):
+		let at = p_next(p)
+		let nxt = ptrcast(*StaticIf, arena_alloc(p.program.lasting, sizeof(StaticIf)))
+		nxt.cond = parse_expr(p)
+		p_colon(p, "elif")
+		nxt.then_block = parse_block(p, p_span(p, at.start, "elif"))
+		nxt.token = p_span(p, at.start, "elif")
+		nxt.has_else = false
+		nxt.chosen = 0
+		let wrapped = ptrcast(*AstBlock, arena_alloc(p.program.lasting, sizeof(AstBlock)))
+		wrapped.token = nxt.token
+		wrapped.stmts = vec_new(p.program.lasting, cvt(isize, sizeof(AstStmt)))
+		let nst = AstStmt::STATIC_IF(nxt)
+		vec_push(&wrapped.stmts, &nst)
+		last.orelse = wrapped
+		last.has_else = true
+		last = nxt
+	if p_is_word(p, "else"):
+		let at2 = p_next(p)
+		p_colon(p, "else")
+		last.orelse = parse_block(p, p_span(p, at2.start, "else"))
+		last.has_else = true
+	result.token = p_span(p, t.start, "static_if")
+	ret AstStmt::STATIC_IF(result)
+
+# parse_dots_end checks what follows ... in a parameter list: only the closing parenthesis (SPEC-call-variadic).
+pub F parse_dots_end(p: *Parser):
+	if !p_is_op(p, ")"):
+		p_fail(p, p_peek(p), 201, "... is the last of the parameters, as in F printf(format: *const char, ...) -> i32 extern \"printf\" [SPEC-call-variadic]")
+	ret
+
+pub F p_colon(p: *Parser, what: Str):
+	if !p_is_op(p, ":"):
+		p_fail(p, p_peek(p), 201, str_cat3(p.program.lasting, what, " ends its line with ':' and its body follows one tab deeper; found ", str_cat(p.program.lasting, describe(p.program.lasting, p_peek(p)), " [syntax-to-ast]")))
+	p_next(p)
+	ret
+
+# prec levels (printer.go): the binding strength of a binary operator.
+pub C PREC_OR: isize = 1
+pub C PREC_AND: isize = 2
+pub C PREC_COMPARE: isize = 3
+pub C PREC_ADD: isize = 4
+pub C PREC_MUL: isize = 5
+
+# binary_prec gives the level of a binary operator code.
+pub F binary_prec(op: isize) -> isize:
+	if op == OP_LOR:
+		ret PREC_OR
+	if op == OP_LAND:
+		ret PREC_AND
+	if op == OP_EQ || op == OP_NE || op == OP_LT || op == OP_LE || op == OP_GT || op == OP_GE:
+		ret PREC_COMPARE
+	if op == OP_ADD || op == OP_SUB || op == OP_OR || op == OP_XOR:
+		ret PREC_ADD
+	ret PREC_MUL
+
+# modes of cvt's third operand (rounding), 0 when the word is none.
+pub F rounding_mode(w: Str) -> isize:
+	if str_eq(w, "rne"):
+		ret 1
+	if str_eq(w, "rtz"):
+		ret 2
+	if str_eq(w, "rdn"):
+		ret 3
+	if str_eq(w, "rup"):
+		ret 4
+	ret 0
+
+# Types.
+
+pub F parse_typ(p: *Parser) -> AstType:
+	let t = p_peek(p)
+	if t.kind == TOP && (str_eq(t.text, "*") || str_eq(t.text, "^")):
+		p_next(p)
+		let target = parse_typ(p)
+		if str_eq(t.text, "*"):
+			let pt = ptrcast(*Ptr, arena_alloc(p.program.lasting, sizeof(Ptr)))
+			pt.token = p_span(p, t.start, "*")
+			pt.target = target
+			ret AstType::PTR(pt)
+		let vw = ptrcast(*View, arena_alloc(p.program.lasting, sizeof(View)))
+		vw.token = p_span(p, t.start, "^")
+		vw.target = target
+		ret AstType::VIEW(vw)
+	if t.kind == TOP && str_eq(t.text, "("):
+		p_next(p)
+		let inner = parse_typ(p)
+		if !p_is_op(p, ","):
+			p_expect_op(p, ")", "after the type")
+			ret inner
+		let tup = ptrcast(*Tuple, arena_alloc(p.program.lasting, sizeof(Tuple)))
+		tup.elems = vec_new(p.program.lasting, cvt(isize, sizeof(AstType)))
+		vec_push(&tup.elems, &inner)
+		while p_is_op(p, ","):
+			p_next(p)
+			let el = parse_typ(p)
+			vec_push(&tup.elems, &el)
+		p_expect_op(p, ")", "after the tuple types, as in (A, B)")
+		tup.token = p_span(p, t.start, "(")
+		ret AstType::TUPLE(tup)
+	if t.kind == TOP && str_eq(t.text, "["):
+		p_next(p)
+		if p_is_op(p, "]"):
+			p_next(p)
+			let elem = parse_typ(p)
+			let sl = ptrcast(*Slice, arena_alloc(p.program.lasting, sizeof(Slice)))
+			sl.token = p_span(p, t.start, "[]")
+			sl.elem = elem
+			ret AstType::SLICE(sl)
+		let count = p_peek(p)
+		if !(count.kind == TINT || (count.kind == TNAME && (is_identifier(count.text) || is_path(p.program.lasting, count.text)))):
+			p_fail(p, count, 201, "array count is an integer or a constant name [SPEC-values-constants]")
+		p_next(p)
+		p_expect_op(p, "]", "after the array count, as in [4]T")
+		let elem2 = parse_typ(p)
+		let ar = ptrcast(*Array, arena_alloc(p.program.lasting, sizeof(Array)))
+		ar.token = p_span(p, t.start, "[")
+		ar.elem = elem2
+		ar.count = p_token(p, count)
+		ret AstType::ARRAY(ar)
+	if t.kind == TNAME && (str_eq(t.text, "const") || str_eq(t.text, "storage")):
+		p_next(p)
+		let target2 = parse_typ(p)
+		if str_eq(t.text, "const"):
+			let co = ptrcast(*ConstOf, arena_alloc(p.program.lasting, sizeof(ConstOf)))
+			co.token = p_span(p, t.start, "const")
+			co.target = target2
+			ret AstType::CONST_OF(co)
+		let so = ptrcast(*Storage, arena_alloc(p.program.lasting, sizeof(Storage)))
+		so.token = p_span(p, t.start, "storage")
+		so.target = target2
+		ret AstType::STORAGE(so)
+	if t.kind == TNAME && str_eq(t.text, "fn"):
+		p_next(p)
+		p_expect_op(p, "(", "after fn, as in fn(A, B) -> R")
+		let fnt = ptrcast(*Fn, arena_alloc(p.program.lasting, sizeof(Fn)))
+		fnt.params = vec_new(p.program.lasting, cvt(isize, sizeof(AstType)))
+		fnt.attrs = vec_new(p.program.lasting, cvt(isize, sizeof(*AstAttr)))
+		fnt.variadic = false
+		while !p_is_op(p, ")"):
+			if p_is_op(p, "..."):
+				p_next(p)
+				fnt.variadic = true
+				parse_dots_end(p)
+				break
+			let pt2 = parse_typ(p)
+			vec_push(&fnt.params, &pt2)
+			if !p_is_op(p, ")"):
+				p_expect_op(p, ",", "between parameter types")
+		let closing = p_next(p)
+		fnt.ret = parse_returns(p, closing)
+		fnt.attrs = parse_attrs(p)
+		fnt.token = p_span(p, t.start, "fn")
+		ret AstType::FN(fnt)
+	if t.kind == TNAME:
+		let pk = prim_kind_of(t.text)
+		if pk >= 0:
+			let pr = ptrcast(*Prim, arena_alloc(p.program.lasting, sizeof(Prim)))
+			pr.token = p_token(p, p_next(p))
+			pr.kind = pk
+			ret AstType::PRIM(pr)
+		let named = ptrcast(*Named, arena_alloc(p.program.lasting, sizeof(Named)))
+		named.token = p_ref(p, "type")
+		named.args = vec_new(p.program.lasting, cvt(isize, sizeof(AstType)))
+		if p_is_op(p, "["):
+			p_next(p)
+			while true:
+				let arg = parse_typ(p)
+				vec_push(&named.args, &arg)
+				if !p_is_op(p, ","):
+					break
+				p_next(p)
+			p_expect_op(p, "]", "after the type arguments, as in Vec[Token]")
+		ret AstType::NAMED(named)
+	p_fail(p, t, 205, str_cat(p.program.lasting, str_cat(p.program.lasting, "expected a type, found ", describe(p.program.lasting, t)), " [syntax-to-ast]"))
+	ret AstType::NIL
+
+# Blocks and statements.
+
+# parse_block reads the body after a line ending in ':': the lines one tab deeper, or none.
+pub F parse_block(p: *Parser, at: *Token) -> *AstBlock:
+	if p_peek(p).kind != TNEWLINE:
+		p_fail(p, p_peek(p), 201, str_cat3(p.program.lasting, "the body goes on the lines after ':', one tab deeper; found ", describe(p.program.lasting, p_peek(p)), " after ':' [syntax-to-ast]"))
+	p_next(p)
+	let block = ptrcast(*AstBlock, arena_alloc(p.program.lasting, sizeof(AstBlock)))
+	block.token = at
+	block.stmts = vec_new(p.program.lasting, cvt(isize, sizeof(AstStmt)))
+	if p_peek(p).kind != TINDENT:
+		ret block
+	p_next(p)
+	let start = p_peek(p).start
+	while p_peek(p).kind != TDEDENT && p_peek(p).kind != TEOF:
+		let s = parse_stmt_or_skip(p)
+		if !stmt_is_nil(s):
+			vec_push(&block.stmts, &s)
+	block.token = p_span(p, start, "block")
+	p_next(p)
+	ret block
+
+pub F stmt_is_nil(s: AstStmt) -> bool:
+	match s:
+		case AstStmt::NIL:
+			ret true
+		else:
+			ret false
+	ret false
+
+# parse_stmt_or_skip reads a statement; after an error it skips the rest of the line and the
+# block it opens, and gives the NIL statement.
+pub F parse_stmt_or_skip(p: *Parser) -> AstStmt:
+	let env = p_guard_enter(p)
+	if _setjmp(env) == 0:
+		let s = parse_stmt(p)
+		p_guard_leave(p)
+		ret s
+	p_guard_leave(p)
+	while p_peek(p).kind != TNEWLINE && p_peek(p).kind != TDEDENT && p_peek(p).kind != TINDENT && p_peek(p).kind != TEOF:
+		p_next(p)
+	if p_peek(p).kind == TNEWLINE:
+		p_next(p)
+	if p_peek(p).kind == TINDENT:
+		let depth: isize = 0
+		while true:
+			let k = p_next(p).kind
+			if k == TINDENT:
+				depth = depth + 1
+			elif k == TDEDENT:
+				depth = depth - 1
+			elif k == TEOF:
+				break
+			if depth == 0:
+				break
+	ret AstStmt::NIL
+
+pub F parse_match(p: *Parser, start: isize) -> AstStmt:
+	let result = ptrcast(*Match, arena_alloc(p.program.lasting, sizeof(Match)))
+	result.value = parse_expr(p)
+	result.cases = vec_new(p.program.lasting, cvt(isize, sizeof(*Case)))
+	p_colon(p, "match")
+	p_expect_newline(p, "':'; the cases go on the next lines, one tab deeper")
+	if p_peek(p).kind != TINDENT:
+		p_fail(p, p_peek(p), 201, "a match needs cases, one tab deeper [SPEC-flow-match]")
+	p_next(p)
+	while p_peek(p).kind != TDEDENT:
+		if p_is_word(p, "else"):
+			let at = p_next(p)
+			p_colon(p, "else")
+			result.orelse = parse_block(p, p_span(p, at.start, "else"))
+			if p_peek(p).kind != TDEDENT:
+				p_fail(p, p_peek(p), 201, "else is the last part of a match [SPEC-flow-match]")
+			break
+		if !p_is_word(p, "case"):
+			p_fail(p, p_peek(p), 201, str_cat3(p.program.lasting, "a match holds case E::V: lines, then else:; found ", describe(p.program.lasting, p_peek(p)), " [SPEC-flow-match]"))
+		let at2 = p_next(p)
+		let item = ptrcast(*Case, arena_alloc(p.program.lasting, sizeof(Case)))
+		item.variant = p_ref(p, "variant")
+		if p_is_op(p, "("):
+			p_next(p)
+			item.binding = p_name(p, "binding")
+			p_expect_op(p, ")", "after the name of the variant's data")
+		p_colon(p, "case")
+		item.body = parse_block(p, p_span(p, at2.start, "case"))
+		vec_push(&result.cases, &item)
+	p_next(p)
+	result.token = p_span(p, start, "match")
+	ret AstStmt::MATCH(result)
+
+# parse_stmt reads one statement.
+pub F parse_stmt(p: *Parser) -> AstStmt:
+	let t = p_peek(p)
+	if t.kind == TCOMMENT:
+		p_next(p)
+		p_next(p)
+		let cm = ptrcast(*Comment, arena_alloc(p.program.lasting, sizeof(Comment)))
+		cm.token = p_token(p, t)
+		cm.text = t.text
+		ret AstStmt::COMMENT(cm)
+	if t.kind == TINDENT:
+		p_fail(p, t, 201, "unexpected indent: the line before does not end with ':' [syntax-to-ast]")
+	let follow = p_peek_at(p, 1)
+	let follow_is_plain = follow.kind == TOP && (str_eq(follow.text, "=") || str_eq(follow.text, ".") || str_eq(follow.text, "[") )
+	if t.kind == TNAME && statement_word(t.text) && !follow_is_plain:
+		p_next(p)
+		if str_eq(t.text, "let"):
+			let n = p_name(p, "local")
+			let ty = AstType::NIL
+			if p_is_op(p, ":"):
+				p_next(p)
+				ty = parse_typ(p)
+			p_expect_op(p, "=", "before the initial value, as in let x = e")
+			let init = parse_expr(p)
+			p_expect_newline(p, "the initial value")
+			let lt = ptrcast(*Let, arena_alloc(p.program.lasting, sizeof(Let)))
+			lt.token = p_span(p, t.start, "let")
+			lt.name = n
+			lt.type_ref = ty
+			lt.init = init
+			ret AstStmt::LET(lt)
+		if str_eq(t.text, "ret"):
+			if p_peek(p).kind == TNEWLINE:
+				p_next(p)
+				let rn = ptrcast(*Ret, arena_alloc(p.program.lasting, sizeof(Ret)))
+				rn.token = p_span(p, t.start, "ret")
+				rn.value = AstExpr::NIL
+				ret AstStmt::RET(rn)
+			let value = parse_expr(p)
+			let rtok = p_span(p, t.start, "ret")
+			p_expect_newline(p, "the returned value")
+			let rv = ptrcast(*Ret, arena_alloc(p.program.lasting, sizeof(Ret)))
+			rv.token = rtok
+			rv.has_value = true
+			rv.value = value
+			ret AstStmt::RET(rv)
+		if str_eq(t.text, "rmb") || str_eq(t.text, "wmb") || str_eq(t.text, "mb"):
+			let fence = ptrcast(*Fence, arena_alloc(p.program.lasting, sizeof(Fence)))
+			fence.token = p_span(p, t.start, t.text)
+			fence.kind = FENCE_FULL
+			if str_eq(t.text, "rmb"):
+				fence.kind = FENCE_READ
+			elif str_eq(t.text, "wmb"):
+				fence.kind = FENCE_WRITE
+			p_expect_newline(p, t.text)
+			ret AstStmt::FENCE(fence)
+		if str_eq(t.text, "static_if"):
+			ret parse_static_if_stmt(p, t)
+		if str_eq(t.text, "if"):
+			let result = ptrcast(*If, arena_alloc(p.program.lasting, sizeof(If)))
+			result.cond = parse_expr(p)
+			p_colon(p, "if")
+			result.then_block = parse_block(p, p_span(p, t.start, "if"))
+			let last = result
+			while p_is_word(p, "elif"):
+				let at = p_next(p)
+				let nxt = ptrcast(*If, arena_alloc(p.program.lasting, sizeof(If)))
+				nxt.cond = parse_expr(p)
+				p_colon(p, "elif")
+				nxt.then_block = parse_block(p, p_span(p, at.start, "elif"))
+				nxt.token = p_span(p, at.start, "elif")
+				let wrapped = ptrcast(*AstBlock, arena_alloc(p.program.lasting, sizeof(AstBlock)))
+				wrapped.token = nxt.token
+				wrapped.stmts = vec_new(p.program.lasting, cvt(isize, sizeof(AstStmt)))
+				let nst = AstStmt::IF(nxt)
+				vec_push(&wrapped.stmts, &nst)
+				last.orelse = wrapped
+				last = nxt
+			if p_is_word(p, "else"):
+				let at2 = p_next(p)
+				p_colon(p, "else")
+				last.orelse = parse_block(p, p_span(p, at2.start, "else"))
+			result.token = p_span(p, t.start, "if")
+			ret AstStmt::IF(result)
+		if str_eq(t.text, "match"):
+			ret parse_match(p, t.start)
+		if str_eq(t.text, "while"):
+			let cond = parse_expr(p)
+			p_colon(p, "while")
+			let body = parse_block(p, p_span(p, t.start, "while"))
+			let wh = ptrcast(*While, arena_alloc(p.program.lasting, sizeof(While)))
+			wh.token = p_span(p, t.start, "while")
+			wh.cond = cond
+			wh.body = body
+			ret AstStmt::WHILE(wh)
+		if str_eq(t.text, "do"):
+			p_colon(p, "do")
+			let dbody = parse_block(p, p_span(p, t.start, "do"))
+			let nd = ptrcast(*Nested, arena_alloc(p.program.lasting, sizeof(Nested)))
+			nd.token = p_span(p, t.start, "do")
+			nd.body = dbody
+			ret AstStmt::NESTED(nd)
+		if str_eq(t.text, "break") || str_eq(t.text, "continue"):
+			let btok = p_span(p, t.start, t.text)
+			p_expect_newline(p, t.text)
+			if str_eq(t.text, "break"):
+				let bk = ptrcast(*Break, arena_alloc(p.program.lasting, sizeof(Break)))
+				bk.token = btok
+				ret AstStmt::BREAK(bk)
+			let ct = ptrcast(*Continue, arena_alloc(p.program.lasting, sizeof(Continue)))
+			ct.token = btok
+			ret AstStmt::CONTINUE(ct)
+		if str_eq(t.text, "defer"):
+			if p_is_op(p, ":"):
+				p_colon(p, "defer")
+				let dbody = parse_block(p, p_span(p, t.start, "defer"))
+				let dd = ptrcast(*Defer, arena_alloc(p.program.lasting, sizeof(Defer)))
+				dd.token = p_span(p, t.start, "defer")
+				dd.body = dbody
+				dd.oneline = false
+				ret AstStmt::DEFER(dd)
+			ret parse_defer_line(p, t)
+		p_fail(p, t, 201, str_cat(p.program.lasting, t.text, " must follow the block of an if at the same depth [SPEC-flow-structured]"))
+	if t.kind == TNAME:
+		if str_eq(t.text, "return"):
+			p_fail(p, t, 201, "return is written ret [syntax-to-ast]")
+		if str_eq(t.text, "for"):
+			p_fail(p, t, 201, "SCARP has no for; loop with while [syntax-to-ast]")
+		if str_eq(t.text, "pass"):
+			p_fail(p, t, 201, "SCARP has no pass; an empty body is no lines at all [syntax-to-ast]")
+	let e = parse_expr(p)
+	if p_is_op(p, "="):
+		p_next(p)
+		let value = parse_expr(p)
+		let stok = p_span(p, t.start, "=")
+		p_expect_newline(p, "the assigned value")
+		let st = ptrcast(*Set, arena_alloc(p.program.lasting, sizeof(Set)))
+		st.token = stok
+		st.place = e
+		st.value = value
+		ret AstStmt::SET(st)
+	if !expr_is_call(e):
+		if p_peek(p).kind == TNEWLINE:
+			p_fail(p, t, 401, "only a call can stand alone as a statement; store a value with place = value [SPEC-source-statements]")
+		p_fail(p, p_peek(p), 201, str_cat3(p.program.lasting, "expected the end of the line after the expression, found ", describe(p.program.lasting, p_peek(p)), " [syntax-to-ast]"))
+	let ctok = p_span(p, t.start, "call")
+	p_expect_newline(p, "the call")
+	let dc = ptrcast(*Discard, arena_alloc(p.program.lasting, sizeof(Discard)))
+	dc.token = ctok
+	dc.call = e
+	ret AstStmt::DISCARD(dc)
+
+# parse_defer_line reads the one-line form of defer: one call or one assignment, which is the body.
+pub F parse_defer_line(p: *Parser, t: PTok) -> AstStmt:
+	let first = p_peek(p)
+	let follow = p_peek_at(p, 1)
+	let follow_is_plain = follow.kind == TOP && (str_eq(follow.text, "=") || str_eq(follow.text, ".") || str_eq(follow.text, "["))
+	if first.kind == TNAME && statement_word(first.text) && !follow_is_plain:
+		p_fail(p, first, 201, "defer on one line takes a call or an assignment; write defer: and its body on the lines after for other statements [SPEC-flow-defer]")
+	let e = parse_expr(p)
+	let inner = AstStmt::NIL
+	if p_is_op(p, "="):
+		p_next(p)
+		let value = parse_expr(p)
+		let st = ptrcast(*Set, arena_alloc(p.program.lasting, sizeof(Set)))
+		st.token = p_span(p, first.start, "=")
+		st.place = e
+		st.value = value
+		inner = AstStmt::SET(st)
+	elif expr_is_call(e):
+		let dc = ptrcast(*Discard, arena_alloc(p.program.lasting, sizeof(Discard)))
+		dc.token = p_span(p, first.start, "call")
+		dc.call = e
+		inner = AstStmt::DISCARD(dc)
+	else:
+		p_fail(p, first, 201, "defer on one line takes a call or an assignment; write defer: and its body on the lines after for other statements [SPEC-flow-defer]")
+	p_expect_newline(p, "the deferred call or assignment")
+	let block = ptrcast(*AstBlock, arena_alloc(p.program.lasting, sizeof(AstBlock)))
+	block.token = p_span(p, first.start, "defer")
+	block.stmts = vec_new(p.program.lasting, cvt(isize, sizeof(AstStmt)))
+	vec_push(&block.stmts, &inner)
+	let dd = ptrcast(*Defer, arena_alloc(p.program.lasting, sizeof(Defer)))
+	dd.token = p_span(p, t.start, "defer")
+	dd.body = block
+	dd.oneline = true
+	ret AstStmt::DEFER(dd)
+
+pub F expr_is_call(e: AstExpr) -> bool:
+	match e:
+		case AstExpr::CALL(x):
+			ret true
+		else:
+			ret false
+	ret false
+
+# Expressions.
+
+pub F parse_expr(p: *Parser) -> AstExpr:
+	ret parse_binary(p, PREC_OR)
+
+pub F parse_binary(p: *Parser, min: isize) -> AstExpr:
+	let lhs = parse_unary(p)
+	while true:
+		let t = p_peek(p)
+		if t.kind == TNAME && (str_eq(t.text, "and") || str_eq(t.text, "or")):
+			if str_eq(t.text, "and"):
+				p_fail(p, t, 201, "&& is written for and [syntax-to-ast]")
+			p_fail(p, t, 201, "|| is written for or [syntax-to-ast]")
+		let op = op_code(t.text)
+		if t.kind != TOP || op < 0 || binary_prec(op) < min:
+			ret lhs
+		let prec = binary_prec(op)
+		p_next(p)
+		let after = p_peek(p)
+		if after.kind == TOP && str_eq(after.text, "=") && after.start == t.end:
+			p_fail(p, t, 201, str_cat3(p.program.lasting, "SCARP has no ", t.text, str_cat(p.program.lasting, str_cat(p.program.lasting, "=; write x = @x ", t.text), " e [syntax-to-ast]")))
+		let rhs = parse_binary(p, prec + 1)
+		let bin = ptrcast(*Binary, arena_alloc(p.program.lasting, sizeof(Binary)))
+		bin.token = p_span(p, expr_token(lhs).offset, t.text)
+		bin.op = op
+		bin.lhs = lhs
+		bin.rhs = rhs
+		lhs = AstExpr::BINARY(bin)
+		if prec == PREC_COMPARE:
+			let nxt = p_peek(p)
+			let next_op = op_code(nxt.text)
+			if next_op >= 0 && nxt.kind == TOP && binary_prec(next_op) == PREC_COMPARE:
+				p_fail(p, nxt, 201, "comparisons do not chain; write a < b && b < c [syntax-to-ast]")
+	ret lhs
+
+pub F parse_unary(p: *Parser) -> AstExpr:
+	let t = p_peek(p)
+	if t.kind == TOP:
+		if (str_eq(t.text, "-") || str_eq(t.text, "~") || str_eq(t.text, "!") || str_eq(t.text, "&") || str_eq(t.text, "*") ||
+				str_eq(t.text, "$") || str_eq(t.text, "^") || str_eq(t.text, "@") || str_eq(t.text, "&&")):
+			p_next(p)
+			let n = p_peek(p)
+			if str_eq(t.text, "-") && (n.kind == TINT || n.kind == TFLOAT) && n.start == t.end:
+				p_next(p)
+				let kind = TOKEN_INTEGER
+				let lit = LIT_INT
+				if n.kind == TFLOAT:
+					kind = TOKEN_FLOAT
+					lit = LIT_FLOAT
+				let ltok = ptrcast(*Token, arena_alloc(p.program.lasting, sizeof(Token)))
+				*ltok = Token{kind: kind, data: str_cat(p.program.lasting, "-", n.text), offset: t.start, end: n.end, source: p.source}
+				let lt = ptrcast(*Lit, arena_alloc(p.program.lasting, sizeof(Lit)))
+				lt.token = ltok
+				lt.kind = lit
+				ret parse_postfix(p, AstExpr::LIT(lt), false)
+			let operand = parse_unary(p)
+			let token = p_span(p, t.start, t.text)
+			if str_eq(t.text, "-"):
+				let un = ptrcast(*Unary, arena_alloc(p.program.lasting, sizeof(Unary)))
+				un.token = token
+				un.op = UNOP_NEG
+				un.operand = operand
+				ret AstExpr::UNARY(un)
+			if str_eq(t.text, "~"):
+				let un2 = ptrcast(*Unary, arena_alloc(p.program.lasting, sizeof(Unary)))
+				un2.token = token
+				un2.op = UNOP_BITNOT
+				un2.operand = operand
+				ret AstExpr::UNARY(un2)
+			if str_eq(t.text, "!"):
+				let un3 = ptrcast(*Unary, arena_alloc(p.program.lasting, sizeof(Unary)))
+				un3.token = token
+				un3.op = UNOP_NOT
+				un3.operand = operand
+				ret AstExpr::UNARY(un3)
+			if str_eq(t.text, "&"):
+				let ad = ptrcast(*AddrOf, arena_alloc(p.program.lasting, sizeof(AddrOf)))
+				ad.token = token
+				ad.operand = operand
+				ret AstExpr::ADDR_OF(ad)
+			if str_eq(t.text, "&&"):
+				let inner = ptrcast(*AddrOf, arena_alloc(p.program.lasting, sizeof(AddrOf)))
+				inner.token = p_span(p, t.start + 1, "&")
+				inner.operand = operand
+				let outer = ptrcast(*AddrOf, arena_alloc(p.program.lasting, sizeof(AddrOf)))
+				outer.token = token
+				outer.operand = AstExpr::ADDR_OF(inner)
+				ret AstExpr::ADDR_OF(outer)
+			if str_eq(t.text, "*"):
+				let dr = ptrcast(*Deref, arena_alloc(p.program.lasting, sizeof(Deref)))
+				dr.token = token
+				dr.operand = operand
+				ret AstExpr::DEREF(dr)
+			if str_eq(t.text, "$"):
+				let vo = ptrcast(*ViewOf, arena_alloc(p.program.lasting, sizeof(ViewOf)))
+				vo.token = token
+				vo.operand = operand
+				ret AstExpr::VIEW_OF(vo)
+			if str_eq(t.text, "^"):
+				let nv = ptrcast(*NoView, arena_alloc(p.program.lasting, sizeof(NoView)))
+				nv.token = token
+				nv.operand = operand
+				ret AstExpr::NO_VIEW(nv)
+			let gt = ptrcast(*Get, arena_alloc(p.program.lasting, sizeof(Get)))
+			gt.token = token
+			gt.operand = operand
+			ret AstExpr::GET(gt)
+	let n1 = p_peek_at(p, 1)
+	if t.kind == TNAME && str_eq(t.text, "not") && (n1.kind == TNAME || n1.kind == TINT || (n1.kind == TOP && op_in_set(n1.text))):
+		p_fail(p, t, 201, "not is written ! [syntax-to-ast]")
+	let pr = parse_primary(p)
+	ret parse_postfix(p, pr.expr, pr.named)
+
+pub F op_in_set(text: Str) -> bool:
+	ret str_eq(text, "(") || str_eq(text, "@") || str_eq(text, "*") || str_eq(text, "&") || str_eq(text, "!")
+
+# PrimRes is a primary: its expression and whether it is a bare name (which a record literal may follow).
+pub R PrimRes:
+	expr: AstExpr
+	named: bool
+
+# expr_is_field reports whether e is the Field node field.
+pub F expr_is_field(e: AstExpr, field: *Field) -> bool:
+	match e:
+		case AstExpr::FIELD(x):
+			ret x == field
+		else:
+			ret false
+	ret false
+
+# parse_postfix reads calls, indexes, fields and, after a bare name, a record literal. The names
+# after one base form one Field: a.b.c is Field(a, b.c); (a.b).c is two.
+pub F parse_postfix(p: *Parser, e_in: AstExpr, named_in: bool) -> AstExpr:
+	let e = e_in
+	let named = named_in
+	let start = expr_token(e).offset
+	let field: *Field = null
+	while true:
+		let t = p_peek(p)
+		if t.kind != TOP:
+			ret e
+		if str_eq(t.text, "("):
+			p_next(p)
+			let args: Vec[AstExpr] = vec_new(p.program.lasting, cvt(isize, sizeof(AstExpr)))
+			while !p_is_op(p, ")"):
+				let a = parse_expr(p)
+				vec_push(&args, &a)
+				if !p_is_op(p, ")"):
+					p_expect_op(p, ",", "between arguments")
+			p_next(p)
+			let call = ptrcast(*Call, arena_alloc(p.program.lasting, sizeof(Call)))
+			call.token = p_span(p, start, "(")
+			call.callee = e
+			call.args = args
+			e = AstExpr::CALL(call)
+			field = null
+		elif str_eq(t.text, "["):
+			p_next(p)
+			let index = parse_expr(p)
+			p_expect_op(p, "]", "after the index")
+			let ix = ptrcast(*Index, arena_alloc(p.program.lasting, sizeof(Index)))
+			ix.token = p_span(p, start, "[")
+			ix.base = e
+			ix.index = index
+			e = AstExpr::INDEX(ix)
+			field = null
+		elif str_eq(t.text, "."):
+			p_next(p)
+			let t2 = p_peek(p)
+			if t2.kind == TINT:
+				check_element_index(p, t2)
+			elif t2.kind != TNAME || !is_identifier(t2.text) || literal_word(t2.text):
+				p_fail(p, t2, 201, "a field path is name.field.field [SPEC-aggregate-fields]")
+			let fname = p_token(p, p_next(p))
+			if field != null && expr_is_field(e, field):
+				vec_push(&field.path, &fname)
+				field.token = p_span(p, start, ".")
+			else:
+				let fe = ptrcast(*Field, arena_alloc(p.program.lasting, sizeof(Field)))
+				fe.token = p_span(p, start, ".")
+				fe.base = e
+				fe.path = vec_new(p.program.lasting, cvt(isize, sizeof(*Token)))
+				vec_push(&fe.path, &fname)
+				field = fe
+				e = AstExpr::FIELD(fe)
+		elif str_eq(t.text, "{"):
+			if !named:
+				ret e
+			let nm = expr_name(e)
+			p_next(p)
+			let rl = ptrcast(*RecordLit, arena_alloc(p.program.lasting, sizeof(RecordLit)))
+			let nt = ptrcast(*Named, arena_alloc(p.program.lasting, sizeof(Named)))
+			nt.token = nm.token
+			nt.args = vec_new(p.program.lasting, cvt(isize, sizeof(AstType)))
+			rl.type_ref = AstType::NAMED(nt)
+			rl.inits = parse_inits(p)
+			rl.token = p_span(p, start, "{")
+			e = AstExpr::RECORD_LIT(rl)
+			field = null
+		else:
+			ret e
+		named = false
+
+# check_element_index rejects a tuple element index with a leading zero: t.0 and t.12 are indexes, t.00 and
+# t.01 are not (SPEC-types-tuples). After '.', the lexer makes the digits one integer token.
+pub F check_element_index(p: *Parser, t: PTok):
+	if t.text.len > 1 && t.text[0] == 48:
+		p_fail(p, t, 201, "an element index is written without leading zeros, as in t.0 or t.10 [SPEC-types-tuples]")
+	ret
+
+# expr_name gives the Name node of a bare-name expression (only called where one stands).
+pub F expr_name(e: AstExpr) -> *Name:
+	match e:
+		case AstExpr::NAME(x):
+			ret x
+		else:
+			fatal("record literal after a non-name")
+	ret null
+
+# parse_inits reads the fields of a record literal up to its '}': name: value, ...
+pub F parse_inits(p: *Parser) -> Vec[*FieldInit]:
+	let result: Vec[*FieldInit] = vec_new(p.program.lasting, cvt(isize, sizeof(*FieldInit)))
+	while !p_is_op(p, "}"):
+		let n = p_name(p, "field")
+		p_expect_op(p, ":", "after the field name, as in T{x: 1}")
+		let fi = ptrcast(*FieldInit, arena_alloc(p.program.lasting, sizeof(FieldInit)))
+		fi.name = n
+		fi.value = parse_expr(p)
+		vec_push(&result, &fi)
+		if !p_is_op(p, "}"):
+			p_expect_op(p, ",", "between fields")
+	p_next(p)
+	ret result
+
+# FormArgs holds the operands of a form word: types where types stand, expressions elsewhere.
+pub R FormArgs:
+	types: Vec[AstType]
+	exprs: Vec[AstExpr]
+
+# parse_form_args reads the ( ... ) of a form word.
+pub F parse_form_args(p: *Parser, word: PTok, types: isize, min: isize, max: isize) -> FormArgs:
+	p_expect_op(p, "(", str_cat(p.program.lasting, "after ", word.text))
+	let ts: Vec[AstType] = vec_new(p.program.lasting, cvt(isize, sizeof(AstType)))
+	let es: Vec[AstExpr] = vec_new(p.program.lasting, cvt(isize, sizeof(AstExpr)))
+	let n: isize = 0
+	while !p_is_op(p, ")"):
+		if n >= max:
+			p_fail(p, p_peek(p), 502, str_cat(p.program.lasting, word.text, " has too many operands [syntax-to-ast]"))
+		if n < types:
+			let ty = parse_typ(p)
+			vec_push(&ts, &ty)
+		else:
+			let ex = parse_expr(p)
+			vec_push(&es, &ex)
+		if !p_is_op(p, ")"):
+			p_expect_op(p, ",", str_cat(p.program.lasting, "between the operands of ", word.text))
+		n = n + 1
+	p_next(p)
+	if ts.len + es.len < min:
+		p_fail(p, word, 502, str_cat(p.program.lasting, word.text, " has too few operands [syntax-to-ast]"))
+	ret FormArgs{types: ts, exprs: es}
+
+# parse_primary reads a literal, a name, a form or a parenthesized expression.
+# inline_call_follows reports whether the word inline starts an inline call: a name follows it.
+# Elsewhere inline is an ordinary name (SPEC-attribute-inline).
+pub F inline_call_follows(p: *Parser) -> bool:
+	let n = p_peek_at(p, 1)
+	if n.kind != TNAME || literal_word(n.text) || keyword_word(n.text):
+		ret false
+	ret is_identifier(n.text) || is_path(p.program.lasting, n.text)
+
+# parse_inline_call reads inline f(a, ...) (SPEC-attribute-inline): the call with its inline flag.
+pub F parse_inline_call(p: *Parser) -> PrimRes:
+	let start = p_peek(p)
+	p_next(p)
+	let callee = ptrcast(*Name, arena_alloc(p.program.lasting, sizeof(Name)))
+	callee.token = p_ref(p, "function")
+	if !p_is_op(p, "("):
+		p_fail(p, p_peek(p), 201, "inline is written before a call of a function, as in inline f(x) [SPEC-attribute-inline]")
+	p_next(p)
+	let args: Vec[AstExpr] = vec_new(p.program.lasting, cvt(isize, sizeof(AstExpr)))
+	while !p_is_op(p, ")"):
+		let a = parse_expr(p)
+		vec_push(&args, &a)
+		if !p_is_op(p, ")"):
+			p_expect_op(p, ",", "between arguments")
+	p_next(p)
+	let call = ptrcast(*Call, arena_alloc(p.program.lasting, sizeof(Call)))
+	call.token = p_span(p, start.start, "inline")
+	call.callee = AstExpr::NAME(callee)
+	call.args = args
+	call.inline = true
+	ret PrimRes{expr: AstExpr::CALL(call), named: false}
+
+pub F parse_primary(p: *Parser) -> PrimRes:
+	let t = p_peek(p)
+	if t.kind == TNAME && str_eq(t.text, "inline") && inline_call_follows(p):
+		ret parse_inline_call(p)
+	if t.kind == TINT:
+		let li = ptrcast(*Lit, arena_alloc(p.program.lasting, sizeof(Lit)))
+		li.token = p_token(p, p_next(p))
+		li.kind = LIT_INT
+		ret PrimRes{expr: AstExpr::LIT(li), named: false}
+	if t.kind == TFLOAT:
+		let lf = ptrcast(*Lit, arena_alloc(p.program.lasting, sizeof(Lit)))
+		lf.token = p_token(p, p_next(p))
+		lf.kind = LIT_FLOAT
+		ret PrimRes{expr: AstExpr::LIT(lf), named: false}
+	if t.kind == TSTRING:
+		let ls = ptrcast(*Lit, arena_alloc(p.program.lasting, sizeof(Lit)))
+		ls.token = p_token(p, p_next(p))
+		ls.kind = LIT_STR
+		ret PrimRes{expr: AstExpr::LIT(ls), named: false}
+	if t.kind == TOP && str_eq(t.text, "("):
+		p_next(p)
+		let inner = parse_expr(p)
+		if p_is_op(p, ","):
+			let tl = ptrcast(*TupleLit, arena_alloc(p.program.lasting, sizeof(TupleLit)))
+			tl.elems = vec_new(p.program.lasting, cvt(isize, sizeof(AstExpr)))
+			vec_push(&tl.elems, &inner)
+			while p_is_op(p, ","):
+				p_next(p)
+				let el = parse_expr(p)
+				vec_push(&tl.elems, &el)
+			if p_is_op(p, ")"):
+				p_next(p)
+			else:
+				p_expect_op(p, ")", str_cat(p.program.lasting, "to close the tuple's '(' at ", linecol(p.program.lasting, p.source.data, t.start)))
+			tl.token = p_span(p, t.start, "(")
+			ret PrimRes{expr: AstExpr::TUPLE_LIT(tl), named: false}
+		if p_is_op(p, ")"):
+			p_next(p)
+		else:
+			p_expect_op(p, ")", str_cat(p.program.lasting, "to close the '(' at ", linecol(p.program.lasting, p.source.data, t.start)))
+		ret PrimRes{expr: inner, named: false}
+	if t.kind == TOP && str_eq(t.text, "["):
+		p_next(p)
+		p_expect_op(p, "]", "in a slice literal, as in []T{a, b}")
+		let elem = parse_typ(p)
+		p_expect_op(p, "{", "after the element type, as in []T{a, b}")
+		if p_peek(p).kind == TNAME && p_peek_at(p, 1).kind == TOP && str_eq(p_peek_at(p, 1).text, ":"):
+			# []T{len: n, data: p} gives a slice's fields: a record literal of the slice type.
+			let rec = ptrcast(*RecordLit, arena_alloc(p.program.lasting, sizeof(RecordLit)))
+			let sl = ptrcast(*Slice, arena_alloc(p.program.lasting, sizeof(Slice)))
+			sl.token = p_span(p, t.start, "[]")
+			sl.elem = elem
+			rec.type_ref = AstType::SLICE(sl)
+			rec.inits = parse_inits(p)
+			rec.token = p_span(p, t.start, "{")
+			ret PrimRes{expr: AstExpr::RECORD_LIT(rec), named: false}
+		let sll = ptrcast(*SliceLit, arena_alloc(p.program.lasting, sizeof(SliceLit)))
+		sll.elem = elem
+		sll.elems = vec_new(p.program.lasting, cvt(isize, sizeof(AstExpr)))
+		while !p_is_op(p, "}"):
+			let el = parse_expr(p)
+			vec_push(&sll.elems, &el)
+			if !p_is_op(p, "}"):
+				p_expect_op(p, ",", "between elements")
+		p_next(p)
+		sll.token = p_span(p, t.start, "[]")
+		ret PrimRes{expr: AstExpr::SLICE_LIT(sll), named: false}
+	if t.kind == TNAME:
+		if str_eq(t.text, "true") || str_eq(t.text, "false") || str_eq(t.text, "null") || str_eq(t.text, "nan") || str_eq(t.text, "inf"):
+			let lw = ptrcast(*Lit, arena_alloc(p.program.lasting, sizeof(Lit)))
+			lw.token = p_token(p, p_next(p))
+			lw.kind = literal_kind(t.text)
+			ret PrimRes{expr: AstExpr::LIT(lw), named: false}
+		let after = p_peek_at(p, 1)
+		if !(after.kind == TOP && str_eq(after.text, "(")):
+			let nm = ptrcast(*Name, arena_alloc(p.program.lasting, sizeof(Name)))
+			nm.token = p_ref(p, "value")
+			ret PrimRes{expr: AstExpr::NAME(nm), named: true}
+		if str_eq(t.text, "offset") || str_eq(t.text, "subslice"):
+			p_next(p)
+			let n: isize = 2
+			if str_eq(t.text, "subslice"):
+				n = 3
+			let fa = parse_form_args(p, t, 0, n, n)
+			if str_eq(t.text, "offset"):
+				let of = ptrcast(*Offset, arena_alloc(p.program.lasting, sizeof(Offset)))
+				of.token = p_span(p, t.start, t.text)
+				of.pointer = fa.exprs.data[0]
+				of.count = fa.exprs.data[1]
+				ret PrimRes{expr: AstExpr::OFFSET(of), named: false}
+			let sb = ptrcast(*Subslice, arena_alloc(p.program.lasting, sizeof(Subslice)))
+			sb.token = p_span(p, t.start, t.text)
+			sb.base = fa.exprs.data[0]
+			sb.start = fa.exprs.data[1]
+			sb.end = fa.exprs.data[2]
+			ret PrimRes{expr: AstExpr::SUBSLICE(sb), named: false}
+		if str_eq(t.text, "ptrcast"):
+			p_next(p)
+			let fa2 = parse_form_args(p, t, 1, 2, 2)
+			let pc = ptrcast(*PtrCast, arena_alloc(p.program.lasting, sizeof(PtrCast)))
+			pc.token = p_span(p, t.start, t.text)
+			pc.target = fa2.types.data[0]
+			pc.operand = fa2.exprs.data[0]
+			ret PrimRes{expr: AstExpr::PTR_CAST(pc), named: false}
+		if str_eq(t.text, "sizeof") || str_eq(t.text, "alignof") || str_eq(t.text, "zero"):
+			p_next(p)
+			let fa3 = parse_form_args(p, t, 1, 1, 1)
+			let ftok = p_span(p, t.start, t.text)
+			if str_eq(t.text, "sizeof"):
+				let so = ptrcast(*SizeOf, arena_alloc(p.program.lasting, sizeof(SizeOf)))
+				so.token = ftok
+				so.type_ref = fa3.types.data[0]
+				ret PrimRes{expr: AstExpr::SIZE_OF(so), named: false}
+			if str_eq(t.text, "alignof"):
+				let ao = ptrcast(*AlignOf, arena_alloc(p.program.lasting, sizeof(AlignOf)))
+				ao.token = ftok
+				ao.type_ref = fa3.types.data[0]
+				ret PrimRes{expr: AstExpr::ALIGN_OF(ao), named: false}
+			let zr = ptrcast(*Zero, arena_alloc(p.program.lasting, sizeof(Zero)))
+			zr.token = ftok
+			zr.type_ref = fa3.types.data[0]
+			ret PrimRes{expr: AstExpr::ZERO(zr), named: false}
+		if str_eq(t.text, "cvt"):
+			p_next(p)
+			p_expect_op(p, "(", "after cvt")
+			let cv = ptrcast(*Cvt, arena_alloc(p.program.lasting, sizeof(Cvt)))
+			cv.target = parse_typ(p)
+			p_expect_op(p, ",", "after the target type of cvt")
+			cv.operand = parse_expr(p)
+			if p_is_op(p, ","):
+				p_next(p)
+				let mode = p_peek(p)
+				let mv = rounding_mode(mode.text)
+				if mode.kind != TNAME || mv == 0:
+					p_fail(p, mode, 401, "unknown rounding mode [SPEC-float-conversions]")
+				p_next(p)
+				cv.rounding = mv
+			p_expect_op(p, ")", "to close cvt(T, e[, rounding])")
+			cv.token = p_span(p, t.start, "cvt")
+			ret PrimRes{expr: AstExpr::CVT(cv), named: false}
+		let rn = ptrcast(*Name, arena_alloc(p.program.lasting, sizeof(Name)))
+		rn.token = p_ref(p, "value")
+		ret PrimRes{expr: AstExpr::NAME(rn), named: true}
+	p_fail(p, t, 401, str_cat(p.program.lasting, str_cat(p.program.lasting, "expected an expression, found ", describe(p.program.lasting, t)), " [SPEC-source-statements]"))
+	ret PrimRes{expr: AstExpr::NIL, named: false}
+
+# literal_kind gives the Lit kind of a literal word.
+pub F literal_kind(w: Str) -> isize:
+	if str_eq(w, "true"):
+		ret LIT_TRUE
+	if str_eq(w, "false"):
+		ret LIT_FALSE
+	if str_eq(w, "null"):
+		ret LIT_NULL
+	if str_eq(w, "nan"):
+		ret LIT_NAN
+	ret LIT_INF

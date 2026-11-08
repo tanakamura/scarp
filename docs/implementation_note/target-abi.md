@@ -1,0 +1,115 @@
+# Prototype v4: target・ABI・実行環境の契約
+
+言語の正本は [language_spec](../language_spec/README.md)。この文書は target ごとに具体化する
+データモデルと外部接続の契約であり、全項目が既存 compiler に実装済みという意味ではない。
+コード生成方法・命令・object section を言語の意味そのものとはしない。
+
+## 基準 target とデータモデル
+
+prototype の基準は Linux x86-64、System V AMD64 ABI、little-endian、ELF。
+他の target の幅・alignment・ABI をこの数値から暗黙に導かない。
+将来別の target を加える場合は、その profile を明示する。
+
+| 型 | size | 自然 alignment |
+|---|---|---|
+| i8 / u8 / char / bool | 1 | 1 |
+| i16 / u16 | 2 | 2 |
+| i32 / u32 / f32 | 4 | 4 |
+| i64 / u64 / f64 | 8 | 8 |
+| usize | 8 | 8 |
+| data pointer / function pointer | 8 | 8 |
+
+usize はこの target では u64 の組込みの別名。整数と pointer の相互変換を許す理由にはしない。
+整数の byte 列は little-endian、浮動小数点は binary32 / binary64 の表現を同じ byte order で保存する。
+bool の有効表現は言語規則どおり0/1。無効な表現を通常の値として読める保証はない。
+
+## Slice と aggregate ABI
+
+slice T は言語で決めた len:usize / data:ptr T の宣言順と自然 alignment を使い、
+基準 target では len offset=0、data offset=8、size=16、alignment=8。field 間の padding はない。
+`sizeof slice T` / `alignof slice T` はこの具体値を返す。
+
+extern / export と通常の SCARP call は System V AMD64 の C calling convention を使う。
+f32 は C の float、f64 は double、usize はこの target の size_t に対応する。
+言語上異なる型を ABI 表現が同じという理由で互換にはしない。
+
+slice の値渡し・返り値は、size_t len と T* data をその順に持つ C struct 相当として分類する。
+const 要素なら C 側も対応する const pointer の契約を満たす。
+C の pointer parameter に slice を直接渡さず、必要な field を取り出して渡す。
+
+固定長配列を値渡しする場合は、配列を一つの field に持つ C struct 相当で分類する。
+C の配列 parameter の pointer への読み替えとは別契約。
+データのない enum は usize として渡す。データのある enum は、データの型によらず、全 eightbyte を INTEGER とする C struct 相当で分類する（16 byte を超えれば memory）。
+record / slice / array のレジスタ分類・stack 引数・隠れた返り値 pointer はこの ABI に従う。
+GP と FP の引数 register bank を別に数える必要がある。
+struct の align 属性を変えた場合も、この target の ABI 分類を再計算する。
+
+`...` のある関数の呼び出し（[SPEC-call-variadic](../language_spec/symbols-and-calls.md#spec-call-variadic)）は、
+固定の引数と続く引数をすべて同じ規則で register と stack に置き、`call` の直前に al（実際は eax 全体）へ
+引数を運ぶ vector register の数を入れる。続く引数の型は C の既定の昇格で変わらない型に限るので、受け取る側の型と一致する。
+
+`rmb`・`wmb`・`mb`（[SPEC-memory-sharing](../language_spec/memory.md#spec-memory-sharing)）は、この target では
+x86-64 の memory 順序（TSO）により、`rmb`・`wmb` は命令を出さず compiler の順序だけを保つ。`mb` は `mfence` を出す。
+大きさ 8 byte 以下で大きさの倍数の番地にある scalar の読み書きは、1 命令の 1 回のアクセスにする。
+
+noreturn / returns_twice 属性は隠れた値引数や別の pointer 表現を追加しない。
+ただし後者を呼ぶ側は、複数回復帰の値・寿命を満たすよう register allocation と control flow を扱う。
+setjmp の保存 buffer の size / alignment・保存範囲は外部実装依存で、適当な byte 配列で代用しない。
+
+## 浮動小数点環境と trap
+
+言語の current rounding mode を、基準 target の thread の FP 制御状態へ対応付ける。
+C の fenv API 等で変更する場合も、SCARP が使う演算経路の rounding state に反映する必要がある。
+FP 例外 flag の具体的な変化は言語の保証外。例外 trap の外部での有効化や、
+x86 の FTZ / DAZ の有効化は通常の言語環境の契約外とする。
+通常環境では subnormal を保持し、言語が必須とした trap を hardware の設定任せにしない。
+
+明示丸めの cvt は、専用命令または制御状態の一時変更と復元等で実装できる。
+方式は選択できるが、operand の評価順、変換後の数学的な値域検査、current mode の保持を守る。
+既存 backend の rtz 固定の変換を、そのまま丸め省略=current mode の実装とみなさない。
+
+言語の trap に対して ud2 / signal / 終了 code / 診断をどう使うかは実装の選択。
+既存 Linux テストが ud2 による SIGILL を検査する場合、その数値は言語仕様には昇格させない。
+
+丸め名の対応の参考は [RISC-V F extension](https://docs.riscv.org/reference/isa/unpriv/f-st-ext.html)。
+[関数属性の既存例](https://gcc.gnu.org/onlinedocs/gcc/Common-Attributes.html) と
+[外部 setjmp / longjmp](https://sourceware.org/glibc/manual/2.33/html_node/Non_002dLocal-Details.html) も参照できるが、
+SCARP の変換 trap や local の契約を特定 ISA / C 規則で置き換えない。
+
+## Storage と入力・出力
+
+不変な literal data 等を .rodata に置くのは ELF backend の選択。
+const view を受け取っただけで、その背後の可変 storage を不変 section に移してはならない。
+外部 V の宣言は storage を確保せず、実際の外部定義の section を変更しない。
+
+local、配列 literal の backing storage、aggregate 一時値を stack / arena / 別の領域の
+どこへ置くかは実装の選択。言語の寿命・アドレス安定性・コピーの観測結果を守る。
+同じ array literal が繰り返し評価され、以前の要素 storage がまだ生存している場合は、
+一つの固定 slot を無条件に上書きして再利用しない。寿命内の別々の storage の独立性を保つ。
+これを slice の copy / subslice における暗黙の heap allocation と混同しない。
+
+入力ファイル、relocatable .o、assembly、外部 cc による最終 link は [ビルドと実行](../user_guide/building.md)。
+
+## Value / storage / view 改訂の target 契約
+
+以下は [新しい型モデル](../language_spec/types-and-memory.md) の target 契約。
+ref を使用する既存 compiler の実装完了を意味しない。
+
+基準 target の view X は size=8、alignment=8 の data pointer 表現とする。
+view T は観測する T の表現のアドレス、view storage T はその storage のアドレス。
+view view T は view T の8-byte表現へのアドレスであり、一段の view T と同一視しない。
+view storage fn は function pointer の bit pattern を使用するが、型は ptr fn と区別する。
+storage T 自体には保存用の size / alignment / ABI を定義しない。sizeof storage T は不正。
+view storage Opaque も完全な view データ型であり、sizeof / alignof は同じ固定値を返す。
+opaque 値そのものへの view Opaque を許す規則は追加しない。
+
+SCARP 関数も extern / export も、view 引数・返り値を pointer として System V AMD64 で受け渡す。
+view T は C 側では読み取り専用の T への pointer、view storage T は T への pointer に対応する。
+対象の const と関数属性は保持する。view を含む struct / 配列の配置は pointer field の配置で分類する。
+C 側のデータが view の有効対象・alignment・寿命の契約を満たすことは呼出し側の責任である。
+C pointer との表現一致はソースでの暗黙変換の理由にはならない。
+
+実装は view T を元対象への pointer、または観測用 snapshot の pointer で表せる。
+後者も元対象より長い有効寿命を与えない。別の target が異なる view 表現を採用する際は、
+size / alignment・外部 ABI・別 module 間の共有表現をその profile で一貫して定義する。
+値ごとにサイズが変わる view や、共有配置が一致しない別 module を混在させない。

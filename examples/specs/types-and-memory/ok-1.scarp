@@ -1,0 +1,47 @@
+# Spec: SPEC-types-generics
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: generic, inference
+# Focus: A generic record and functions keep the element type without a cast at the use, with one definition for every element type.
+# Pair: ng-3.scarp
+unit spec_example
+
+R Vec[T]:
+	data: *T
+	len: isize
+	cap: isize
+	size: isize
+
+R Token:
+	kind: i64
+	width: u64
+
+F malloc(n: usize) -> *void extern "malloc"
+F free(p: *void) extern "free"
+F memcpy(to: *void, from: *void, n: usize) -> *void extern "memcpy"
+
+F vec_new[T](size: isize, cap: isize) -> Vec[T]:
+	let data = ptrcast(*T, malloc(cvt(usize, size * cap)))
+	ret Vec{data: data, len: 0, cap: cap, size: size}
+
+F vec_at[T](v: *Vec[T], i: isize) -> *T:
+	ret ptrcast(*T, offset(ptrcast(*u8, v.data), i * v.size))
+
+F vec_push[T](v: *Vec[T], item: *const T):
+	memcpy(ptrcast(*void, vec_at(v, v.len)), ptrcast(*void, item), cvt(usize, v.size))
+	v.len = v.len + 1
+
+F main() -> i32 export "main":
+	let tokens: Vec[Token] = vec_new(cvt(isize, sizeof(Token)), 4)
+	let token = Token{kind: 40, width: 1}
+	vec_push(&tokens, &token)
+	token.kind = 2
+	vec_push(&tokens, &token)
+	let pointers: Vec[*Token] = vec_new(8, 4)
+	let second = vec_at(&tokens, 1)
+	vec_push(&pointers, &second)
+	let total = vec_at(&tokens, 0).kind + (*vec_at(&pointers, 0)).kind
+	free(ptrcast(*void, tokens.data))
+	free(ptrcast(*void, pointers.data))
+	ret cvt(i32, total - 42)

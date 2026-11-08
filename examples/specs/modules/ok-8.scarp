@@ -1,0 +1,31 @@
+# Spec: SPEC-static-if
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: static_if, conditional, item, elif
+# Focus: At item position the first branch whose condition holds supplies the items, and branches may declare the same name.
+unit spec_example
+
+C LEVEL = 2
+C SIZE = 8
+
+static_if LEVEL == 1:
+	F level() -> i32:
+		ret 10
+elif LEVEL == 2 && SIZE * 2 > 10:
+	F level() -> i32:
+		ret 20
+
+	C INNER = 3
+
+	static_if INNER == 3:
+		F inner() -> i32:
+			ret 3
+else:
+	F level() -> i32:
+		ret 0
+
+F main() -> i32 export "main":
+	if level() != 20 || inner() != 3:
+		ret 1
+	ret 0

@@ -1,0 +1,53 @@
+unit
+
+# Port of bootstrap/go/frontend/driver.go: the pipeline after loading (resolve, check, lower, generate),
+# and the program constructor (vcontext) that allocates the program lists and the primitive types.
+
+# vprogram_new allocates a program with every list and table initialized.
+pub F vprogram_new(mem: *Arena) -> *VProgram:
+	let p = ptrcast(*VProgram, arena_alloc(mem, sizeof(VProgram)))
+	p.lasting = mem
+	p.root_module = vmodule_new(mem)
+	p.type_scope = vec_new(mem, cvt(isize, sizeof(*Type)))
+	p.types = vec_new(mem, cvt(isize, sizeof(*Type)))
+	p.functions = vec_new(mem, cvt(isize, sizeof(*VFunction)))
+	p.inline_expansions = vec_new(mem, cvt(isize, sizeof(*VFunction)))
+	p.constants = vec_new(mem, cvt(isize, sizeof(*VConstant)))
+	p.sources = vec_new(mem, cvt(isize, sizeof(*VSource)))
+	p.machine = vec_new(mem, cvt(isize, sizeof(Instruction)))
+	p.rodata = vec_new(mem, cvt(isize, sizeof(Data)))
+	p.modules = vec_new(mem, cvt(isize, sizeof(*VModule)))
+	p.primitives = vec_new(mem, cvt(isize, sizeof(*Type)))
+	p.external_data = vec_new(mem, cvt(isize, sizeof(*VExternalData)))
+	p.diagnostics = vec_new(mem, cvt(isize, sizeof(Diagnostic)))
+	p.broken = table_new(mem, 1, 16, 1)
+	p.unknown = table_new(mem, 1, 16, sizeof_pair())
+	p.references = table_new(mem, 0, 8, 8)
+	p.visited = table_new(mem, 0, 8, 1)
+	p.fates = table_new(mem, 0, 8, 16)
+	p.traps = vec_new(mem, cvt(isize, sizeof(Trap)))
+	p.assembly = buf_new(mem)
+	ret p
+
+pub F sizeof_pair() -> isize:
+	ret cvt(isize, sizeof(Pair))
+
+# vcontext creates a program with its primitive types and single namespace.
+pub F vcontext(mem: *Arena, out: **VProgram) -> Err:
+	type_lock_init()
+	let p = vprogram_new(mem)
+	*out = p
+	let i: isize = 0
+	while i < 20:
+		let k = i
+		if i >= 11 && i <= 18:
+			k = 0
+		let t = vtype_new(mem, k, "", null, null)
+		vec_push(&p.primitives, &t)
+		if k != 0:
+			let e = vlayout(p, t, null)
+			if err_is(e):
+				*out = null
+				ret e
+		i = i + 1
+	ret err_none()

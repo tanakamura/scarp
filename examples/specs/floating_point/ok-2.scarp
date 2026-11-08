@@ -1,0 +1,11 @@
+# Spec: SPEC-float-literals
+# Kind: fragment
+# Expect: check
+# Syntax: accept
+# Tags: float, literal, type
+# Focus: A floating literal has a floating token spelling.
+# Pair: ng-2.scarp
+unit spec_example
+
+F one() -> f64:
+	ret 1.0

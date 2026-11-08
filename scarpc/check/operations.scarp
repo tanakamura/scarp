@@ -1,0 +1,810 @@
+unit
+
+# Port of bootstrap/go/frontend/operations.go. The Go code folds literal integer expressions with
+# math/big. Every folded result is wrapped to 64 bits, and every operand lies in [-2^63, 2^64), so
+# the exact values are carried in I128 (two's complement, 128 bits), which holds them with room
+# for the sums and shifts that the folding needs; products are reduced to 64 bits first.
+
+pub R I128:
+	hi: i64
+	lo: u64
+
+pub F i128_from_i64(v: i64) -> I128:
+	let hi: i64 = 0
+	if v < 0:
+		hi = -1
+	ret I128{hi: hi, lo: cvt(u64, v)}
+
+pub F i128_from_u64(v: u64) -> I128:
+	ret I128{hi: 0, lo: v}
+
+pub F i128_add(a: I128, b: I128) -> I128:
+	let lo = a.lo + b.lo
+	let carry: i64 = 0
+	if lo < a.lo:
+		carry = 1
+	ret I128{hi: a.hi + b.hi + carry, lo: lo}
+
+pub F i128_neg(a: I128) -> I128:
+	let lo = ~a.lo + 1
+	let hi = cvt(i64, ~cvt(u64, a.hi))
+	if lo == 0:
+		hi = hi + 1
+	ret I128{hi: hi, lo: lo}
+
+pub F i128_sub(a: I128, b: I128) -> I128:
+	ret i128_add(a, i128_neg(b))
+
+pub F i128_cmp(a: I128, b: I128) -> i32:
+	if a.hi < b.hi:
+		ret -1
+	if a.hi > b.hi:
+		ret 1
+	if a.lo < b.lo:
+		ret -1
+	if a.lo > b.lo:
+		ret 1
+	ret 0
+
+pub F i128_sign(a: I128) -> i32:
+	if a.hi < 0:
+		ret -1
+	if a.hi == 0 && a.lo == 0:
+		ret 0
+	ret 1
+
+pub F i128_is_neg(a: I128) -> bool:
+	ret a.hi < 0
+
+# i128_low64 is the low 64 bits as a signed value: the wrap of Go's wrap64.
+pub F i128_wrap64(a: I128) -> I128:
+	let v = cvt(i64, a.lo)
+	ret i128_from_i64(v)
+
+pub F i128_and(a: I128, b: I128) -> I128:
+	ret I128{hi: cvt(i64, cvt(u64, a.hi) & cvt(u64, b.hi)), lo: a.lo & b.lo}
+
+pub F i128_or(a: I128, b: I128) -> I128:
+	ret I128{hi: cvt(i64, cvt(u64, a.hi) | cvt(u64, b.hi)), lo: a.lo | b.lo}
+
+pub F i128_xor(a: I128, b: I128) -> I128:
+	ret I128{hi: cvt(i64, cvt(u64, a.hi) ^ cvt(u64, b.hi)), lo: a.lo ^ b.lo}
+
+pub F i128_not(a: I128) -> I128:
+	ret I128{hi: cvt(i64, ~cvt(u64, a.hi)), lo: ~a.lo}
+
+# i128_shl shifts left by count (0 <= count < 128); bits shifted out are lost.
+pub F i128_shl(a: I128, count: u64) -> I128:
+	if count == 0:
+		ret a
+	if count >= 64:
+		ret I128{hi: cvt(i64, a.lo << (count - 64)), lo: 0}
+	let hi = (cvt(u64, a.hi) << count) | (a.lo >> (64 - count))
+	ret I128{hi: cvt(i64, hi), lo: a.lo << count}
+
+# i128_sar shifts right arithmetically (rounds toward minus infinity, as big.Int.Rsh).
+pub F i128_sar(a: I128, count: u64) -> I128:
+	if count == 0:
+		ret a
+	if count >= 64:
+		let sign = a.hi >> 63
+		let shifted = a.hi >> (count - 64)
+		if count == 64:
+			shifted = a.hi
+		ret I128{hi: sign, lo: cvt(u64, shifted)}
+	let lo = (a.lo >> count) | (cvt(u64, a.hi) << (64 - count))
+	ret I128{hi: a.hi >> count, lo: lo}
+
+# magnitude of a value whose magnitude fits 64 bits (every folded operand does).
+pub F i128_mag(a: I128) -> u64:
+	if a.hi < 0:
+		ret 0 - a.lo
+	ret a.lo
+
+# i128_quo and i128_rem truncate toward zero; the divisor is never zero here.
+pub F i128_quo(a: I128, b: I128) -> I128:
+	let q = i128_mag(a) / i128_mag(b)
+	let negative = (a.hi < 0) != (b.hi < 0)
+	let v = i128_from_u64(q)
+	if negative:
+		v = i128_neg(v)
+	ret v
+
+pub F i128_rem(a: I128, b: I128) -> I128:
+	let r = i128_mag(a) % i128_mag(b)
+	let v = i128_from_u64(r)
+	if a.hi < 0:
+		v = i128_neg(v)
+	ret v
+
+# i128_decimal writes the decimal text of a value whose magnitude fits 64 bits.
+pub F i128_decimal(mem: *Arena, a: I128) -> Str:
+	let b = buf_new(mem)
+	if a.hi < 0:
+		buf_byte(&b, 45)
+	buf_uint(&b, i128_mag(a))
+	ret buf_text(&b)
+
+# vparse_integer parses an integer literal's text (with an optional '-' and an optional 0x)
+# and checks it lies in [-2^63, 2^64). The digit errors are reported before the range error.
+pub F vparse_integer(context: *VProgram, token: *Token, out: *I128) -> Err:
+	let text = token.data
+	let negative = str_has_prefix(text, "-")
+	text = str_trim_prefix(text, "-")
+	let base: u64 = 10
+	if str_has_prefix(text, "0x"):
+		base = 16
+		text = str_from(text, 2)
+	if slen(text) == 0:
+		ret vf_fail(context, token, 101, "invalid integer [SPEC-values-literals]")
+	let magnitude: u64 = 0
+	let overflow = false
+	let i: usize = 0
+	while i < text.len:
+		let c = text[i]
+		let digit: u64 = 0
+		if c >= 48 && c <= 57:
+			digit = cvt(u64, c - 48)
+		elif c >= 97 && c <= 102:
+			digit = cvt(u64, c - 87)
+		elif c >= 65 && c <= 70:
+			digit = cvt(u64, c - 55)
+		else:
+			ret vf_fail(context, token, 101, "invalid integer [SPEC-values-literals]")
+		if digit >= base:
+			ret vf_fail(context, token, 101, "invalid integer [SPEC-values-literals]")
+		if magnitude > (18446744073709551615 - digit) / base:
+			overflow = true
+		else:
+			magnitude = magnitude * base + digit
+		i = i + 1
+	let v = i128_from_u64(magnitude)
+	if overflow:
+		v = I128{hi: 1, lo: 0}
+	if negative:
+		v = i128_neg(v)
+	let min = i128_neg(I128{hi: 0, lo: 9223372036854775808})
+	let two64 = I128{hi: 1, lo: 0}
+	if i128_cmp(v, min) < 0 || i128_cmp(v, two64) >= 0:
+		ret vf_fail(context, token, 103, "integer literal does not fit 64 bits [SPEC-values-literals]")
+	*out = v
+	ret err_none()
+
+# vconst_int evaluates an integer literal expression: integer literals and arithmetic, bitwise and
+# shift operations whose operands are all literals. ok is false when e is not such an expression.
+pub F vconst_int(fc: *VCheckContext, e: AstExpr, out: *I128, ok: *bool) -> Err:
+	let context = fc.program
+	*ok = false
+	match e:
+		case AstExpr::LIT(lit):
+			if lit.kind != LIT_INT:
+				ret err_none()
+			let v = zero(I128)
+			let err = vparse_integer(context, lit.token, &v)
+			if err_is(err):
+				ret err
+			*out = v
+			*ok = true
+			ret err_none()
+		case AstExpr::NAME(nm):
+			# A C without a type stands for its literal (SPEC-values-constants); a local shadows it.
+			let local: *VLocal = null
+			let el = vlocal_find(fc, nm.token, &local)
+			if err_is(el):
+				ret el
+			if local != null:
+				ret err_none()
+			let found: *VDeclaration = null
+			let ef = vfindpath(context, vcheck_function_owner(fc), nm.token.data, VSPACE_VALUE, nm.token, &found)
+			if err_is(ef):
+				ret ef
+			if found == null || found.value == null || found.value.kind != VDECL_CONSTANT || !found.value.constant.untyped:
+				ret err_none()
+			vreference(context, nm.token, found)
+			let folded_name = zero(I128)
+			let en = untyped_value(context, found.value.constant, &folded_name)
+			if err_is(en):
+				ret en
+			*out = folded_name
+			*ok = true
+			ret err_none()
+		case AstExpr::UNARY(un):
+			if un.op == UNOP_NOT:
+				ret err_none()
+			let v = zero(I128)
+			let inner_ok = false
+			let err = vconst_int(fc, un.operand, &v, &inner_ok)
+			if !inner_ok:
+				ret err
+			if un.op == UNOP_NEG:
+				*out = i128_wrap64(i128_neg(v))
+				*ok = true
+				ret err_none()
+			*out = i128_wrap64(i128_not(v))
+			*ok = true
+			ret err_none()
+		case AstExpr::BINARY(bin):
+			if bin.op >= OP_EQ:
+				ret err_none()
+			let l = zero(I128)
+			let r = zero(I128)
+			let lok = false
+			let rok = false
+			let err1 = vconst_int(fc, bin.lhs, &l, &lok)
+			if !lok:
+				ret err1
+			let err2 = vconst_int(fc, bin.rhs, &r, &rok)
+			if !rok:
+				ret err2
+			let v = zero(I128)
+			let op = bin.op
+			if op == OP_ADD:
+				v = i128_add(l, r)
+			elif op == OP_SUB:
+				v = i128_sub(l, r)
+			elif op == OP_MUL:
+				v = i128_from_i64(cvt(i64, i128_wrap_mul(l, r)))
+			elif op == OP_DIV || op == OP_REM:
+				if i128_sign(r) == 0:
+					ret vf_fail(context, bin.token, 501, "literal division by zero [iter2 literal folding]")
+				if op == OP_DIV:
+					v = i128_quo(l, r)
+				else:
+					v = i128_rem(l, r)
+			elif op == OP_AND:
+				v = i128_and(l, r)
+			elif op == OP_OR:
+				v = i128_or(l, r)
+			elif op == OP_XOR:
+				v = i128_xor(l, r)
+			elif op == OP_SHL || op == OP_SHR:
+				if i128_is_neg(r):
+					ret vf_fail(context, bin.token, 501, "shift count must be unsigned [iter2 operators]")
+				let count = r.lo % 64
+				if op == OP_SHL:
+					v = i128_shl(l, count)
+				else:
+					v = i128_sar(l, count)
+			*out = i128_wrap64(v)
+			*ok = true
+			ret err_none()
+		else:
+			ret err_none()
+	ret err_none()
+
+# i128_wrap_mul is the low 64 bits of l*r (what wrap64 keeps of the product).
+pub F i128_wrap_mul(l: I128, r: I128) -> u64:
+	ret l.lo * r.lo
+
+# vint_bits checks that v fits integer type ty and returns its bit pattern.
+pub F vint_bits(context: *VProgram, token: *Token, v: I128, ty: *Type, out: *u64) -> Err:
+	let kind = vplain(ty).kind
+	if !vinteger_kind(kind):
+		*out = 0
+		ret vd_mismatch_literal(context, token, ty, "integer literal")
+	let width_bits = cvt(u64, width(kind) * 8)
+	let low = I128{hi: 0, lo: 0}
+	let high = i128_shl(I128{hi: 0, lo: 1}, width_bits)
+	if signedp(kind):
+		let half = i128_shl(I128{hi: 0, lo: 1}, width_bits - 1)
+		low = i128_neg(half)
+		high = half
+	if i128_cmp(v, low) < 0 || i128_cmp(v, high) >= 0:
+		vd_literal_context(context, token, ty)
+		*out = 0
+		ret vf_fail(context, token, 507, "integer literal out of range of its type [SPEC-values-literals]")
+	*out = v.lo
+	ret err_none()
+
+pub F vint_literal(fc: *VCheckContext, token: *Token, v: I128, ty: *Type, out: **Node) -> Err:
+	let b: u64 = 0
+	let e = vint_bits(fc.program, token, v, ty, &b)
+	if err_is(e):
+		*out = null
+		ret e
+	let node = vnode_struct(fc, NODE_LITERAL, ty, token)
+	as_literal(node).bits = b
+	*out = node
+	ret err_none()
+
+# vwiden converts a viewed integer operand to a wider primitive kind.
+pub F vwiden(fc: *VCheckContext, node: *Node, from: *Type, kind: isize, token: *Token, out: **Node) -> Err:
+	if from.kind == kind:
+		*out = node
+		ret err_none()
+	let converted = vnode_struct(fc, NODE_CONVERT, vprim(fc.program, kind), token)
+	as_unary(converted).value = node
+	ret vautoview(fc, converted, token, out)
+
+# vindex_operand checks an index: unsigned for arrays and slices (widened to usize), any integer
+# for pointers (signed to isize, unsigned through usize).
+pub F vindex_operand(fc: *VCheckContext, e: AstExpr, pointer: bool, out: **Node) -> Err:
+	let context = fc.program
+	let token = expr_token(e)
+	let target = TYPE_U64
+	if pointer:
+		target = 8
+	let folded = zero(I128)
+	let is_const = false
+	let ce = vconst_int(fc, e, &folded, &is_const)
+	if err_is(ce):
+		*out = null
+		ret ce
+	if is_const:
+		ret vcheck_expr(fc, e, vprim(context, target), out)
+	let node: *Node = null
+	let ty: *Type = null
+	let ve = vvalue(fc, e, "SPEC-aggregate-aref", &node, &ty)
+	if err_is(ve):
+		*out = null
+		ret ve
+	if !vinteger_kind(ty.kind) || (!pointer && signedp(ty.kind)):
+		let expected = "unsigned integer"
+		if pointer:
+			expected = "integer"
+		*out = null
+		ret vd_constraint(context, token, expected, node.type_ref, "iter2 operators: index")
+	let widened: *Node = null
+	let w1 = vwiden(fc, node, ty, vsize_kind(ty.kind), token, &widened)
+	if err_is(w1) || !pointer || signedp(ty.kind):
+		*out = widened
+		ret w1
+	ret vwiden(fc, widened, vprim(context, TYPE_U64), 8, token, out)
+
+# vcheck_cvt converts between numeric types; the source type is the operand's.
+# SPEC-expression-integers, SPEC-float-conversions.
+pub F vcheck_cvt(fc: *VCheckContext, e: *Cvt, out: **Node) -> Err:
+	let context = fc.program
+	let token = e.token
+	let target: *Type = null
+	let et = vresolve_syntax_type(fc, e.target, &target)
+	if err_is(et):
+		*out = null
+		ret et
+	let kind = vplain(target).kind
+	if !vnumeric_type(kind):
+		*out = null
+		ret vd_constraint(context, token, "numeric type", target, "SPEC-float-conversions")
+	let v = zero(I128)
+	let is_const = false
+	let cv = vconst_int(fc, e.operand, &v, &is_const)
+	if err_is(cv):
+		*out = null
+		ret cv
+	if is_const:
+		let node = vnode_struct(fc, NODE_LITERAL, vprim(context, kind), token)
+		if vfloat_type(kind):
+			let bits: u64 = 0
+			let pe = vf_float_bits(fc.program.lasting, i128_decimal(fc.program.lasting, v), &bits)
+			if kind == TYPE_F32:
+				pe = vf_float32_bits(fc.program.lasting, i128_decimal(fc.program.lasting, v), &bits)
+			if err_is(pe):
+				*out = null
+				ret pe
+			as_literal(node).bits = bits
+			*out = node
+			ret err_none()
+		as_literal(node).bits = v.lo
+		let w = width(kind) * 8
+		if w < 64:
+			let mask = (cvt(u64, 1) << cvt(u64, w)) - 1
+			as_literal(node).bits = as_literal(node).bits & mask
+			if signedp(kind) && as_literal(node).bits & (cvt(u64, 1) << cvt(u64, w - 1)) != 0:
+				as_literal(node).bits = as_literal(node).bits | (~cvt(u64, 0) << cvt(u64, w))
+		*out = node
+		ret err_none()
+	match e.operand:
+		case AstExpr::LIT(literal):
+			if literal.kind == LIT_FLOAT || literal.kind == LIT_NAN || literal.kind == LIT_INF:
+				ret vliteral(fc, literal, vprim(context, kind), out)
+		else:
+	let value: *Node = null
+	let source: *Type = null
+	let ev = vvalue(fc, e.operand, "SPEC-float-conversions", &value, &source)
+	if err_is(ev) == false && vnat(source):
+		let node = vnode_struct(fc, NODE_CONVERT, vprim(context, kind), token)
+		as_unary(node).value = value
+		*out = node
+		ret err_none()
+	if err_is(ev):
+		*out = null
+		ret ev
+	if vplain(source).enum_type:
+		let et2 = venum_tag(fc, value, source, token, &value, &source)
+		if err_is(et2):
+			*out = null
+			ret et2
+	if source.kind == TYPE_PTR:
+		# A pointer's address, as usize (SPEC-memory-pointers).
+		if kind != TYPE_U64:
+			*out = null
+			ret vf_fail(context, token, 501, "a pointer converts only to usize [SPEC-memory-pointers]")
+	elif !vnumeric_type(source.kind):
+		*out = null
+		ret vd_constraint(context, token, "numeric type", value.type_ref, "SPEC-float-conversions")
+	if e.rounding != 0 && !vfloat_type(kind) && !vfloat_type(source.kind):
+		*out = null
+		ret vf_fail(context, token, 501, "rounding mode only applies to floating conversion [SPEC-float-conversions]")
+	let node2 = vnode_struct(fc, NODE_CONVERT, vprim(context, kind), token)
+	node2.flags = e.rounding
+	as_unary(node2).value = value
+	*out = node2
+	ret err_none()
+
+pub F vbool_literal(fc: *VCheckContext, token: *Token, value: bool) -> *Node:
+	let text = "false"
+	if value:
+		text = "true"
+	let literal = ptrcast(*Token, arena_alloc(fc.program.lasting, sizeof(Token)))
+	*literal = Token{kind: TOKEN_IDENTIFIER, data: text, offset: token.offset, end: token.end, source: token.source}
+	let node = vnode_struct(fc, NODE_LITERAL, vprim(fc.program, TYPE_BOOL), literal)
+	if value:
+		as_literal(node).bits = 1
+	ret node
+
+# vcheck_unary: -e and ~e keep the operand type; !e yields bool.
+pub F vcheck_unary(fc: *VCheckContext, e: *Unary, want: *Type, out: **Node) -> Err:
+	let context = fc.program
+	let token = e.token
+	if e.op == UNOP_NOT:
+		let v = zero(I128)
+		let is_const = false
+		let ce = vconst_int(fc, e.operand, &v, &is_const)
+		if err_is(ce):
+			*out = null
+			ret ce
+		if is_const:
+			*out = vbool_literal(fc, token, i128_sign(v) == 0)
+			ret err_none()
+	let operand: *Node = null
+	let ty: *Type = null
+	let err = err_none()
+	let is_float_literal = false
+	match e.operand:
+		case AstExpr::LIT(literal):
+			if e.op == UNOP_NEG && want != null && vfloat_type(vplain(want).kind) && (literal.kind == LIT_FLOAT || literal.kind == LIT_NAN || literal.kind == LIT_INF):
+				is_float_literal = true
+		else:
+	if is_float_literal:
+		# A negated float literal takes the float type its position requires.
+		ty = vplain(want)
+		err = vcheck_expr(fc, e.operand, ty, &operand)
+	else:
+		err = vvalue(fc, e.operand, "iter2 operators", &operand, &ty)
+	if err_is(err):
+		*out = null
+		ret err
+	let kind = ty.kind
+	if e.op == UNOP_NEG:
+		if !(vfloat_type(kind) || (vinteger_kind(kind) && signedp(kind))):
+			*out = null
+			ret vd_constraint(context, token, "signed integer or float", operand.type_ref, "iter2 operators: -")
+		let node = vnode_struct(fc, NODE_BINARY, ty, token)
+		as_binary(node).operator = OP_NEG
+		as_binary(node).operand_type = ty
+		as_binary(node).left = operand
+		*out = node
+		ret err_none()
+	if e.op == UNOP_BITNOT:
+		if !vinteger_kind(kind):
+			*out = null
+			ret vd_constraint(context, token, "integer", operand.type_ref, "iter2 operators: ~")
+		let node2 = vnode_struct(fc, NODE_BINARY, ty, token)
+		as_binary(node2).operator = OP_NOT
+		as_binary(node2).operand_type = ty
+		as_binary(node2).left = operand
+		*out = node2
+		ret err_none()
+	if kind == TYPE_BOOL:
+		let node3 = vnode_struct(fc, NODE_BINARY, ty, token)
+		as_binary(node3).operator = OP_LNOT
+		as_binary(node3).left = operand
+		*out = node3
+		ret err_none()
+	if !vnumeric_type(kind):
+		*out = null
+		ret vd_constraint(context, token, "bool, integer or float", operand.type_ref, "iter2 operators: not")
+	let zero_node: *Node = null
+	let zero_err = vautoview(fc, vnode_struct(fc, NODE_LITERAL, ty, token), token, &zero_node)
+	if err_is(zero_err):
+		*out = null
+		ret zero_err
+	let node4 = vnode_struct(fc, NODE_BINARY, vprim(context, TYPE_BOOL), token)
+	as_binary(node4).operator = OP_EQ
+	as_binary(node4).operand_type = ty
+	as_binary(node4).left = operand
+	as_binary(node4).right = zero_node
+	*out = node4
+	ret err_none()
+
+# vuntyped reports operands whose type comes from the other operand.
+pub F vuntyped(fc: *VCheckContext, e: AstExpr, out: *bool) -> Err:
+	let v = zero(I128)
+	let ok = false
+	let err = vconst_int(fc, e, &v, &ok)
+	if ok || err_is(err):
+		*out = ok
+		ret err
+	*out = false
+	match e:
+		case AstExpr::LIT(literal):
+			*out = literal.kind == LIT_FLOAT || literal.kind == LIT_NAN || literal.kind == LIT_INF || literal.kind == LIT_NULL
+		else:
+	ret err_none()
+
+pub F vcompare(op: isize, c: i32) -> bool:
+	if op == OP_EQ:
+		ret c == 0
+	if op == OP_NE:
+		ret c != 0
+	if op == OP_LT:
+		ret c < 0
+	if op == OP_LE:
+		ret c <= 0
+	if op == OP_GT:
+		ret c > 0
+	ret c >= 0
+
+# vcheck_binary types a two-operand operator. Integer operands must agree in signedness and
+# compute in the size type or wider; float operands must have the same type; bool and pointers
+# only compare for equality.
+pub F vcheck_binary(fc: *VCheckContext, e: *Binary, out: **Node) -> Err:
+	let context = fc.program
+	let token = e.token
+	let op = e.op
+	let bool_type = vprim(context, TYPE_BOOL)
+	if op == OP_LAND || op == OP_LOR:
+		let node = vnode_struct(fc, NODE_BINARY, bool_type, token)
+		as_binary(node).operator = op
+		let lhs: *Node = null
+		let le = vcheck_expr(fc, e.lhs, bool_type, &lhs)
+		if err_is(le):
+			*out = null
+			ret le
+		as_binary(node).left = lhs
+		let rhs: *Node = null
+		let re = vcheck_expr(fc, e.rhs, bool_type, &rhs)
+		if err_is(re):
+			*out = null
+			ret re
+		as_binary(node).right = rhs
+		*out = node
+		ret err_none()
+	let l = zero(I128)
+	let r = zero(I128)
+	let lok = false
+	let rok = false
+	let err = vconst_int(fc, e.lhs, &l, &lok)
+	if err_is(err):
+		*out = null
+		ret err
+	err = vconst_int(fc, e.rhs, &r, &rok)
+	if err_is(err):
+		*out = null
+		ret err
+	if lok && rok:
+		*out = vbool_literal(fc, token, vcompare(op, i128_cmp(l, r)))
+		ret err_none()
+	let l_untyped = false
+	let r_untyped = false
+	err = vuntyped(fc, e.lhs, &l_untyped)
+	if err_is(err):
+		*out = null
+		ret err
+	err = vuntyped(fc, e.rhs, &r_untyped)
+	if err_is(err):
+		*out = null
+		ret err
+	if l_untyped && r_untyped:
+		*out = null
+		ret vf_fail(context, token, 205, "both operands are literals without a type; write a typed operand or a cvt [iter2 operators]")
+	let left: *Node = null
+	let right: *Node = null
+	let lt: *Type = null
+	let rt: *Type = null
+	if !l_untyped:
+		err = vvalue(fc, e.lhs, "iter2 operators", &left, &lt)
+		if err_is(err):
+			*out = null
+			ret err
+	if !r_untyped:
+		err = vvalue(fc, e.rhs, "iter2 operators", &right, &rt)
+		if err_is(err):
+			*out = null
+			ret err
+	let shift = op == OP_SHL || op == OP_SHR
+	if l_untyped:
+		lt = rt
+		if shift:
+			# A shifted literal has the size type, as an untyped binding does.
+			if !lok:
+				*out = null
+				ret vf_fail(context, token, 205, "the shifted operand needs a type [iter2 operators]")
+			lt = vprim(context, TYPE_U64)
+			if i128_sign(l) < 0:
+				lt = vprim(context, TYPE_I64)
+		err = vcheck_expr(fc, e.lhs, lt, &left)
+		if err_is(err):
+			*out = null
+			ret err
+	if r_untyped:
+		rt = lt
+		if shift:
+			rt = vprim(context, TYPE_U64)
+		err = vcheck_expr(fc, e.rhs, rt, &right)
+		if err_is(err):
+			*out = null
+			ret err
+	let comparison = op >= OP_EQ
+	if vnat(lt) || vnat(rt):
+		# An operand without a type: a comparison is still bool, arithmetic takes the type of the
+		# typed operand, and with none the result is NaT (query.md §5).
+		let result_type = lt
+		if comparison:
+			result_type = bool_type
+		elif vnat(lt):
+			result_type = rt
+		let node = vnode_struct(fc, NODE_BINARY, result_type, token)
+		as_binary(node).operator = op
+		as_binary(node).operand_type = result_type
+		as_binary(node).left = left
+		as_binary(node).right = right
+		*out = node
+		ret err_none()
+	if (op == OP_EQ || op == OP_NE) && vplain(lt).enum_type && vplain(lt) == vplain(rt):
+		let e1 = venum_tag(fc, left, lt, token, &left, &lt)
+		if err_is(e1):
+			*out = null
+			ret e1
+		let e2 = venum_tag(fc, right, rt, token, &right, &rt)
+		if err_is(e2):
+			*out = null
+			ret e2
+	let lk = lt.kind
+	let rk = rt.kind
+	if vinteger_kind(lk) && vinteger_kind(rk):
+		if shift:
+			if signedp(rk):
+				*out = null
+				ret vd_constraint(context, expr_token(e.rhs), "unsigned shift count", right.type_ref, "iter2 operators: shift")
+		elif signedp(lk) != signedp(rk):
+			context.diagnostic_expected = vd_type_name(fc.program.lasting, lt)
+			context.diagnostic_actual = vd_type_name(fc.program.lasting, rt)
+			*out = null
+			ret vf_fail(context, token, 501, "integer operands differ in signedness; convert one with cvt [iter2 operators]")
+		let w = vsize_kind(lk)
+		let le = vwiden(fc, left, lt, w, token, &left)
+		if err_is(le):
+			*out = null
+			ret le
+		let re = vwiden(fc, right, rt, w, token, &right)
+		if err_is(re):
+			*out = null
+			ret re
+		let result_type = vprim(context, w)
+		if comparison:
+			result_type = bool_type
+		let node = vnode_struct(fc, NODE_BINARY, result_type, token)
+		as_binary(node).operator = op
+		as_binary(node).operand_type = vprim(context, w)
+		as_binary(node).left = left
+		as_binary(node).right = right
+		*out = node
+		ret err_none()
+	if vfloat_type(lk) || vfloat_type(rk):
+		if lk != rk:
+			context.diagnostic_expected = vd_type_name(fc.program.lasting, lt)
+			context.diagnostic_actual = vd_type_name(fc.program.lasting, rt)
+			*out = null
+			ret vf_fail(context, token, 501, "float operands must have the same type [iter2 operators]")
+		if op == OP_REM || (op >= OP_AND && op <= OP_SHR):
+			*out = null
+			ret vd_constraint(context, token, "integer type", lt, "iter2 operators")
+		let result_type2 = lt
+		if comparison:
+			result_type2 = bool_type
+		let node2 = vnode_struct(fc, NODE_BINARY, result_type2, token)
+		as_binary(node2).operator = op
+		as_binary(node2).operand_type = lt
+		as_binary(node2).left = left
+		as_binary(node2).right = right
+		*out = node2
+		ret err_none()
+	if op != OP_EQ && op != OP_NE:
+		*out = null
+		ret vd_constraint(context, token, "integer or float operands", lt, "iter2 operators")
+	if lk == 1 && rk == 1:
+	elif (lk == 11 || lk == TYPE_FUNCTION) && (rk == 11 || rk == TYPE_FUNCTION):
+		if !vvalue_assignable(lt, rt) && !vvalue_assignable(rt, lt):
+			*out = null
+			ret vd_mismatch(context, token, lt, rt)
+	else:
+		*out = null
+		ret vd_mismatch(context, token, lt, rt)
+	let node5 = vnode_struct(fc, NODE_BINARY, bool_type, token)
+	as_binary(node5).operator = op
+	as_binary(node5).operand_type = lt
+	as_binary(node5).left = left
+	as_binary(node5).right = right
+	*out = node5
+	ret err_none()
+
+# vexpect_node checks a viewed result against the type its position requires.
+pub F vexpect_node(fc: *VCheckContext, node: *Node, want: *Type) -> Err:
+	if want == null || vnat(node.type_ref) || vnat(want):
+		# NaT fits anywhere; its diagnostic is where it arose
+		ret err_none()
+	if node.type_ref.kind == TYPE_FUNCTION:
+		ret vf_fail(fc.program, node.token, 501, "function type is not a data value [SPEC-values-access]")
+	let observed = vplain(node.type_ref)
+	if observed.kind != TYPE_VIEW || !vvalue_assignable(observed.target, want):
+		ret vd_mismatch(fc.program, node.token, want, node.type_ref)
+	ret err_none()
+
+# vlocal_find returns the innermost active binding of a name (nil when there is none).
+pub F vlocal_find(fc: *VCheckContext, token: *Token, out: **VLocal) -> Err:
+	let inactive = false
+	let i = fc.locals.len - 1
+	while i >= 0:
+		let local = fc.locals.data[i]
+		i = i - 1
+		if !str_eq(local.name, token.data):
+			continue
+		if local.active != 0:
+			*out = local
+			ret err_none()
+		inactive = true
+	*out = null
+	if inactive:
+		ret vf_fail(fc.program, token, 504, "local is outside its live scope [SPEC-values-bindings]")
+	ret err_none()
+
+# vobserved_type observes exactly one view; outer const on the view value is ignored.
+# SPEC-values-results, SPEC-types-const.
+pub F vobserved_type(context: *VProgram, token: *Token, ty: *Type, spec: Str, out: **Type) -> Err:
+	let view = vplain(ty)
+	if view.kind != TYPE_VIEW:
+		*out = null
+		ret vd_constraint(context, token, "view operand", ty, spec)
+	*out = view.target
+	ret err_none()
+
+# venum_tag is the tag of a value of an enum without data, for ==, != and cvt (SPEC-types-enums).
+pub F venum_tag(fc: *VCheckContext, value: *Node, ty: *Type, token: *Token, out_node: **Node, out_ty: **Type) -> Err:
+	let context = fc.program
+	let le = vlayout(context, ty, token)
+	if err_is(le):
+		*out_node = null
+		*out_ty = null
+		ret le
+	if vplain(ty).record_fields.len != 1:
+		*out_node = null
+		*out_ty = null
+		ret vf_fail(context, token, 501, "an enum with data is read with match [SPEC-types-enums]")
+	let tag = ptrcast(*Token, arena_alloc(fc.program.lasting, sizeof(Token)))
+	*tag = *token
+	tag.data = "$tag"
+	let field: *Node = null
+	let fe = vfield_select(fc, value, tag, token, &field)
+	if err_is(fe):
+		*out_node = null
+		*out_ty = null
+		ret fe
+	let read_node: *Node = null
+	let re = vread(fc, field, token, &read_node)
+	if err_is(re):
+		*out_node = null
+		*out_ty = null
+		ret re
+	*out_node = read_node
+	*out_ty = vprim(context, TYPE_U64)
+	ret err_none()
+
+pub F vinteger_kind(kind: isize) -> bool:
+	ret kind >= TYPE_I8 && kind <= TYPE_U64
+
+# vsize_kind is usize for unsigned operands and isize for signed ones.
+pub F vsize_kind(kind: isize) -> isize:
+	if signedp(kind):
+		ret 8
+	ret TYPE_U64

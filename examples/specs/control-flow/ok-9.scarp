@@ -1,0 +1,36 @@
+# Spec: SPEC-flow-match
+# Kind: program
+# Expect: run
+# Syntax: accept
+# Tags: match, loop
+# Focus: break and continue in a case apply to the enclosing while, and a case may leave out its binding.
+# Pair: ng-10.scarp
+unit spec_example
+
+R Rect:
+	w: i64
+	h: i64
+
+E Shape:
+	RECT(Rect)
+	CIRCLE(i64)
+	EMPTY
+
+F main() -> i32 export "main":
+	let s = Shape::CIRCLE(1)
+	let i: i64 = 0
+	while i < 10:
+		i = i + 1
+		match s:
+			case Shape::RECT:
+				ret 1
+			case Shape::CIRCLE:
+				if i == 3:
+					break
+				continue
+			else:
+				ret 2
+		ret 3
+	if i != 3:
+		ret 4
+	ret 0

@@ -1,0 +1,14 @@
+module = "libc"
+headers = ["sys/stat.h", "time.h", "stdio.h", "stdlib.h"]
+clang_args = ["-D_GNU_SOURCE"]
+
+[structs]
+Stat = "struct stat"
+Timespec = "struct timespec"
+
+[functions]
+stat = "stat"
+clock_gettime = "clock_gettime"
+fopen = "fopen"
+fclose = "fclose"
+exit = "exit"

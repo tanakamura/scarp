@@ -1,0 +1,14 @@
+# Spec: SPEC-aggregate-aref
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: array, aref, value, get
+# Focus: An element projected from a generated array is not storage for get.
+# Pair: ok-1.scarp
+unit spec_example
+
+F values() -> [1]i32:
+	ret zero([1]i32)
+
+F first() -> i32:
+	ret @values()[0]

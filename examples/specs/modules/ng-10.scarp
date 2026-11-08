@@ -1,0 +1,13 @@
+# Spec: SPEC-static-if
+# Kind: fragment
+# Expect: reject
+# Syntax: accept
+# Tags: static_if, conditional, constant, type
+# Focus: A condition compares C without a type; a C with a type is a value of that type, not an integer constant.
+unit spec_example
+
+C LEVEL: u32 = 2
+
+static_if LEVEL == 2:
+	F level() -> i32:
+		ret 2

@@ -1,0 +1,989 @@
+unit
+
+# Instruction selection: IR to LIR over virtual registers. Constants and addresses are made again at each use
+# (they cost one instruction and need no register across code); a slot, a symbol or an offset folds into the
+# memory operand of a load or a store; a comparison used only by the next trap or branch fuses with its jump.
+
+pub R ISel:
+	lf: *LFunc
+	f: *IrFunc
+	cur: *LBlock
+	blocks: Vec[*LBlock]
+	regs: Vec[isize]
+	uses: Vec[isize]
+	fused: Vec[bool]
+	folded: Vec[bool]
+	node: *Node
+	role: isize
+	ctx: isize
+	begins: Vec[*Node]
+	fconsts: Table
+
+pub F isel_emit(s: *ISel, op: isize, a: *LOp, b: *LOp) -> *LInst:
+	let i = ptrcast(*LInst, arena_alloc(s.lf.arena, sizeof(LInst)))
+	i.op = op
+	i.a = a
+	i.b = b
+	i.node = s.node
+	i.ctx = s.ctx
+	i.role = s.role
+	if s.begins.len > 0:
+		i.begins = s.begins
+		s.begins = vec_new(s.lf.arena, cvt(isize, sizeof(*Node)))
+	vec_push(&s.cur.insts, &i)
+	ret i
+
+# isel_move copies register src to dst: a move the allocator may coalesce within a class, movq across them.
+pub F isel_move(s: *ISel, dst: isize, src: isize):
+	let dc = s.lf.class.data[dst]
+	let sc = s.lf.class.data[src]
+	if dc != sc:
+		isel_emit(s, VM_MOVQ, lreg(s.lf.arena, dst, 8), lreg(s.lf.arena, src, 8))
+		ret
+	let op = VM_MOV
+	if dc == 1:
+		op = VM_MOVQ
+	let i = isel_emit(s, op, lreg(s.lf.arena, dst, 8), lreg(s.lf.arena, src, 8))
+	i.move = true
+	ret
+
+pub F isel_new_reg(s: *ISel) -> isize:
+	ret lfunc_new_reg(s.lf, 0)
+
+pub F isel_new_xmm(s: *ISel) -> isize:
+	ret lfunc_new_reg(s.lf, 1)
+
+# isel_phys is the LIR register of an ABI register (vabi's numbering).
+pub F isel_phys(reg: isize) -> isize:
+	if reg >= VABI_FP_REGISTER_BASE:
+		ret LREG_XMM + reg - VABI_FP_REGISTER_BASE
+	ret vapreg(reg)
+
+# isel_mov_op is the move of a w-byte value of register r to or from memory.
+pub F isel_mov_op(s: *ISel, r: isize, w: isize) -> isize:
+	if s.lf.class.data[r] == 1:
+		if w == 4:
+			ret VM_MOVD
+		ret VM_MOVQ
+	ret VM_MOV
+
+pub F isel_fits32(v: i64) -> bool:
+	ret v >= -2147483648 && v <= 2147483647
+
+# isel_remat reports values made at each of their uses instead of where they stand.
+pub F isel_remat(v: *IrValue) -> bool:
+	ret v.op == IR_CONST || v.op == IR_SLOT_ADDR || v.op == IR_SYM_ADDR || v.op == IR_OFF_PTR
+
+# isel_reg is a register holding v's value: its own, or a fresh copy of a value made at its use.
+pub F isel_reg(s: *ISel, v: *IrValue) -> isize:
+	if s.folded.data[v.id]:
+		# Folded into addresses, it is made where a register of it is needed.
+		let f = isel_new_reg(s)
+		if v.op == IR_ADD:
+			isel_emit(s, VM_LEA, lreg(s.lf.arena, f, 8), isel_addr(s, v, 0, 0))
+		else:
+			isel_move(s, f, isel_reg(s, inline ir_arg(v, 0)))
+			isel_emit(s, VM_SHL, lreg(s.lf.arena, f, 8), limm(s.lf.arena, cvt(u64, inline ir_arg(v, 1).aux)))
+		ret f
+	if !isel_remat(v):
+		let r = s.regs.data[v.id]
+		if r < 0:
+			fatal("isel: a value used before it is made")
+		ret r
+	if v.op == IR_CONST && ik_float(v.kind):
+		# +0.0 is xorps; another constant is read from .rodata, one copy of its bits in the function.
+		let x = isel_new_xmm(s)
+		if v.aux == 0:
+			isel_emit(s, VM_XORPS, lreg(s.lf.arena, x, 8), lreg(s.lf.arena, x, 8))
+			ret x
+		let m = lmem(s.lf.arena, -1, 0, 8)
+		m.sym = isel_fconst(s, cvt(u64, v.aux))
+		isel_emit(s, VM_MOVQ, lreg(s.lf.arena, x, 8), m)
+		ret x
+	let d = isel_new_reg(s)
+	if v.op == IR_CONST:
+		isel_emit(s, VM_MOV, lreg(s.lf.arena, d, 8), limm(s.lf.arena, cvt(u64, v.aux)))
+	else:
+		isel_emit(s, VM_LEA, lreg(s.lf.arena, d, 8), isel_addr(s, v, 0, 0))
+	ret d
+
+# isel_fconst is the label of the 8 bytes bits in .rodata, made at its first use in the function.
+pub F isel_fconst(s: *ISel, bits: u64) -> *Operand:
+	let found = tab_get_of(&s.fconsts, &bits)
+	if found != null:
+		ret *ptrcast(**Operand, found)
+	let program = s.f.program
+	let label = vm_label(program.lasting, VM_LABEL_STRING, cvt(u64, valabel(program)), 0)
+	vm_quad_data(program, label, bits)
+	tab_put_of(&s.fconsts, &bits, ptrcast(*u8, &label))
+	ret label
+
+# isel_addr is the memory operand of width w at p + off.
+pub F isel_addr(s: *ISel, p: *IrValue, off: i64, w: isize) -> *LOp:
+	if p.op == IR_SLOT_ADDR:
+		let m = lmem(s.lf.arena, VM_REG_RBP, off, w)
+		m.slot = p.slot
+		ret m
+	if p.op == IR_SYM_ADDR && off == 0:
+		let m = lmem(s.lf.arena, -1, 0, w)
+		m.sym = p.sym
+		ret m
+	if p.op == IR_OFF_PTR && isel_fits32(off + p.aux):
+		ret isel_addr(s, inline ir_arg(p, 0), off + p.aux, w)
+	if p.op == IR_ADD && s.folded.data[p.id]:
+		# base + index * scale: the index scaled by a folded shift, or as it is.
+		let y = inline ir_arg(p, 1)
+		let index: isize = -1
+		let scale: isize = 1
+		if s.folded.data[y.id]:
+			index = isel_reg(s, inline ir_arg(y, 0))
+			scale = cvt(isize, cvt(u64, 1) << cvt(u64, inline ir_arg(y, 1).aux))
+		else:
+			index = isel_reg(s, y)
+		let m = isel_addr(s, inline ir_arg(p, 0), off, w)
+		if m.base < 0 || m.index >= 0:
+			m = lmem(s.lf.arena, isel_reg(s, inline ir_arg(p, 0)), off, w)
+		m.index = index
+		m.scale = scale
+		ret m
+	ret lmem(s.lf.arena, isel_reg(s, p), off, w)
+
+# isel_fold_addresses marks the pointer sums whose only use is an address (of a load, a store or an offset): they
+# become the base and index of the memory operands, with a shift by 0 to 3 of their own as the scale.
+pub F isel_fold_addresses(s: *ISel):
+	let k: isize = 0
+	while k < s.f.blocks.len:
+		let b = s.f.blocks.data[k]
+		k = k + 1
+		let i: isize = 0
+		while i < b.values.len:
+			let v = b.values.data[i]
+			i = i + 1
+			if (v.op == IR_LOAD || v.op == IR_STORE || v.op == IR_OFF_PTR) && v.args.len > 0:
+				let p = inline ir_arg(v, 0)
+				if p.op == IR_ADD && p.kind == IK_PTR && s.uses.data[p.id] == 1:
+					if isel_scaled(s, inline ir_arg(p, 0)) && !isel_scaled(s, inline ir_arg(p, 1)):
+						let t = inline ir_arg(p, 0)
+						p.args.data[0] = inline ir_arg(p, 1)
+						p.args.data[1] = t
+					s.folded.data[p.id] = true
+					let y = inline ir_arg(p, 1)
+					if isel_scaled(s, y):
+						s.folded.data[y.id] = true
+	ret
+
+# isel_div_partner is the other of the integer / and % of v's operands in v's block, not made yet: one idiv or div
+# gives both, the quotient in rax and the remainder in rdx.
+pub F isel_div_partner(s: *ISel, v: *IrValue) -> *IrValue:
+	let other = IR_REM
+	if v.op == IR_REM:
+		other = IR_DIV
+	let i: isize = 0
+	while i < v.block.values.len:
+		let w = v.block.values.data[i]
+		i = i + 1
+		if (w != v && w.op == other && w.kind == v.kind && s.regs.data[w.id] < 0 &&
+				opt_same_operand(inline ir_arg(w, 0), inline ir_arg(v, 0)) && opt_same_operand(inline ir_arg(w, 1), inline ir_arg(v, 1))):
+			ret w
+	ret null
+
+# isel_reg_unless_folded is v's register, or -1 for a load folded into its user.
+pub F isel_reg_unless_folded(s: *ISel, v: *IrValue) -> isize:
+	if v.op == IR_LOAD && s.folded.data[v.id]:
+		ret -1
+	ret isel_reg(s, v)
+
+# isel_fold_loads folds a float load into the float add, subtract, multiply or divide that is its only use, as
+# the right operand (the left one of an add or a multiply is swapped there): the operation reads the memory
+# itself. The load must be in the operation's block with nothing between them that writes memory, since it now
+# reads where the operation stands.
+pub F isel_fold_loads(s: *ISel):
+	let k: isize = 0
+	while k < s.f.blocks.len:
+		let b = s.f.blocks.data[k]
+		k = k + 1
+		let i: isize = 0
+		while i < b.values.len:
+			let v = b.values.data[i]
+			i = i + 1
+			if !ik_float(v.kind) || (v.op != IR_ADD && v.op != IR_SUB && v.op != IR_MUL && v.op != IR_DIV):
+				continue
+			if (!isel_foldable_load(s, b, v, inline ir_arg(v, 1), i - 1) && (v.op == IR_ADD || v.op == IR_MUL) &&
+					inline ir_arg(v, 0) != inline ir_arg(v, 1) && isel_foldable_load(s, b, v, inline ir_arg(v, 0), i - 1)):
+				let t = inline ir_arg(v, 0)
+				v.args.data[0] = inline ir_arg(v, 1)
+				v.args.data[1] = t
+			if isel_foldable_load(s, b, v, inline ir_arg(v, 1), i - 1):
+				s.folded.data[inline ir_arg(v, 1).id] = true
+	ret
+
+# isel_foldable_load reports y a load of v's kind in block b, used only by v (at index at), with no value between
+# them that writes memory.
+pub F isel_foldable_load(s: *ISel, b: *IrBlock, v: *IrValue, y: *IrValue, at: isize) -> bool:
+	if y.op != IR_LOAD || y.kind != v.kind || y.block != b || s.uses.data[y.id] != 1 || (inline ir_arg(v, 0) == y && inline ir_arg(v, 1) == y):
+		ret false
+	let j = at - 1
+	while j >= 0:
+		let w = b.values.data[j]
+		if w == y:
+			ret true
+		let op = w.op
+		if op == IR_STORE || op == IR_CALL || op == IR_CALL_RESULT || op == IR_MEMCPY || op == IR_MEMZERO || op == IR_FENCE || op == IR_FCONV:
+			ret false
+		j = j - 1
+	ret false
+
+# isel_scaled reports a shift by 0 to 3 used only once: a scale of an index.
+pub F isel_scaled(s: *ISel, y: *IrValue) -> bool:
+	if y.op != IR_SHL || s.uses.data[y.id] != 1:
+		ret false
+	let c = inline ir_arg(y, 1)
+	ret c.op == IR_CONST && c.aux >= 0 && c.aux <= 3
+
+# isel_src is v as the source operand of an instruction: an immediate when it fits, else a register.
+pub F isel_src(s: *ISel, v: *IrValue) -> *LOp:
+	if v.op == IR_CONST && isel_fits32(v.aux):
+		ret limm(s.lf.arena, cvt(u64, v.aux))
+	ret lreg(s.lf.arena, isel_reg(s, v), 8)
+
+# isel_canon makes register d the canonical image of kind (vacanon).
+pub F isel_canon(s: *ISel, d: isize, kind: isize):
+	if kind == IK_I8:
+		isel_emit(s, VM_MOVSX, lreg(s.lf.arena, d, 8), lreg(s.lf.arena, d, 1))
+	elif kind == IK_BOOL || kind == IK_U8:
+		isel_emit(s, VM_MOVZX, lreg(s.lf.arena, d, 4), lreg(s.lf.arena, d, 1))
+	elif kind == IK_I16:
+		isel_emit(s, VM_MOVSX, lreg(s.lf.arena, d, 8), lreg(s.lf.arena, d, 2))
+	elif kind == IK_U16:
+		isel_emit(s, VM_MOVZX, lreg(s.lf.arena, d, 4), lreg(s.lf.arena, d, 2))
+	elif kind == IK_I32:
+		isel_emit(s, VM_MOVSXD, lreg(s.lf.arena, d, 8), lreg(s.lf.arena, d, 4))
+	elif kind == IK_U32:
+		isel_emit(s, VM_MOV, lreg(s.lf.arena, d, 4), lreg(s.lf.arena, d, 4))
+	ret
+
+pub F isel_jcc(cc: isize) -> isize:
+	if cc == CC_EQ:
+		ret VM_JE
+	if cc == CC_NE:
+		ret VM_JNE
+	if cc == CC_LT:
+		ret VM_JL
+	if cc == CC_LE:
+		ret VM_JLE
+	if cc == CC_GT:
+		ret VM_JG
+	if cc == CC_GE:
+		ret VM_JGE
+	if cc == CC_B:
+		ret VM_JB
+	if cc == CC_BE:
+		ret VM_JBE
+	if cc == CC_A:
+		ret VM_JA
+	ret VM_JAE
+
+pub F isel_setcc(cc: isize) -> isize:
+	if cc == CC_EQ:
+		ret VM_SETE
+	if cc == CC_NE:
+		ret VM_SETNE
+	if cc == CC_LT:
+		ret VM_SETL
+	if cc == CC_LE:
+		ret VM_SETLE
+	if cc == CC_GT:
+		ret VM_SETG
+	if cc == CC_GE:
+		ret VM_SETGE
+	if cc == CC_B:
+		ret VM_SETB
+	if cc == CC_BE:
+		ret VM_SETBE
+	if cc == CC_A:
+		ret VM_SETA
+	ret VM_SETAE
+
+# isel_trap is the operand of a new trap of the check being made.
+pub F isel_trap(s: *ISel) -> *LOp:
+	let t = LTrap{node: s.node, ctx: s.ctx}
+	vec_push(&s.lf.traps, &t)
+	let o = lop_new(s.lf.arena, LO_TRAP)
+	o.trap = s.lf.traps.len
+	ret o
+
+# isel_fcompare emits ucomisd (ucomiss) for a float CMP value and returns the condition to test: CC_A or CC_AE with
+# the operands of < and <= swapped (unordered sets CF, so neither holds), or CC_EQ or CC_NE, which the parity flag
+# must join (unordered sets ZF and PF).
+pub F isel_fcompare(s: *ISel, c: *IrValue) -> isize:
+	let ucomi = VM_UCOMISD
+	if c.aux2 == IK_F32:
+		ucomi = VM_UCOMISS
+	let a = isel_reg(s, inline ir_arg(c, 0))
+	let b = isel_reg(s, inline ir_arg(c, 1))
+	let cc = cvt(isize, c.aux)
+	let result = cc
+	if cc == CC_LT || cc == CC_LE:
+		let t = a
+		a = b
+		b = t
+	if cc == CC_LT || cc == CC_GT:
+		result = CC_A
+	elif cc == CC_LE || cc == CC_GE:
+		result = CC_AE
+	isel_emit(s, ucomi, lreg(s.lf.arena, a, 8), lreg(s.lf.arena, b, 8))
+	ret result
+
+# isel_compare emits the comparison of a CMP value and returns its condition.
+pub F isel_compare(s: *ISel, c: *IrValue) -> isize:
+	isel_emit(s, VM_CMP, lreg(s.lf.arena, isel_reg(s, inline ir_arg(c, 0)), 8), isel_src(s, inline ir_arg(c, 1)))
+	ret cvt(isize, c.aux)
+
+pub F isel_def(s: *ISel, v: *IrValue) -> isize:
+	let d = isel_new_reg(s)
+	if ik_float(v.kind):
+		d = isel_new_xmm(s)
+	s.regs.data[v.id] = d
+	ret d
+
+pub F isel_sse(op: isize, kind: isize) -> isize:
+	let single = kind == IK_F32
+	if op == IR_ADD:
+		if single:
+			ret VM_ADDSS
+		ret VM_ADDSD
+	if op == IR_SUB:
+		if single:
+			ret VM_SUBSS
+		ret VM_SUBSD
+	if op == IR_MUL:
+		if single:
+			ret VM_MULSS
+		ret VM_MULSD
+	if single:
+		ret VM_DIVSS
+	ret VM_DIVSD
+
+pub F isel_alu(op: isize) -> isize:
+	if op == IR_ADD:
+		ret VM_ADD
+	if op == IR_SUB:
+		ret VM_SUB
+	if op == IR_MUL:
+		ret VM_IMUL
+	if op == IR_AND:
+		ret VM_AND
+	if op == IR_OR:
+		ret VM_OR
+	ret VM_XOR
+
+# isel_value selects the instructions of one value.
+pub F isel_value(s: *ISel, v: *IrValue):
+	let op = v.op
+	if s.folded.data[v.id]:
+		ret
+	if isel_remat(v):
+		ret
+	if op == IR_ARG:
+		# The caller leaves the bits above a narrow argument's width unspecified (System V): made canonical here.
+		let d = isel_def(s, v)
+		isel_move(s, d, isel_phys(cvt(isize, v.aux)))
+		isel_canon(s, d, v.kind)
+		ret
+	if op == IR_PHI:
+		# Its register is given before the blocks; the copies to it end the predecessors.
+		ret
+	if op == IR_COPY:
+		isel_debug_copy(s, v)
+		ret
+	if op == IR_BITCAST:
+		let source = isel_reg(s, inline ir_arg(v, 0))
+		let d = isel_def(s, v)
+		isel_move(s, d, source)
+		ret
+	if ik_float(v.kind) && (op == IR_ADD || op == IR_SUB || op == IR_MUL || op == IR_DIV):
+		let d = isel_def(s, v)
+		isel_move(s, d, isel_reg(s, inline ir_arg(v, 0)))
+		let y = inline ir_arg(v, 1)
+		let right = lreg(s.lf.arena, isel_reg_unless_folded(s, y), 8)
+		if s.folded.data[y.id]:
+			# The load folded into the operation (isel_fold_loads).
+			right = isel_addr(s, inline ir_arg(y, 0), y.aux, ik_width(y.kind))
+		isel_emit(s, isel_sse(op, v.kind), lreg(s.lf.arena, d, 8), right)
+		ret
+	if ik_float(v.kind) && op == IR_NEG:
+		# The sign bit flips (vaoperation): xorps with the sign bit, read from .rodata.
+		let sign: u64 = 9223372036854775808
+		if v.kind == IK_F32:
+			sign = 2147483648
+		let m = lmem(s.lf.arena, -1, 0, 8)
+		m.sym = isel_fconst(s, sign)
+		let mask = isel_new_xmm(s)
+		isel_emit(s, VM_MOVQ, lreg(s.lf.arena, mask, 8), m)
+		let d = isel_def(s, v)
+		isel_move(s, d, isel_reg(s, inline ir_arg(v, 0)))
+		isel_emit(s, VM_XORPS, lreg(s.lf.arena, d, 8), lreg(s.lf.arena, mask, 8))
+		ret
+	if op == IR_CMP && ik_float(v.aux2):
+		# Unordered operands compare unequal and fail every ordering (SPEC-float-nan): the parity flag joins in.
+		if s.fused.data[v.id]:
+			ret
+		let cc = isel_fcompare(s, v)
+		let d = isel_def(s, v)
+		if cc != CC_EQ && cc != CC_NE:
+			# An ordering is false for unordered operands without the parity flag: a above, or above or equal.
+			isel_emit(s, isel_setcc(cc), lreg(s.lf.arena, d, 1), null)
+			isel_emit(s, VM_MOVZX, lreg(s.lf.arena, d, 4), lreg(s.lf.arena, d, 1))
+			ret
+		let set = VM_SETE
+		if cc == CC_NE:
+			set = VM_SETNE
+		let p = isel_new_reg(s)
+		isel_emit(s, set, lreg(s.lf.arena, d, 1), null)
+		if cc == CC_NE:
+			isel_emit(s, VM_SETP, lreg(s.lf.arena, p, 1), null)
+			isel_emit(s, VM_OR, lreg(s.lf.arena, d, 1), lreg(s.lf.arena, p, 1))
+		else:
+			isel_emit(s, VM_SETNP, lreg(s.lf.arena, p, 1), null)
+			isel_emit(s, VM_AND, lreg(s.lf.arena, d, 1), lreg(s.lf.arena, p, 1))
+		isel_emit(s, VM_MOVZX, lreg(s.lf.arena, d, 4), lreg(s.lf.arena, d, 1))
+		ret
+	if op == IR_ITOF || op == IR_FTOI || op == IR_F2F:
+		let x = inline ir_arg(v, 0)
+		let source = isel_reg(s, x)
+		let d = isel_def(s, v)
+		let conv = VM_CVTSI2SD
+		if op == IR_ITOF && v.kind == IK_F32:
+			conv = VM_CVTSI2SS
+		if op == IR_FTOI:
+			if x.kind == IK_F32:
+				conv = VM_CVTSS2SI
+			else:
+				conv = VM_CVTSD2SI
+			if v.aux == 1:
+				conv = conv + 1
+		if op == IR_F2F:
+			if v.kind == IK_F32:
+				conv = VM_CVTSD2SS
+			else:
+				conv = VM_CVTSS2SD
+		if op != IR_FTOI:
+			# The conversion writes only the low part of d: zeroed first, d waits for no earlier value there.
+			isel_emit(s, VM_XORPS, lreg(s.lf.arena, d, 8), lreg(s.lf.arena, d, 8))
+		isel_emit(s, conv, lreg(s.lf.arena, d, 8), lreg(s.lf.arena, source, 8))
+		ret
+	if op == IR_FCONV:
+		isel_move(s, VM_REG_RAX, isel_reg(s, inline ir_arg(v, 0)))
+		isel_emit(s, LP_FCONV, null, null)
+		let d = isel_def(s, v)
+		isel_move(s, d, VM_REG_RAX)
+		ret
+	if op == IR_ADD || op == IR_SUB || op == IR_MUL || op == IR_AND || op == IR_OR || op == IR_XOR:
+		let x = inline ir_arg(v, 0)
+		let y = inline ir_arg(v, 1)
+		# The two-operand form writes its left operand: when only the right one ends here, it takes the result.
+		if op != IR_SUB && !isel_remat(x) && !isel_remat(y) && s.uses.data[x.id] > 1 && s.uses.data[y.id] == 1:
+			let t = x
+			x = y
+			y = t
+		let d = isel_def(s, v)
+		isel_move(s, d, isel_reg(s, x))
+		isel_emit(s, isel_alu(op), lreg(s.lf.arena, d, 8), isel_src(s, y))
+		isel_canon(s, d, v.kind)
+		ret
+	if op == IR_SHL || op == IR_SHR || op == IR_SAR:
+		let shift = VM_SHL
+		if op == IR_SHR:
+			shift = VM_SHR
+		if op == IR_SAR:
+			shift = VM_SAR
+		let amount = inline ir_arg(v, 1)
+		if amount.op == IR_CONST && amount.aux >= 0 && amount.aux < 64:
+			let dc = isel_def(s, v)
+			isel_move(s, dc, isel_reg(s, inline ir_arg(v, 0)))
+			isel_emit(s, shift, lreg(s.lf.arena, dc, 8), limm(s.lf.arena, cvt(u64, amount.aux)))
+			isel_canon(s, dc, v.kind)
+			ret
+		let count = isel_reg(s, amount)
+		let d = isel_def(s, v)
+		isel_move(s, d, isel_reg(s, inline ir_arg(v, 0)))
+		isel_move(s, VM_REG_RCX, count)
+		isel_emit(s, shift, lreg(s.lf.arena, d, 8), lreg(s.lf.arena, VM_REG_RCX, 1))
+		isel_canon(s, d, v.kind)
+		ret
+	if op == IR_NEG || op == IR_NOT:
+		let d = isel_def(s, v)
+		isel_move(s, d, isel_reg(s, inline ir_arg(v, 0)))
+		let unary = VM_NEG
+		if op == IR_NOT:
+			unary = VM_NOT
+		isel_emit(s, unary, lreg(s.lf.arena, d, 8), null)
+		isel_canon(s, d, v.kind)
+		ret
+	if op == IR_MULHU || op == IR_MULHS:
+		let other = isel_reg(s, inline ir_arg(v, 1))
+		isel_move(s, VM_REG_RAX, isel_reg(s, inline ir_arg(v, 0)))
+		let wide = VM_MULW
+		if op == IR_MULHS:
+			wide = VM_IMULW
+		isel_emit(s, wide, lreg(s.lf.arena, other, 8), null)
+		let d = isel_def(s, v)
+		isel_move(s, d, VM_REG_RDX)
+		ret
+	if op == IR_DIV || op == IR_REM:
+		if s.regs.data[v.id] >= 0:
+			# Made with its partner (isel_div_partner).
+			ret
+		let partner = isel_div_partner(s, v)
+		let divisor = isel_reg(s, inline ir_arg(v, 1))
+		isel_move(s, VM_REG_RAX, isel_reg(s, inline ir_arg(v, 0)))
+		if ik_signed(v.kind):
+			isel_emit(s, VM_CQO, null, null)
+			isel_emit(s, VM_IDIV, lreg(s.lf.arena, divisor, 8), null)
+		else:
+			isel_emit(s, VM_XOR, lreg(s.lf.arena, VM_REG_RDX, 4), lreg(s.lf.arena, VM_REG_RDX, 4))
+			isel_emit(s, VM_DIV, lreg(s.lf.arena, divisor, 8), null)
+		let d = isel_def(s, v)
+		if op == IR_DIV:
+			isel_move(s, d, VM_REG_RAX)
+		else:
+			isel_move(s, d, VM_REG_RDX)
+		isel_canon(s, d, v.kind)
+		if partner != null:
+			let e = isel_def(s, partner)
+			if op == IR_DIV:
+				isel_move(s, e, VM_REG_RDX)
+			else:
+				isel_move(s, e, VM_REG_RAX)
+			isel_canon(s, e, partner.kind)
+		ret
+	if op == IR_CMP:
+		if s.fused.data[v.id]:
+			ret
+		let cc = isel_compare(s, v)
+		let d = isel_def(s, v)
+		isel_emit(s, isel_setcc(cc), lreg(s.lf.arena, d, 1), null)
+		isel_emit(s, VM_MOVZX, lreg(s.lf.arena, d, 4), lreg(s.lf.arena, d, 1))
+		ret
+	if op == IR_EXT:
+		let d = isel_def(s, v)
+		isel_move(s, d, isel_reg(s, inline ir_arg(v, 0)))
+		isel_canon(s, d, v.kind)
+		ret
+	if op == IR_LOAD:
+		let w = ik_width(v.kind)
+		let m = isel_addr(s, inline ir_arg(v, 0), v.aux, w)
+		let d = isel_def(s, v)
+		let k = v.kind
+		if ik_float(k):
+			isel_emit(s, isel_mov_op(s, d, w), lreg(s.lf.arena, d, 8), m)
+		elif w == 8:
+			isel_emit(s, VM_MOV, lreg(s.lf.arena, d, 8), m)
+		elif k == IK_I32:
+			isel_emit(s, VM_MOVSXD, lreg(s.lf.arena, d, 8), m)
+		elif k == IK_U32:
+			isel_emit(s, VM_MOV, lreg(s.lf.arena, d, 4), m)
+		elif k == IK_I8 || k == IK_I16:
+			isel_emit(s, VM_MOVSX, lreg(s.lf.arena, d, 8), m)
+		else:
+			isel_emit(s, VM_MOVZX, lreg(s.lf.arena, d, 4), m)
+		ret
+	if op == IR_STORE:
+		let w = v.aux2
+		let value = inline ir_arg(v, 1)
+		let source: *LOp = null
+		let destination = isel_addr(s, inline ir_arg(v, 0), v.aux, w)
+		# An immediate to [rip+label] would have no size in the spelling: it goes through a register.
+		if value.op == IR_CONST && isel_fits32(value.aux) && destination.base >= 0:
+			let bits = cvt(u64, value.aux)
+			if w < 8:
+				bits = bits & ((cvt(u64, 1) << cvt(u64, w * 8)) - 1)
+			source = limm(s.lf.arena, bits)
+			isel_emit(s, VM_MOV, destination, source)
+			ret
+		let r = isel_reg(s, value)
+		isel_emit(s, isel_mov_op(s, r, w), destination, lreg(s.lf.arena, r, w))
+		ret
+	if op == IR_CALL:
+		isel_call(s, v)
+		ret
+	if op == IR_INCOMING:
+		if s.f.frame_align <= 16:
+			# rbp is the rsp after the push of rbp: the return address and rbp are below the arguments.
+			let d = isel_def(s, v)
+			isel_emit(s, VM_LEA, lreg(s.lf.arena, d, 8), lmem(s.lf.arena, VM_REG_RBP, v.aux + 16, 0))
+			ret
+		# [rbp-8] holds the rsp after the push of rbp: the return address and rbp are below the arguments.
+		let saved = isel_new_reg(s)
+		isel_emit(s, VM_MOV, lreg(s.lf.arena, saved, 8), lmem(s.lf.arena, VM_REG_RBP, -8, 8))
+		let d = isel_def(s, v)
+		isel_emit(s, VM_LEA, lreg(s.lf.arena, d, 8), lmem(s.lf.arena, saved, v.aux + 16, 0))
+		ret
+	if op == IR_CALL_RESULT:
+		let d = isel_def(s, v)
+		isel_move(s, d, cvt(isize, v.aux))
+		ret
+	if op == IR_MEMCPY || op == IR_MEMZERO:
+		isel_move(s, VM_REG_RDI, isel_reg(s, inline ir_arg(v, 0)))
+		if op == IR_MEMCPY:
+			isel_move(s, VM_REG_RSI, isel_reg(s, inline ir_arg(v, 1)))
+		else:
+			isel_emit(s, VM_XOR, lreg(s.lf.arena, VM_REG_RAX, 4), lreg(s.lf.arena, VM_REG_RAX, 4))
+		isel_emit(s, VM_MOV, lreg(s.lf.arena, VM_REG_RCX, 8), limm(s.lf.arena, cvt(u64, v.aux)))
+		if op == IR_MEMCPY:
+			isel_emit(s, VM_REP_MOVSB, null, null)
+		else:
+			isel_emit(s, VM_REP_STOSB, null, null)
+		ret
+	if op == IR_TRAP_IF:
+		# The comparison is code; only the jump to the trap is the check.
+		let c = inline ir_arg(v, 0)
+		s.role = ORIGIN_CODE
+		let jump = VM_JNE
+		if c.op == IR_CMP && s.fused.data[c.id]:
+			jump = isel_jcc(isel_compare(s, c))
+		else:
+			let r = isel_reg(s, c)
+			isel_emit(s, VM_TEST, lreg(s.lf.arena, r, 8), lreg(s.lf.arena, r, 8))
+		s.role = ORIGIN_CHECK
+		isel_emit(s, jump, isel_trap(s), null)
+		ret
+	if op == IR_TRAP:
+		isel_emit(s, VM_JMP, isel_trap(s), null)
+		ret
+	if op == IR_FENCE:
+		if v.aux == cvt(i64, FENCE_FULL):
+			isel_emit(s, VM_MFENCE, null, null)
+		ret
+	fatal("isel: unsupported value")
+	ret
+
+# isel_load_op and isel_load_width read a piece of w bytes into a whole register (movzx below 4 bytes).
+pub F isel_load_op(w: isize) -> isize:
+	if w < 4:
+		ret VM_MOVZX
+	ret VM_MOV
+
+pub F isel_load_width(w: isize) -> isize:
+	if w < 4:
+		ret 4
+	ret w
+
+# isel_call moves the arguments to their registers and calls; the caller's registers are lost by the call.
+pub F isel_call(s: *ISel, v: *IrValue):
+	let call = v.call
+	let first: isize = 0
+	let target: *LOp = null
+	if call.target == null:
+		# Through a function pointer, unchecked: calling an invalid one is undefined (SPEC-memory-validity).
+		let t = isel_reg(s, inline ir_arg(v, 0))
+		target = lreg(s.lf.arena, t, 8)
+		first = 1
+	else:
+		target = lop_new(s.lf.arena, LO_SYM)
+		target.sym = call.target
+	let lc = ptrcast(*LCall, arena_alloc(s.lf.arena, sizeof(LCall)))
+	# rax and rdx carry the results; the other caller-saved registers are lost.
+	lc.uses = vec_new(s.lf.arena, cvt(isize, sizeof(isize)))
+	lc.defs = caller_saved_gp(s.lf.arena)
+	if call.twice:
+		# A later return restores the callee-saved registers as the call saw them, whatever was kept in them since:
+		# what lives across the call lives in the frame (SPEC-attribute-returns-twice).
+		inline vec_push_isize(&lc.defs, VM_REG_RBX)
+		inline vec_push_isize(&lc.defs, VM_REG_R12)
+		inline vec_push_isize(&lc.defs, VM_REG_R13)
+		inline vec_push_isize(&lc.defs, VM_REG_R14)
+		inline vec_push_isize(&lc.defs, VM_REG_R15)
+	let x: isize = LREG_XMM
+	while x < LREG_VIRTUAL:
+		inline vec_push_isize(&lc.defs, x)
+		x = x + 1
+	# The argument values first, in their own registers, then the stack arguments, then the moves: no argument
+	# register is taken early, and no call among the values writes the stack arguments after them.
+	let values: Vec[isize] = vec_new(s.lf.arena, cvt(isize, sizeof(isize)))
+	let i = first
+	while i < v.args.len:
+		inline vec_push_isize(&values, isel_reg(s, inline ir_arg(v, i)))
+		i = i + 1
+	if call.stack_bytes > s.lf.outgoing:
+		s.lf.outgoing = call.stack_bytes
+	# The stack arguments start at rsp, aligned as the most aligned of them.
+	if call.stack_bytes > 0 && call.stack_align > s.f.frame_align:
+		s.f.frame_align = call.stack_align
+	i = 0
+	while i < values.len:
+		if call.regs.data[i] == 0:
+			let at = cvt(i64, call.stack.data[i])
+			let size = call.sizes.data[i]
+			let r = values.data[i]
+			if size == 0:
+				isel_emit(s, isel_mov_op(s, r, 8), lmem(s.lf.arena, VM_REG_RSP, at, 8), lreg(s.lf.arena, r, 8))
+			else:
+				let k: isize = 0
+				while k < size:
+					let w = copy_width(size - k)
+					let t = isel_new_reg(s)
+					isel_emit(s, isel_load_op(w), lreg(s.lf.arena, t, isel_load_width(w)), lmem(s.lf.arena, r, cvt(i64, k), w))
+					isel_emit(s, VM_MOV, lmem(s.lf.arena, VM_REG_RSP, at + cvt(i64, k), w), lreg(s.lf.arena, t, w))
+					k = k + w
+		i = i + 1
+	i = 0
+	while i < values.len:
+		if call.regs.data[i] != 0:
+			let reg = isel_phys(call.regs.data[i])
+			isel_move(s, reg, values.data[i])
+			inline vec_push_isize(&lc.uses, reg)
+		i = i + 1
+	if call.vectors >= 0:
+		isel_emit(s, VM_MOV, lreg(s.lf.arena, VM_REG_RAX, 4), limm(s.lf.arena, cvt(u64, call.vectors)))
+		inline vec_push_isize(&lc.uses, VM_REG_RAX)
+	let c = isel_emit(s, VM_CALL, target, null)
+	c.call = lc
+	if v.kind != IK_VOID:
+		let d = isel_def(s, v)
+		if ik_float(v.kind):
+			isel_move(s, d, LREG_XMM)
+		else:
+			isel_move(s, d, VM_REG_RAX)
+			isel_canon(s, d, v.kind)
+	ret
+
+# isel_debug_copy is a copy ssa.scarp kept for the debugger: no code, a mark that the copied value's register holds
+# the copy's nodes from here (LP_DEBUG). A value made at each use, or one in an xmm register, has no such place.
+pub F isel_debug_copy(s: *ISel, v: *IrValue):
+	let a = inline ir_arg(v, 0)
+	if isel_remat(a):
+		ret
+	let r = s.regs.data[a.id]
+	if r < 0 || s.lf.class.data[r] != 0:
+		ret
+	let i = ptrcast(*LInst, arena_alloc(s.lf.arena, sizeof(LInst)))
+	i.op = LP_DEBUG
+	i.a = lreg(s.lf.arena, r, 8)
+	i.node = s.node
+	i.ctx = s.ctx
+	i.role = s.role
+	let n: isize = 0
+	while n < v.results.len:
+		linst_mark(s.lf.arena, i, v.results.data[n], r)
+		n = n + 1
+	vec_push(&s.cur.insts, &i)
+	ret
+
+# isel_phi_copies ends block b, whose only successor is succ, with the copies to succ's phis: every value to a
+# register of its own first, then to the phis, so that no phi is written before another one reads it.
+pub F isel_phi_copies(s: *ISel, b: *IrBlock, succ: *IrBlock):
+	let p: isize = 0
+	while p < succ.preds.len && succ.preds.data[p] != b:
+		p = p + 1
+	let temps: Vec[isize] = vec_new(s.lf.arena, cvt(isize, sizeof(isize)))
+	let i: isize = 0
+	while i < succ.values.len && (succ.values.data[i]).op == IR_PHI:
+		let phi = succ.values.data[i]
+		i = i + 1
+		let value = isel_reg(s, inline ir_arg(phi, p))
+		let t = lfunc_new_reg(s.lf, s.lf.class.data[value])
+		isel_move(s, t, value)
+		inline vec_push_isize(&temps, t)
+	i = 0
+	while i < temps.len:
+		let phi = succ.values.data[i]
+		isel_move(s, s.regs.data[phi.id], temps.data[i])
+		i = i + 1
+	ret
+
+# isel_mark_results marks the instruction that last writes v's register in the block with v's nodes: their values
+# are there after it. A value made again at each use has no place of its own.
+pub F isel_mark_results(s: *ISel, v: *IrValue):
+	if v.results.len == 0 || isel_remat(v):
+		ret
+	let r = s.regs.data[v.id]
+	if r < 0 || s.lf.class.data[r] != 0:
+		ret
+	let defs: Vec[isize] = vec_new(s.lf.arena, cvt(isize, sizeof(isize)))
+	let uses: Vec[isize] = vec_new(s.lf.arena, cvt(isize, sizeof(isize)))
+	let k = s.cur.insts.len - 1
+	while k >= 0:
+		let inst = s.cur.insts.data[k]
+		linst_effects(inst, &defs, &uses)
+		let d: isize = 0
+		while d < defs.len:
+			if defs.data[d] == r:
+				let n: isize = 0
+				while n < v.results.len:
+					linst_mark(s.lf.arena, inst, v.results.data[n], r)
+					n = n + 1
+				ret
+			d = d + 1
+		k = k - 1
+	ret
+
+# isel_mark_fused marks the comparisons used only by the trap or the branch that follows them.
+pub F isel_mark_fused(s: *ISel, b: *IrBlock):
+	let k: isize = 0
+	while k < b.values.len:
+		let v = b.values.data[k]
+		if v.op == IR_CMP && s.uses.data[v.id] == 1:
+			if k + 1 < b.values.len:
+				let next = b.values.data[k + 1]
+				if next.op == IR_TRAP_IF && inline ir_arg(next, 0) == v && !ik_float(v.aux2):
+					s.fused.data[v.id] = true
+			elif b.kind == BK_IF && b.control == v:
+				s.fused.data[v.id] = true
+		k = k + 1
+	ret
+
+pub F isel_count_uses(s: *ISel):
+	let bi: isize = 0
+	while bi < s.f.blocks.len:
+		let b = s.f.blocks.data[bi]
+		bi = bi + 1
+		let k: isize = 0
+		while k < b.values.len:
+			let v = b.values.data[k]
+			k = k + 1
+			let a: isize = 0
+			if v.op == IR_COPY:
+				# The debugger's copy is no use.
+				a = v.args.len
+			while a < v.args.len:
+				let arg = inline ir_arg(v, a)
+				s.uses.data[arg.id] = s.uses.data[arg.id] + 1
+				a = a + 1
+		if b.control != null:
+			s.uses.data[b.control.id] = s.uses.data[b.control.id] + 1
+		let r: isize = 0
+		while r < b.rets.len:
+			let rv = b.rets.data[r]
+			s.uses.data[rv.id] = s.uses.data[rv.id] + 1
+			r = r + 1
+	ret
+
+# isel_terminator ends a block: its jumps, or the return of its value.
+pub F isel_terminator(s: *ISel, b: *IrBlock):
+	if b.kind == BK_PLAIN:
+		isel_phi_copies(s, b, b.succs.data[0])
+		let to = s.blocks.data[(b.succs.data[0]).id]
+		isel_emit(s, VM_JMP, lblk(s.lf.arena, to), null)
+		vec_push(&s.cur.succs, &to)
+		ret
+	if b.kind == BK_IF:
+		let t = s.blocks.data[(b.succs.data[0]).id]
+		let e = s.blocks.data[(b.succs.data[1]).id]
+		let c = b.control
+		if c.op == IR_CMP && s.fused.data[c.id] && ik_float(c.aux2):
+			# Unordered operands are unequal: the parity flag goes to the else of == and to the then of !=.
+			let cc = isel_fcompare(s, c)
+			if cc == CC_EQ:
+				isel_emit(s, VM_JP, lblk(s.lf.arena, e), null)
+			elif cc == CC_NE:
+				isel_emit(s, VM_JP, lblk(s.lf.arena, t), null)
+			isel_emit(s, isel_jcc(cc), lblk(s.lf.arena, t), null)
+		elif c.op == IR_CMP && s.fused.data[c.id]:
+			isel_emit(s, isel_jcc(isel_compare(s, c)), lblk(s.lf.arena, t), null)
+		else:
+			let r = isel_reg(s, c)
+			isel_emit(s, VM_TEST, lreg(s.lf.arena, r, 8), lreg(s.lf.arena, r, 8))
+			isel_emit(s, VM_JNE, lblk(s.lf.arena, t), null)
+		isel_emit(s, VM_JMP, lblk(s.lf.arena, e), null)
+		vec_push(&s.cur.succs, &t)
+		vec_push(&s.cur.succs, &e)
+		ret
+	if b.kind == BK_RET:
+		# The values in their own registers first, then the moves to the result registers.
+		let values: Vec[isize] = vec_new(s.lf.arena, cvt(isize, sizeof(isize)))
+		let k: isize = 0
+		while k < b.rets.len:
+			inline vec_push_isize(&values, isel_reg(s, b.rets.data[k]))
+			k = k + 1
+		let rets: Vec[isize] = vec_new(s.lf.arena, cvt(isize, sizeof(isize)))
+		k = 0
+		while k < values.len:
+			let reg = b.ret_regs.data[k]
+			isel_move(s, reg, values.data[k])
+			inline vec_push_isize(&rets, reg)
+			k = k + 1
+		let r = isel_emit(s, LP_RET, null, null)
+		r.rets = rets
+		ret
+	ret
+
+# isel_function selects the LIR of an IR function.
+pub F isel_function(f: *IrFunc) -> *LFunc:
+	let lf = ptrcast(*LFunc, arena_alloc(f.arena, sizeof(LFunc)))
+	lf.ir = f
+	lf.arena = f.arena
+	lf.blocks = vec_new(f.arena, cvt(isize, sizeof(*LBlock)))
+	lf.class = vec_new(f.arena, cvt(isize, sizeof(isize)))
+	lf.no_spill = vec_new(f.arena, cvt(isize, sizeof(bool)))
+	lf.spill_slots = table_new(f.arena, 0, 8, 1)
+	lf.split_slots = table_new(f.arena, 0, 8, 8)
+	lf.live_valid = false
+	lf.traps = vec_new(f.arena, cvt(isize, sizeof(LTrap)))
+	lf.nregs = 0
+	while lf.nregs < LREG_VIRTUAL:
+		let class: isize = 0
+		if lf.nregs >= LREG_XMM:
+			class = 1
+		lfunc_new_reg(lf, class)
+	let s = ISel{lf: lf, f: f, cur: null, blocks: vec_new(f.arena, cvt(isize, sizeof(*LBlock))), regs: vec_new(f.arena, cvt(isize, sizeof(isize))),
+		uses: vec_new(f.arena, cvt(isize, sizeof(isize))), fused: vec_new(f.arena, cvt(isize, sizeof(bool))),
+		folded: vec_new(f.arena, cvt(isize, sizeof(bool))), node: null, role: ORIGIN_CODE, ctx: 0,
+		begins: vec_new(f.arena, cvt(isize, sizeof(*Node))), fconsts: table_new(f.arena, 0, 8, 8)}
+	vec_reserve(&s.regs, f.next_id)
+	vec_reserve(&s.uses, f.next_id)
+	vec_reserve(&s.fused, f.next_id)
+	vec_reserve(&s.folded, f.next_id)
+	let k: isize = 0
+	while k < f.next_id:
+		inline vec_push_isize(&s.regs, -1)
+		inline vec_push_isize(&s.uses, 0)
+		let no = false
+		vec_push(&s.fused, &no)
+		vec_push(&s.folded, &no)
+		k = k + 1
+	k = 0
+	while k < f.blocks.len:
+		let lb = ptrcast(*LBlock, arena_alloc(f.arena, sizeof(LBlock)))
+		lb.id = k
+		lb.insts = vec_new(f.arena, cvt(isize, sizeof(*LInst)))
+		lb.succs = vec_new(f.arena, cvt(isize, sizeof(*LBlock)))
+		vec_push(&s.blocks, &lb)
+		vec_push(&lf.blocks, &lb)
+		k = k + 1
+	isel_count_uses(&s)
+	isel_fold_addresses(&s)
+	isel_fold_loads(&s)
+	# The phis' registers, before any block ends with copies to them.
+	k = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		let i: isize = 0
+		while i < b.values.len && (b.values.data[i]).op == IR_PHI:
+			isel_def(&s, b.values.data[i])
+			i = i + 1
+	k = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		s.cur = s.blocks.data[k]
+		k = k + 1
+		isel_mark_fused(&s, b)
+		let i: isize = 0
+		while i < b.values.len:
+			let v = b.values.data[i]
+			i = i + 1
+			s.node = v.node
+			s.ctx = v.ctx
+			s.role = v.role
+			let bi: isize = 0
+			while bi < v.begins.len:
+				vec_push(&s.begins, &v.begins.data[bi])
+				bi = bi + 1
+			isel_value(&s, v)
+			isel_mark_results(&s, v)
+		s.node = b.node
+		s.ctx = b.ctx
+		s.role = ORIGIN_CODE
+		isel_terminator(&s, b)
+	ret lf
