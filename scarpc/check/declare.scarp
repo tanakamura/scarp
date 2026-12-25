@@ -1,6 +1,6 @@
 unit
 
-# Port of bootstrap/go/frontend/declare.go: declarations of a module (module.scarp reads the
+# Port of bootstrap/go/check/declare.go: declarations of a module (module.scarp reads the
 # files). F/C/V share the expression namespace; T/R share the type namespace with the primitives.
 # The Go defer that clears context.TypeScope runs when the whole declaration ends; here vdeclare
 # clears it after its body.

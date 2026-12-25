@@ -5,7 +5,7 @@ make                                   # out/scarpc を作る（go と cc が必
 out/scarpc check main.scarp            # 検査だけ。成功すると何も出さない
 out/scarpc main.scarp -o prog.o        # ELF object を直接書く（as・ld は使わない）
 out/scarpc main.scarp -S -o prog.s     # 同じコードの assembly
-cc -no-pie prog.o -o prog              # C の linker で実行ファイルにする
+cc prog.o -o prog                       # C の linker で実行ファイルにする
 out/scarpc fmt a.scarp                 # 標準の整形で出力する
 ```
 

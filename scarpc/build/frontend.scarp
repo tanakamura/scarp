@@ -1,6 +1,6 @@
 unit
 
-# Port of bootstrap/go/frontend/frontend.go: the frontend entry points used by the CLI.
+# The frontend entry points used by the CLI.
 
 # frontend_error_diagnostic is the recorded-diagnostic sentinel (ErrDiagnostic).
 pub F frontend_error_diagnostic() -> Err:

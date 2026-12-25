@@ -1,4 +1,4 @@
-# Prototype v4 module example. Build: make aobench; render: make aobench-run.
+# Prototype v4 module example. Build and render: see README.md.
 # The renderer and scene use the same nominal math::Vec3 type.
 unit aobench
 

@@ -3,7 +3,7 @@
 `scarpc refs` lists where a name is used, by name resolution: a same-named local, a field of another record or the
 text of a string or comment does not count. `scarpc stmt` shows the statement at a position with its neighbours.
 Both read the program from its files each time and name code by `file:line:column`, as `scarpc check` and `rg` do.
-Rules in detail: [spec](../iter2/query.md). Crashes: [debugging.md](debugging.md).
+Crashes: [debugging.md](debugging.md).
 
 ```sh
 scarpc refs src/main.scarp report_error          # a declaration's name or module path (util::base)

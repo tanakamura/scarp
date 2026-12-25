@@ -184,7 +184,7 @@ func vaplace(context *check.VProgram, node *check.Node) {
 		return
 	}
 	if kind == check.NODE_GLOBAL {
-		vm_emit(context, VM_LEA, vm_reg(VM_REG_RAX, 8), vm_rip(vaglobal_label(node.Global)))
+		vm_address(context, VM_REG_RAX, vaglobal_label(node.Global))
 		return
 	}
 	if kind == check.NODE_DEREF {
@@ -964,7 +964,7 @@ func vaexpr(context *check.VProgram, node *check.Node) {
 	}
 	if kind == check.NODE_FUNCTION_ADDRESS {
 		function := node.Function
-		vm_emit(context, VM_LEA, vm_reg(VM_REG_RAX, 8), vm_rip(vm_symbol(function.Label)))
+		vm_address(context, VM_REG_RAX, vafunction_symbol(function))
 		return
 	}
 	if kind == check.NODE_GLOBAL {
@@ -1056,7 +1056,7 @@ func vaexpr(context *check.VProgram, node *check.Node) {
 			if viewed.Kind == check.NODE_FUNCTION {
 				autoFunction := viewed.Function
 				defer vnode(context, viewed)()
-				vm_emit(context, VM_LEA, vm_reg(VM_REG_RAX, 8), vm_rip(vm_symbol(autoFunction.Label)))
+				vm_address(context, VM_REG_RAX, vafunction_symbol(autoFunction))
 			} else {
 				viewedType := check.Unqualified(viewed.Type)
 				if viewedType.Kind == check.TYPE_STORAGE {
@@ -1528,10 +1528,21 @@ func vagenerate(context *check.VProgram) {
 // vaglobal_label is the label of a V: its C symbol, or .Lscarp_data_N for data the program
 // defines without export. SPEC-symbol-data.
 func vaglobal_label(global *check.VGlobal) *check.Operand {
+	if global.Symbol != "" && !global.Defined {
+		return vm_got_symbol(global.Symbol)
+	}
 	if global.Symbol != "" {
 		return vm_symbol(global.Symbol)
 	}
 	return vm_label(VM_LABEL_DATA, uint64(global.Index))
+}
+
+// vafunction_symbol is the symbol of a function's address: a C function's (extern) is read through the GOT.
+func vafunction_symbol(function *check.VFunction) *check.Operand {
+	if function.ExternSymbol != "" {
+		return vm_got_symbol(function.Label)
+	}
+	return vm_symbol(function.Label)
 }
 
 func vachunk_size(size, index int) int {

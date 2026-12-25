@@ -1,6 +1,6 @@
 unit
 
-# Port of bootstrap/go/frontend/query_debug.go: debug requests of scarpc debug (docs/iter2/debug_server.md).
+# Port of bootstrap/go/query/query_debug.go: debug requests of scarpc debug (docs/user_guide/debugging.md).
 # The request generates the program again with its debug view (debug.go) and answers from it. A query
 # error is an opError in Go: here an Err text "\x02CODE\x01message" (qfail), which Run reports as code and
 # message; any other Err text is reported as an ERROR.

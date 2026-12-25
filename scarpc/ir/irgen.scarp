@@ -1,6 +1,6 @@
 unit
 
-# IR generation from checked nodes (docs/implementation_note/scarpc_v1_optimizer.md). Integer operations compute
+# IR generation from checked nodes. Integer operations compute
 # in 64 bits and canonicalize to the operand's kind, operands are evaluated left to right, traps keep their order,
 # a copy reads the whole value before the copy is used. Locals and temporaries live in frame slots; an aggregate
 # value is the address of a temporary slot that holds it.
@@ -141,6 +141,18 @@ pub F ig_sym_addr(g: *IrGen, sym: *Operand) -> *IrValue:
 	let v = ig_emit(g, IR_SYM_ADDR, IK_PTR)
 	v.sym = sym
 	ret v
+
+# ig_external_symbol is the symbol of a V ... extern: one the program does not define is read through the GOT.
+pub F ig_external_symbol(g: *IrGen, d: *VExternalData) -> *Operand:
+	if d.defined:
+		ret vm_symbol(g.program.lasting, d.symbol)
+	ret vm_got_symbol(g.program.lasting, d.symbol)
+
+# ig_function_symbol is the symbol of a function's address: a C function's (extern) is read through the GOT.
+pub F ig_function_symbol(g: *IrGen, f: *VFunction) -> *Operand:
+	if f.extern_symbol.len != 0:
+		ret vm_got_symbol(g.program.lasting, f.label)
+	ret vm_symbol(g.program.lasting, f.label)
 
 pub F ig_off(g: *IrGen, p: *IrValue, off: isize) -> *IrValue:
 	if off == 0:
@@ -358,7 +370,7 @@ pub F ig_place_inner(g: *IrGen, n: *Node) -> *IrValue:
 	if kind == NODE_LOCAL:
 		ret ig_slot_addr(g, ig_local_slot(g, as_local(n).local))
 	if kind == NODE_EXTERNAL:
-		ret ig_sym_addr(g, vm_symbol(g.program.lasting, as_external(n).external_data.symbol))
+		ret ig_sym_addr(g, ig_external_symbol(g, as_external(n).external_data))
 	if kind == NODE_DEREF:
 		ret ig_observe(g, as_unary(n).value)
 	if kind == NODE_FIELD:
@@ -417,7 +429,7 @@ pub F ig_expr_inner(g: *IrGen, n: *Node) -> *IrValue:
 	if kind == NODE_EXTERNAL:
 		ret ig_place(g, n)
 	if kind == NODE_FUNCTION_ADDRESS:
-		ret ig_sym_addr(g, vm_symbol(g.program.lasting, as_function(n).function.label))
+		ret ig_sym_addr(g, ig_function_symbol(g, as_function(n).function))
 	if kind == NODE_OFFSET:
 		let base = ig_observe(g, as_index(n).base)
 		let index = ig_observe(g, as_index(n).index)
@@ -503,7 +515,7 @@ pub F ig_expr_inner(g: *IrGen, n: *Node) -> *IrValue:
 		if viewed.kind == NODE_LITERAL && as_literal(viewed).constant != null:
 			ret ig_sym_addr(g, vm_label(g.program.lasting, VM_LABEL_CONST, cvt(u64, vaconstant_index(g.program, as_literal(viewed).constant)), 0))
 		if viewed.kind == NODE_FUNCTION:
-			ret ig_sym_addr(g, vm_symbol(g.program.lasting, as_function(viewed).function.label))
+			ret ig_sym_addr(g, ig_function_symbol(g, as_function(viewed).function))
 		let viewed_type = unqualified(viewed.type_ref)
 		if viewed_type.kind == TYPE_STORAGE:
 			ret ig_place(g, viewed)

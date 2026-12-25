@@ -1,6 +1,6 @@
 unit
 
-# Port of bootstrap/go/frontend/query.go: questions about a SCARP program (docs/iter2/query.md). The Go
+# Port of bootstrap/go/query/query.go: questions about a SCARP program (docs/user_guide/query.md). The Go
 # reflection that walks the AST is replaced by per-node accessors (node_children, node_tokens) that list
 # the fields of each node in the order of its Go struct, so the walks visit the same nodes in the same
 # order. A node is a NodeRef: an enum over the node classes of tree.scarp.

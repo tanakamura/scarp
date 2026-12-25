@@ -1,7 +1,7 @@
 unit
 
-# Port of bootstrap/go/frontend/object.go: the ELF64 relocatable that -o writes (docs/implementation_note/
-# object-format.md). It is written from the same image as the assembly text, so it has no encoding of its own.
+# Port of bootstrap/go/backend/object.go: the ELF64 relocatable that -o writes.
+# It is written from the same image as the assembly text, so it has no encoding of its own.
 
 pub C ELF_TYPE_REL: isize = 1
 pub C ELF_MACHINE_X8664: isize = 62
@@ -30,6 +30,7 @@ pub C STT_SECTION: isize = 3
 
 pub C R_X86_64_PC32: isize = 2
 pub C R_X86_64_PLT32: isize = 4
+pub C R_X86_64_REX_GOTPCRELX: isize = 42
 
 pub C SECTION_TEXT: isize = 1
 pub C SECTION_RODATA: isize = 2
@@ -147,8 +148,10 @@ pub F object_file(mem: *Arena, img: *Image) -> Buf:
 		let r = img.relocs.data[ri]
 		ri = ri + 1
 		let kind = cvt(u64, R_X86_64_PC32)
-		if r.plt:
+		if r.kind == RELOC_PLT32:
 			kind = cvt(u64, R_X86_64_PLT32)
+		elif r.kind == RELOC_GOTPCRELX:
+			kind = cvt(u64, R_X86_64_REX_GOTPCRELX)
 		let reloc = ObjectReloc{offset: cvt(u64, r.at), kind: kind, target: r.target, addend: cvt(i64, 0 - cvt(i64, r.distance)), section: 0}
 		if r.rodata != 0:
 			reloc.section = cvt(u64, SECTION_RODATA)

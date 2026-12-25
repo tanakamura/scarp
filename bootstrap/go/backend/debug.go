@@ -1,4 +1,4 @@
-// Debug information (docs/iter2/debug_server.md). Every machine instruction carries the
+// Debug information (docs/user_guide/debugging.md). Every machine instruction carries the
 // origins it was made from; a checked node that leads to no instruction carries its fate.
 // Frame rules are effects on the instructions that change them, and the rule at an
 // instruction is found by walking the function's control flow. Nothing here changes the

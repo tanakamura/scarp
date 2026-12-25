@@ -1,6 +1,6 @@
 # Source → AST
 
-SCARP のソースは、タブで字下げした行と infix の式で書く。parser（`frontend/parser.go`）はソースから直接 [scarp.asdl](scarp.asdl) の AST を作る。
+SCARP のソースは、タブで字下げした行と infix の式で書く。parser（`scarpc/syntax/parser.scarp`）はソースから直接 [scarp.asdl](scarp.asdl) の AST を作る。
 この文書は字句・行とブロック・文法と、それぞれの形がどの AST になるかを決める。AST の構造は ASDL だけに書き、型・演算子の意味は [operators.md](operators.md) と[言語仕様](README.md)の各章による。
 
 ## 字句

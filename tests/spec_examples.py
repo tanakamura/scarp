@@ -194,7 +194,7 @@ def compiler_case(example, compiler, work):
     else:
         for phase, argv in (
             ('compile', [compiler, src, '-o', work/'main.o', '--no-cache']),
-            ('link', ['cc', '-std=c11', '-O2', '-no-pie', work/'main.o',
+            ('link', ['cc', '-std=c11', '-O2', work/'main.o',
                       *([companion_path(example)] if companion_path(example) else []), '-o', work/'main']),
             ('run', [work/'main']),
         ):

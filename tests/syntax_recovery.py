@@ -56,7 +56,7 @@ F main() -> i32 export "main":
 """
 
 # Type errors do not stop the checking of a statement: each failing expression is NaT and only the
-# expression where it arose is reported (query.md §5).
+# expression where it arose is reported.
 NAT = """unit nat
 
 F f(x: i64) -> i64:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""scarpc refs and stmt (docs/iter2/query.md): the uses of a name by resolution and the statement at
+"""scarpc refs and stmt (docs/user_guide/query.md): the uses of a name by resolution and the statement at
 a position, named by file:line:column; scarpc fmt prints every source back unchanged."""
 import argparse
 import json

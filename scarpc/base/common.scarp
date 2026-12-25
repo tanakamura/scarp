@@ -1,6 +1,6 @@
 unit
 
-# Port of bootstrap/go/frontend/common.go plus the library the port needs in place of the Go
+# Port of bootstrap/go/base/common.go plus the library the port needs in place of the Go
 # standard library: strings (Str), growable vectors (Vec), byte builders (Buf), output, files.
 
 pub T Str = []const char
@@ -361,7 +361,7 @@ pub F utoa(arena: *Arena, value: u64) -> Str:
 	buf_uint(&b, value)
 	ret buf_text(&b)
 
-# The allocation layer (scarpc_v1_fastcompile_design.md, "memory"): the only caller of malloc, realloc and free.
+# The allocation layer: the only caller of malloc, realloc and free.
 # It counts, for each kind of owner, the bytes taken and the bytes not given back yet. --check-leaks checks that
 # nothing is held when a run ends; --poison-free fills what is given back with POISON_BYTE, so that a use after
 # it reads a broken value.
@@ -519,7 +519,7 @@ pub F mem_report(b: *Buf):
 	buf_int(b, m.peak)
 	ret
 
-# Arenas (scarpc_v1_fastcompile_design.md, "memory"): what an owner keeps until it gives all of it back at once.
+# Arenas: what an owner keeps until it gives all of it back at once.
 # A chunk of ARENA_CHUNK or ARENA_LARGE_CHUNK bytes goes back to the arena's spare list when it is reset (up to
 # ARENA_SPARE bytes of them); a larger one, made for one large allocation, goes back to the layer at once. Once an
 # arena of what lasts the build (MEM_PROGRAM) or of a task (MEM_TASK) has filled ARENA_LARGE_AFTER bytes, its new

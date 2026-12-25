@@ -24,7 +24,7 @@ def main():
         obj = work / "jsonfmt.o"
         exe = work / "jsonfmt"
         run([compiler, ENTRY, "-o", str(obj)])
-        run([os.environ.get("CC", "cc"), "-no-pie", str(obj), "-o", str(exe)])
+        run([os.environ.get("CC", "cc"), str(obj), "-o", str(exe)])
 
         cases = {
             "number": (b"1", b"1\n"),

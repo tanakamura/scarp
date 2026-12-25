@@ -103,7 +103,7 @@ static int modes[]={FE_TONEAREST,FE_TOWARDZERO,FE_DOWNWARD,FE_UPWARD};
         run(compiler, entry, '-o', obj, '--no-cache')
         for optimize in ('-O0', '-O2'):
             exe = work/'oracle'
-            run('cc', optimize, '-frounding-math', '-ffp-contract=off', '-no-pie', harness, obj, '-lm', '-o', exe)
+            run('cc', optimize, '-frounding-math', '-ffp-contract=off', harness, obj, '-lm', '-o', exe)
             run(exe)
     print('float conversion: f32/f64, all integer widths, five modes, caller environment and invalid traps passed C O0/O2')
 

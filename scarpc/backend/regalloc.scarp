@@ -1,7 +1,7 @@
 unit
 
 # Register allocation by iterated register coalescing (George and Appel), for the general and the xmm registers
-# separately, from iter1/optimization-001-go/regalloc.go. A spilled register gets a frame slot of its own and
+# separately. A spilled register gets a frame slot of its own and
 # short-lived registers around each instruction that reads or writes it.
 
 pub C RS_INITIAL: isize = 0

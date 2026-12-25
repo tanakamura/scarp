@@ -1,6 +1,6 @@
 unit
 
-# Port of bootstrap/go/frontend/printer.go: AST -> source (scarpc fmt). Items at column 0 after the unit
+# Port of bootstrap/go/syntax/printer.go: AST -> source (scarpc fmt). Items at column 0 after the unit
 # line, blocks one tab deeper than the line ending in ':' that opens them, expressions infix with the
 # parentheses that precedence needs. Go's reflection (the Pub field) is the printer_pub check.
 

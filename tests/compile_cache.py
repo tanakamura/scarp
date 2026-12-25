@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The compile cache (docs/implementation_note/scarpc_v1_fastcompile_design.md, "test と検証"): after each
+"""The compile cache: after each
 edit of a small program, a build that takes from the cache gives the object of a build with --no-cache,
 --verify-cache finds every saved fragment equal to the one its Body makes again, and the functions whose
 Body runs (red, in --task-log) are those the edit reaches. Only scarpc v1 has the cache (make test)."""
@@ -92,7 +92,7 @@ def main():
             verified = run(args.compiler, entry, '-o', work/'verified.o', '--verify-cache', *cache)
             assert verified.returncode == 0, (what, verified.stderr.decode())
             assert (work/'verified.o').read_bytes() == (work/'plain.o').read_bytes(), what
-            linked = subprocess.run(['cc', '-no-pie', work/'cached.o', '-o', work/'program'], capture_output=True)
+            linked = subprocess.run(['cc', work/'cached.o', '-o', work/'program'], capture_output=True)
             assert linked.returncode == 0, linked.stderr.decode()
             ran = subprocess.run([work/'program'])
             assert ran.returncode == code, (what, ran.returncode, code)

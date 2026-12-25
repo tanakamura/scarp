@@ -1,4 +1,4 @@
-// Debug requests of scarpc debug (docs/iter2/debug_server.md). The request generates the
+// Debug requests of scarpc debug (docs/user_guide/debugging.md). The request generates the
 // program again with its debug view (debug.go) and answers from it: which nodes an
 // address was made from and the frame there, and which instructions a node became. A binary
 // is matched by its bytes, so a query about a binary that was built from other code fails.

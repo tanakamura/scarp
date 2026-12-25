@@ -1,6 +1,6 @@
 unit
 
-# Induction-variable strength reduction (iter1/optimization-001-go/ivopt.go). In a loop with a preheader and one
+# Induction-variable strength reduction. In a loop with a preheader and one
 # latch, an 8-byte value that is an affine function inv + i * s of a basic induction variable i (a header phi
 # stepping by a constant) becomes a new induction variable that starts at inv + init * s and steps by s * step.
 # 8-byte integer and pointer arithmetic wraps modulo 2^64, so the identities hold exactly.

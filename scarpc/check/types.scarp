@@ -1,6 +1,6 @@
 unit
 
-# Port of bootstrap/go/frontend/types.go: resolution, equality, assignability, layout, literals
+# Port of bootstrap/go/check/types.go: resolution, equality, assignability, layout, literals
 # and node construction. Go (T, error) results are `out: **T` parameters plus an Err result;
 # an Err is nil when empty (see common.scarp).
 

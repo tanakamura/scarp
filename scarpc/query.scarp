@@ -1,6 +1,6 @@
 unit
 
-# Port of bootstrap/go/query.go: scarpc refs, stmt and debug: questions about a program (docs/iter2/query.md),
+# Port of bootstrap/go/query.go: scarpc refs, stmt and debug: questions about a program (docs/user_guide/query.md),
 # answered from its files. The text rendering reads the JSON values of the reply directly (the Go code reads
 # the JSON it marshals; the values are the same).
 

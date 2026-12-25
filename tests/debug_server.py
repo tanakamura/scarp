@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Debug requests of scarpc debug (docs/iter2/debug_server.md): address -> nodes and frame,
+"""Debug requests of scarpc debug (docs/user_guide/debugging.md): address -> nodes and frame,
 node -> instructions or fates, a trap per check, backtraces of core files, binaries matched by
 bytes; a source fragment's code belongs to its module."""
 import argparse
@@ -111,7 +111,7 @@ def main():
         (work/'src/main.scarp').write_text(MAIN)
         (work/'src/util.scarp').write_text(UTIL)
         subprocess.run([compiler, work/'src/main.scarp', '-o', work/'p.o'], check=True)
-        subprocess.run(['cc', '-no-pie', work/'p.o', '-o', work/'p'], check=True)
+        subprocess.run(['cc', work/'p.o', '-o', work/'p'], check=True)
         assert subprocess.run([work/'p']).returncode == 42
         r = debug(compiler, work, 'instructions', '--at', 'twice', '--binary', 'p')
         assert r['ok'], r
@@ -211,7 +211,7 @@ def leaf(compiler, work, runner):
     (work/'src').mkdir(parents=True)
     (work/'src/main.scarp').write_text(LEAF)
     subprocess.run([compiler, work/'src/main.scarp', '-o', work/'p.o'], check=True)
-    subprocess.run(['cc', '-no-pie', work/'p.o', '-o', work/'p'], check=True)
+    subprocess.run(['cc', work/'p.o', '-o', work/'p'], check=True)
     subprocess.run(['gdb', '-batch', '-ex', 'run', '-ex', 'gcore core', 'p'], cwd=work, check=True,
                    capture_output=True, timeout=60)
     r = debug(compiler, work, 'backtrace', '--binary', 'p', '--core', 'core')
@@ -294,7 +294,7 @@ def inline(compiler, work, runner):
     assert found['root::main'] == ['root::get'] and found['root::get'] == [], found
     assert not any('root::at' in c for c in found.values()), found
     subprocess.run([compiler, work/'src/main.scarp', '-o', work/'p.o'], check=True)
-    subprocess.run(['cc', '-no-pie', work/'p.o', '-o', work/'p'], check=True)
+    subprocess.run(['cc', work/'p.o', '-o', work/'p'], check=True)
     if shutil.which('gdb') is None:
         return
     subprocess.run(['gdb', '-batch', '-ex', 'run', '-ex', 'gcore core', 'p'], cwd=work, check=True,

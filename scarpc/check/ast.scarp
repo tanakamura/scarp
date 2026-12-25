@@ -1,7 +1,7 @@
 unit
 
-# Port of bootstrap/go/frontend/ast.go: Token, semantic Type, checked Node, Program and constants.
-# Go `int` is isize; `uint64` is u64; `string` is Str; maps are Table (table.scarp of common).
+# Port of bootstrap/go/check/ast.go: Token, semantic Type, checked Node, Program and constants.
+# Go `int` is isize; `uint64` is u64; `string` is Str; maps are Table (base/common.scarp).
 
 pub R Diagnostic:
 	token: *Token

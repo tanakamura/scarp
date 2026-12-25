@@ -16,7 +16,7 @@ DATA = re.compile(r'  (\.quad \d+|\.byte \d+(,\d+)*|\.zero \d+)')
 SECTION_LINES = ('.text', '.section .rodata', '.data', '.bss')
 INSTRUCTION = re.compile(r'  (?P<encoding>\S.*?) # (?P<instruction>\S.*)')
 BYTES = re.compile(r'\.byte 0x[0-9a-f]{2}(,0x[0-9a-f]{2})*')
-RELOC = re.compile(r'\.reloc \., R_X86_64_(?P<type>PC32|PLT32), (?P<target>[\w.$]+)-(?P<n>\d+)')
+RELOC = re.compile(r'\.reloc \., R_X86_64_(?P<type>PC32|PLT32|REX_GOTPCRELX), (?P<target>[\w.$]+)-(?P<n>\d+)')
 REGISTERS = re.compile(r'r([abcd]x|[sd]i|[sb]p|\d+)')
 
 
@@ -75,6 +75,9 @@ def split_assembly(name, text):
                 branch = instruction.split()[0] in ('call', 'jmp')
                 if reloc['type'] == 'PLT32':
                     assert branch and target not in labels, where
+                elif reloc['type'] == 'REX_GOTPCRELX':
+                    # The address of a symbol outside the object, read from its GOT entry.
+                    assert target not in labels and re.fullmatch(r'mov r\w+, (QWORD PTR )?\[rip\+' + re.escape(target) + r'@GOTPCREL\]', instruction), where
                 else:
                     assert not (branch and target not in labels), (where, 'external call/jmp needs PLT32')
                 fields.append((len(code), int(reloc['n'])))
@@ -172,7 +175,10 @@ def normalize(path):
         out.append(('mov' if mnemonic == 'movabs' else mnemonic) + ' ' + operands.replace(' ', ''))
     symbols = sorted((s['name'], s['bind'], s['type'], s['section'],
                       place(s['section'], s['value']) if s['section'] == '.text' else s['value'])
-                     for s in info['symbols'] if s['name'] and s['type'] not in (3, 4))
+                     for s in info['symbols'] if s['name'] and s['type'] not in (3, 4)
+                     # as adds an undefined _GLOBAL_OFFSET_TABLE_ to a source that names @GOTPCREL; ld needs no such
+                     # symbol for R_X86_64_REX_GOTPCRELX, and the object scarpc writes has none.
+                     and s['name'] != '_GLOBAL_OFFSET_TABLE_')
     return {'text': out, 'symbols': symbols, 'rodata': info['rodata'], 'data': info['data'], 'bss': info['bss'],
             'sections': info['sections'], 'code': info['text']}
 

@@ -1,6 +1,6 @@
 unit
 
-# Port of bootstrap/go/frontend/tree.go: the source AST. The Go interfaces AstDecl, AstType,
+# Port of bootstrap/go/syntax/tree.go: the source AST. The Go interfaces AstDecl, AstType,
 # AstStmt and AstExpr are enums whose variants carry the node pointers; a Go nil interface is
 # the NIL variant of AstType and AstExpr.
 

@@ -1,6 +1,6 @@
 unit main
 
-# Port of bootstrap/go/frontend/common.go plus the library the port needs in place of the Go
+# Port of bootstrap/go/base/common.go plus the library the port needs in place of the Go
 # standard library: strings (Str), growable vectors (Vec), byte builders (Buf), output, files.
 
 pub T Str = []const char
@@ -545,7 +545,7 @@ F put_buf_le(b: *Buf, v: u64, size: isize):
 
 
 # Port of bootstrap/go/cmd/scarp-run/main.go: scarp-run runs a program and, when a signal kills it, writes a
-# core file of it and asks `scarpc debug` where it stopped (docs/iter2/debug_server.md). It knows nothing of
+# core file of it and asks `scarpc debug` where it stopped (docs/user_guide/debugging.md). It knows nothing of
 # SCARP: it controls the process. The program's stdin, stdout, stderr and exit status pass through; a program
 # killed by signal s exits 128+s. The Go syscall and os/exec calls are libc calls here.
 

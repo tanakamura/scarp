@@ -21,11 +21,11 @@ bootstrap:
 scarpc: bootstrap
 	mkdir -p out/stage1
 	$(BOOTSTRAP) scarpc/main.scarp -o out/stage1/scarpc.o
-	$(CC) -no-pie out/stage1/scarpc.o -lm -o out/stage1/scarpc
+	$(CC) out/stage1/scarpc.o -lm -o out/stage1/scarpc
 	out/stage1/scarpc scarpc/main.scarp -o out/scarpc.o
-	$(CC) -no-pie out/scarpc.o -lm -o out/scarpc
+	$(CC) out/scarpc.o -lm -o out/scarpc
 	out/scarpc scarpc/cmd/scarp-run/main.scarp -o out/scarp-run.o
-	$(CC) -no-pie out/scarp-run.o -o out/scarp-run
+	$(CC) out/scarp-run.o -o out/scarp-run
 	out/scarpc scarpc/main.scarp -o out/stage3.o
 	cmp out/scarpc.o out/stage3.o
 

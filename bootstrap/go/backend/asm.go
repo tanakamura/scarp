@@ -283,6 +283,9 @@ func asmOperand(out *[]byte, o *check.Operand) {
 	case VM_OPERAND_RIP:
 		asmText(out, "[rip+")
 		asmOperand(out, o.Reference)
+		if o.Reference.Kind == VM_OPERAND_SYMBOL && o.Reference.GOT {
+			asmText(out, "@GOTPCREL")
+		}
 		asmText(out, "]")
 	default:
 		panic("unreachable operand kind")

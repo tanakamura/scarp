@@ -36,6 +36,21 @@ func vm_symbol(name string) *check.Operand {
 	return &check.Operand{Kind: VM_OPERAND_SYMBOL, Name: name}
 }
 
+// vm_got_symbol is a symbol the object does not define, whose address is read from the GOT.
+func vm_got_symbol(name string) *check.Operand {
+	return &check.Operand{Kind: VM_OPERAND_SYMBOL, Name: name, GOT: true}
+}
+
+// vm_address puts the address of symbol in register reg: lea of a symbol the object defines, a load from
+// the GOT of one it does not.
+func vm_address(context *check.VProgram, reg int, symbol *check.Operand) {
+	if symbol.Kind == VM_OPERAND_SYMBOL && symbol.GOT {
+		vm_emit(context, VM_MOV, vm_reg(reg, 8), vm_rip(symbol))
+		return
+	}
+	vm_emit(context, VM_LEA, vm_reg(reg, 8), vm_rip(symbol))
+}
+
 func vm_label(family int, first uint64) *check.Operand {
 	return &check.Operand{Kind: VM_OPERAND_LABEL, Family: family, First: first}
 }

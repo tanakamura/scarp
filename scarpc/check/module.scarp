@@ -1,6 +1,6 @@
 unit
 
-# Port of bootstrap/go/frontend/module.go: the module tree read from an entry file through mod
+# Port of bootstrap/go/check/module.go: the module tree read from an entry file through mod
 # child and source fragment, use bindings, visibility and name lookup through paths.
 
 pub C VSPACE_TYPE: isize = 0

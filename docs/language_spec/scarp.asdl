@@ -4,7 +4,7 @@
 -- their constructor and product names (Func, Call, block, param).
 -- The surface syntax for every constructor is in syntax-to-ast.md.
 --
--- Not part of the AST: positions (file:line:column, query.md), source
+-- Not part of the AST: positions (file:line:column, ../user_guide/query.md), source
 -- spans, and checker results (types, resolved symbols). Comments are part of
 -- the AST, but only where a declaration or a statement can stand
 -- (TopComment, Comment).

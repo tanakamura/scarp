@@ -1,6 +1,6 @@
 unit
 
-# Port of bootstrap/go/frontend/abi.go: System V AMD64 classification and placement.
+# Port of bootstrap/go/backend/abi.go: System V AMD64 classification and placement.
 
 # vabi_values is a zeroed class list of count entries.
 pub F vabi_values(mem: *Arena, count: isize) -> Vec[isize]:

@@ -1,14 +1,20 @@
 unit
 
-# Port of bootstrap/go/frontend/encode.go: the machine encoding of structured instructions
-# (docs/implementation_note/assembly-format.md). Byte sequences of the Go code ([]byte literals) are
+# Port of bootstrap/go/backend/encode.go: the machine encoding of structured instructions.
+# Byte sequences of the Go code ([]byte literals) are
 # Str values whose bytes are the sequence; a single byte of a computed value is a u8.
+
+# The kinds of a relocation: a distance to the target (PC32), to its PLT entry (PLT32, a call or jump to a symbol the
+# object does not define), or to its GOT entry (REX_GOTPCRELX, the mov of such a symbol's address).
+pub C RELOC_PC32: isize = 0
+pub C RELOC_PLT32: isize = 1
+pub C RELOC_GOTPCRELX: isize = 2
 
 # EncodedField is a 4-byte relative field in the instruction bytes that refers to target.
 pub R EncodedField:
 	at: isize
 	target: Str
-	plt: bool
+	kind: isize
 
 # Encoder collects the bytes of one instruction and the fields placed among them.
 pub R Encoder:
@@ -22,7 +28,7 @@ pub R Encoder:
 pub R Relocation:
 	at: isize
 	target: Str
-	plt: bool
+	kind: isize
 	distance: isize
 	callee: isize
 	string: isize
@@ -49,8 +55,8 @@ pub F enc_number(e: *Encoder, value: u64, size: isize):
 	ret
 
 # enc_field reserves the 4 bytes of a relative field to target; the bytes are set by resolve.
-pub F enc_field(e: *Encoder, target: Str, plt: bool):
-	let f = EncodedField{at: e.code.len, target: target, plt: plt}
+pub F enc_field(e: *Encoder, target: Str, kind: isize):
+	let f = EncodedField{at: e.code.len, target: target, kind: kind}
 	vec_push(&e.fields, &f)
 	enc_number(e, 0, 4)
 	ret
@@ -74,7 +80,7 @@ pub F encoder_resolve(mem: *Arena, e: *Encoder, start: isize, labels: *Table) ->
 				*offset(e.code.data, f.at + k) = cvt(u8, value >> cvt(u64, 8 * k))
 				k = k + 1
 			continue
-		let r = Relocation{at: f.at, target: f.target, plt: f.plt, distance: e.code.len - f.at, callee: 0, string: 0, rodata: 0}
+		let r = Relocation{at: f.at, target: f.target, kind: f.kind, distance: e.code.len - f.at, callee: 0, string: 0, rodata: 0}
 		vec_push(&relocs, &r)
 	ret relocs
 
@@ -93,8 +99,10 @@ pub F encoder_render(mem: *Arena, e: *Encoder, relocs: *Vec[Relocation]) -> Str:
 			statement_sep(&statements, count)
 			buf_str(&statements, byte_statement_slice(mem, e, from, r.at))
 		let kind = "R_X86_64_PC32"
-		if r.plt:
+		if r.kind == RELOC_PLT32:
 			kind = "R_X86_64_PLT32"
+		elif r.kind == RELOC_GOTPCRELX:
+			kind = "R_X86_64_REX_GOTPCRELX"
 		count = count + 1
 		statement_sep(&statements, count)
 		buf_str(&statements, str_cat(mem, str_cat3(mem, ".reloc ., ", kind, ", "), str_cat3(mem, r.target, "-", itoa(mem, r.distance))))
@@ -214,7 +222,10 @@ pub F enc_modrm(mem: *Arena, e: *Encoder, reg: isize, rm: *Operand):
 		ret
 	if rm.kind == VM_OPERAND_RIP:
 		enc_byte(e, cvt(u8, cvt(u64, (reg & 7) << 3) | 5))
-		enc_field(e, operand_text(mem, rm.reference), false)
+		let kind = RELOC_PC32
+		if rm.reference.kind == VM_OPERAND_SYMBOL && rm.reference.got:
+			kind = RELOC_GOTPCRELX
+		enc_field(e, operand_text(mem, rm.reference), kind)
 		ret
 	fatal("unreachable operand kind in modrm")
 	ret
@@ -539,8 +550,10 @@ pub F encode_branch(mem: *Arena, e: *Encoder, opcode: Str, target: *Operand, def
 	let is_defined = false
 	if target.kind == VM_OPERAND_SYMBOL:
 		is_defined = table_has_str(defined, target.name)
-	let plt = call_or_jump && target.kind == VM_OPERAND_SYMBOL && !is_defined
-	enc_field(e, operand_text(mem, target), plt)
+	let kind = RELOC_PC32
+	if call_or_jump && target.kind == VM_OPERAND_SYMBOL && !is_defined:
+		kind = RELOC_PLT32
+	enc_field(e, operand_text(mem, target), kind)
 	ret
 
 # encode_arith covers the two-operand ALU group: add, or, and, sub, xor, cmp. base is the r/m,reg

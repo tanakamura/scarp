@@ -104,7 +104,7 @@ def parse(path, strict):
     for at in range(0, len(rela), 24):
         offset, info, addend = struct.unpack_from('<QQq', rela, at)
         kind, symbol = info & 0xffffffff, info >> 32
-        assert kind in (2, 4) and 0 < symbol < len(symbols), (where, offset, kind, symbol)
+        assert kind in (2, 4, 42) and 0 < symbol < len(symbols), (where, offset, kind, symbol)
         target = symbols[symbol]
         relocations.append((offset, kind, target['name'] or target['section'], addend))
         if strict:

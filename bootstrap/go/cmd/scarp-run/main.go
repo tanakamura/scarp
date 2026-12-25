@@ -1,5 +1,5 @@
 // scarp-run runs a program and, when a signal kills it, writes a core file of it and asks
-// `scarpc debug` where it stopped (docs/iter2/debug_server.md). It knows nothing of SCARP: it
+// `scarpc debug` where it stopped (docs/user_guide/debugging.md). It knows nothing of SCARP: it
 // controls the process, and scarpc debug maps the core to the program's code, frames and values.
 //
 //	scarp-run --entry path [--core file] [--frames n] program [args...]

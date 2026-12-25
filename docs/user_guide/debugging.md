@@ -44,7 +44,7 @@ built from the files as they are: after changing them, build again, or the answe
 ## scarpc debug
 
 `scarpc debug [--json] ENTRY OP --option value...` maps addresses to code by generating the program again from its
-files; nothing is embedded in the binary (design: [debug_server.md](../iter2/debug_server.md)). `--at` takes a name or
+files; nothing is embedded in the binary. `--at` takes a name or
 `file:line[:col]`.
 
 | Request | Result |
@@ -54,8 +54,8 @@ files; nothing is embedded in the binary (design: [debug_server.md](../iter2/deb
 | `backtrace --binary B --core C [--limit 64]` | the frames of a core file: instruction, node, addresses of the visible locals |
 | `values --binary B --core C [--frame N] [--at X]` | the results of the subexpressions already computed in the frame's statement (or in X) |
 
-- A PIE binary (the `cc` default) is loaded elsewhere than linked: pass `--core C` or `--pid N` to get its addresses;
-  without them addresses are link-time ones (as `objdump -d`).
+- A binary is PIE (the `cc` default) and is loaded elsewhere than linked: pass `--core C` or `--pid N` to get the
+  addresses where it runs; without them addresses are link-time ones (as `objdump -d`).
 - Make a core with gdb's `gcore` or `coredumpctl dump -o core`.
 - `values` shows only results still in a register or the frame: not those of earlier loop iterations or overwritten
   registers. Aggregates, storage and views show their address (`at 0x...`). In a caller's frame only results stored

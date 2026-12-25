@@ -1,6 +1,6 @@
 unit
 
-# Port of bootstrap/go/frontend/driver.go: the pipeline after loading (resolve, check, lower, generate),
+# Port of bootstrap/go/check/driver.go: the pipeline after loading (resolve, check, lower, generate),
 # and the program constructor (vcontext) that allocates the program lists and the primitive types.
 
 # vprogram_new allocates a program with every list and table initialized.

@@ -1,6 +1,6 @@
 unit
 
-# The compile cache, stage A (docs/implementation_note/scarpc_v1_fastcompile_design.md, "compile cache").
+# The compile cache, stage A.
 # A Body records every value it reads as (key, fingerprint): its own function, the type declarations, the
 # body of each callee it expands inline, and the outcome of each name it looks up (vhere). Plan compares a
 # saved record with the fingerprints of the program now; a function whose record still holds is green, and
@@ -495,12 +495,16 @@ pub F put_operand(b: *Buf, o: *Operand):
 	put_int(b, o.second)
 	put_int(b, o.index)
 	put_int(b, o.scale)
+	if o.got:
+		buf_byte(b, 1)
+	else:
+		buf_byte(b, 0)
 	put_operand(b, o.reference)
 	ret
 
 pub F cache_encode(mem: *Arena, f: *CodeFragment) -> Str:
 	let b = buf_new(mem)
-	put_str(&b, "scarpc-fragment 2")
+	put_str(&b, "scarpc-fragment 3")
 	put_str(&b, buf_text(&f.code))
 	put_int(&b, f.relocs.len)
 	let i: isize = 0
@@ -509,10 +513,7 @@ pub F cache_encode(mem: *Arena, f: *CodeFragment) -> Str:
 		i = i + 1
 		put_int(&b, reloc.at)
 		put_str(&b, reloc.target)
-		if reloc.plt:
-			buf_byte(&b, 1)
-		else:
-			buf_byte(&b, 0)
+		buf_byte(&b, cvt(u8, reloc.kind))
 		put_int(&b, reloc.distance)
 	put_int(&b, f.labels.len)
 	i = 0
@@ -597,6 +598,7 @@ pub F get_operand(mem: *Arena, r: *Reader) -> *Operand:
 	o.second = get_int(r)
 	o.index = get_int(r)
 	o.scale = get_int(r)
+	o.got = get_byte(r) == 1
 	o.reference = get_operand(mem, r)
 	ret o
 
@@ -604,7 +606,7 @@ pub F get_operand(mem: *Arena, r: *Reader) -> *Operand:
 # text view: the cache serves only builds that write the object.
 pub F cache_decode(mem: *Arena, bytes: Str, out: *CodeFragment) -> bool:
 	let r = Reader{data: bytes, at: 0, ok: true}
-	if !str_eq(get_str(&r), "scarpc-fragment 2"):
+	if !str_eq(get_str(&r), "scarpc-fragment 3"):
 		ret false
 	let f = zero(CodeFragment)
 	f.code = buf_new(mem)
@@ -617,7 +619,7 @@ pub F cache_decode(mem: *Arena, bytes: Str, out: *CodeFragment) -> bool:
 	let n = get_int(&r)
 	let i: isize = 0
 	while r.ok && i < n:
-		let reloc = Relocation{at: get_int(&r), target: get_str(&r), plt: get_byte(&r) == 1, distance: get_int(&r), callee: 0, string: 0, rodata: 0}
+		let reloc = Relocation{at: get_int(&r), target: get_str(&r), kind: cvt(isize, get_byte(&r)), distance: get_int(&r), callee: 0, string: 0, rodata: 0}
 		vec_push(&f.relocs, &reloc)
 		i = i + 1
 	n = get_int(&r)

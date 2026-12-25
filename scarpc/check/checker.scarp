@@ -1,6 +1,6 @@
 unit
 
-# Port of bootstrap/go/frontend/checker.go: expression and statement checking over the AST. It builds
+# Port of bootstrap/go/check/checker.go: expression and statement checking over the AST. It builds
 # the checked Nodes that lower and codegen consume, tracks local scopes and recovers from diagnostics
 # per statement and per function. Go's (node, error) results are an out parameter plus an Err result;
 # the Go defer blocks become a wrapper that restores the state after its inner function returns.
@@ -170,7 +170,7 @@ pub F vname(fc: *VCheckContext, token: *Token, out: **Node) -> Err:
 	ret err_none()
 
 # vcheck_expr checks an expression against want. One that fails is NaT (Not a Type) and checking goes
-# on (query.md §5): its diagnostic is reported where it arose, and when a part of it was NaT already,
+# on: its diagnostic is reported where it arose, and when a part of it was NaT already,
 # the diagnostics it adds itself are consequences and are dropped.
 pub F vcheck_expr(fc: *VCheckContext, e: AstExpr, want: *Type, out: **Node) -> Err:
 	let context = fc.program
@@ -2040,7 +2040,7 @@ pub F vcheck_stmt(fc: *VCheckContext, s: AstStmt, out: **Node) -> Err:
 	if !is_diag(e):
 		*out = null
 		ret e
-	# A statement that fails on a NaT expression adds no diagnostic of its own (query.md §5).
+	# A statement that fails on a NaT expression adds no diagnostic of its own.
 	let context = fc.program
 	if fc.nats > nats && context.diagnostics.len > fc.nat_diagnostics:
 		context.silent = context.silent + (context.diagnostics.len - fc.nat_diagnostics)

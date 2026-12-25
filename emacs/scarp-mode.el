@@ -6,7 +6,7 @@
 ;;; Commentary:
 
 ;; Syntax highlighting, indentation, comment commands and Imenu for the
-;; iter2 S-expression syntax (docs/iter2/syntax-to-ast.md).
+;; SCARP syntax (docs/language_spec/syntax-to-ast.md).
 ;;
 ;; Add this directory to `load-path', then load the mode:
 ;;

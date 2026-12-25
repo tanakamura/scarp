@@ -5,7 +5,8 @@ numbers, image memory), `math/lib.scarp` (Vec3 and libm), `scene/` (rays, sphere
 intersection) and `ppm/lib.scarp` (PPM output through libc).
 
 ```sh
-make aobench-run          # writes out/aobench.ppm
+out/scarpc examples/aobench/main.scarp -o out/aobench.o && cc out/aobench.o -lm -o out/aobench
+(cd out && ./aobench)     # writes out/aobench.ppm
 ```
 
-`tests/optimization.py` renders it against `tests/aobench_reference.c` and compares output and speed.
+`tests/aobench_reference.c` is an independent C version to compare the output with.

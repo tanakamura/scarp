@@ -1,6 +1,6 @@
 unit
 
-# Port of bootstrap/go/frontend/diagnostics.go: type spelling for diagnostics and the
+# Port of bootstrap/go/check/diagnostics.go: type spelling for diagnostics and the
 # expected/actual diagnostic constructors.
 
 # vd_type appends the spelling of ty to output.

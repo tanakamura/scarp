@@ -103,6 +103,7 @@ use super::check::VABI_FP_REGISTER_BASE
 use super::check::VABI_REGISTER
 use super::check::VABI_RESULT_INDIRECT
 use super::check::VFunction
+use super::check::VExternalData
 use super::check::VLocal
 use super::check::VProgram
 use super::check::as_array
@@ -152,3 +153,4 @@ use super::backend::vapacked_record
 use super::backend::vm_data
 use super::backend::vm_label
 use super::backend::vm_symbol
+use super::backend::vm_got_symbol

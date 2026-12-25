@@ -12,6 +12,9 @@ type Operand struct {
 	Family       int
 	First        uint64
 	Reference    *Operand
+	// GOT marks a symbol the object does not define (a C function or C data): its address is read from the
+	// GOT, and a rip-relative operand of it is [rip+symbol@GOTPCREL].
+	GOT bool
 }
 
 type Instruction struct {

@@ -5,7 +5,7 @@ The compiler of SCARP, written in SCARP, with the Go seed that builds it the fir
 ```sh
 make            # out/scarpc and out/scarp-run (needs go and cc)
 out/scarpc check main.scarp
-out/scarpc main.scarp -o prog.o && cc -no-pie prog.o -o prog
+out/scarpc main.scarp -o prog.o && cc prog.o -o prog
 ```
 
 `make test` runs the test suites on `out/scarpc` (it also needs python3, and clang with its Python bindings

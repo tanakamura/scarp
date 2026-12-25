@@ -1,5 +1,5 @@
 // Overloaded operators, conversions, index operands and literal folding
-// (docs/iter2/operators.md). Integer operations run in the size type of
+// (docs/language_spec/operators.md). Integer operations run in the size type of
 // their signedness or wider; literal-only operations fold at compile time.
 package check
 
@@ -465,7 +465,7 @@ func vcheck_binary(fc *VCheckContext, e *syntax.Binary) (*Node, error) {
 	comparison := op >= syntax.OP_EQ
 	if vnat(lt) || vnat(rt) {
 		// An operand without a type: a comparison is still bool, arithmetic takes the type of the
-		// typed operand, and with none the result is NaT (query.md §5).
+		// typed operand, and with none the result is NaT.
 		resultType := lt
 		switch {
 		case comparison:

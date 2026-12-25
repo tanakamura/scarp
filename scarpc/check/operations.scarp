@@ -1,6 +1,6 @@
 unit
 
-# Port of bootstrap/go/frontend/operations.go. The Go code folds literal integer expressions with
+# Port of bootstrap/go/check/operations.go. The Go code folds literal integer expressions with
 # math/big. Every folded result is wrapped to 64 bits, and every operand lies in [-2^63, 2^64), so
 # the exact values are carried in I128 (two's complement, 128 bits), which holds them with room
 # for the sums and shifts that the folding needs; products are reduced to 64 bits first.
@@ -638,7 +638,7 @@ pub F vcheck_binary(fc: *VCheckContext, e: *Binary, out: **Node) -> Err:
 	let comparison = op >= OP_EQ
 	if vnat(lt) || vnat(rt):
 		# An operand without a type: a comparison is still bool, arithmetic takes the type of the
-		# typed operand, and with none the result is NaT (query.md §5).
+		# typed operand, and with none the result is NaT.
 		let result_type = lt
 		if comparison:
 			result_type = bool_type

@@ -1,4 +1,4 @@
-// Machine encoding of structured instructions (docs/implementation_note/assembly-format.md).
+// Machine encoding of structured instructions.
 // The bytes are computed from each instruction's opcode and operands: REX, opcode,
 // ModRM/SIB, displacement and immediate. Relative fields to labels of .text get their
 // distance from the layout; other references become relocations that as fills in.
@@ -15,12 +15,20 @@ import (
 
 // encodedField is a 4-byte relative field in the instruction bytes that refers to TARGET.
 // A target that is a label of .text gets its distance; any other target is a relocation,
-// R_X86_64_PLT32 when plt is set (call or jmp to an undefined symbol), R_X86_64_PC32 otherwise.
+// R_X86_64_PLT32 for a call or jmp to an undefined symbol, R_X86_64_REX_GOTPCRELX for the mov of such a
+// symbol's address from the GOT, R_X86_64_PC32 otherwise.
 type encodedField struct {
 	at     int
 	target string
-	plt    bool
+	kind   int
 }
+
+// The kinds of a relocation.
+const (
+	relocPC32 = iota
+	relocPLT32
+	relocGOTPCRELX
+)
 
 // encoder collects the bytes of one instruction and the fields placed among them.
 type encoder struct {
@@ -40,8 +48,8 @@ func (e *encoder) number(value uint64, size int) {
 }
 
 // field reserves the 4 bytes of a relative field to TARGET; the bytes are set by render.
-func (e *encoder) field(target string, plt bool) {
-	e.fields = append(e.fields, encodedField{at: len(e.code), target: target, plt: plt})
+func (e *encoder) field(target string, kind int) {
+	e.fields = append(e.fields, encodedField{at: len(e.code), target: target, kind: kind})
 	e.number(0, 4)
 }
 
@@ -50,7 +58,7 @@ func (e *encoder) field(target string, plt bool) {
 type relocation struct {
 	At       int    // offset of the field from the start of the instruction
 	target   string // the symbol, or the label of .rodata, that the field refers to
-	plt      bool   // R_X86_64_PLT32 instead of R_X86_64_PC32
+	kind     int    // relocPC32, relocPLT32 or relocGOTPCRELX
 	distance int    // N: the distance from the field start to the end of the instruction
 }
 
@@ -65,7 +73,7 @@ func (e *encoder) resolve(start int, labels map[string]int) []relocation {
 			binary.LittleEndian.PutUint32(e.code[f.at:], uint32(int32(target-(start+len(e.code)))))
 			continue
 		}
-		relocs = append(relocs, relocation{At: f.at, target: f.target, plt: f.plt, distance: len(e.code) - f.at})
+		relocs = append(relocs, relocation{At: f.at, target: f.target, kind: f.kind, distance: len(e.code) - f.at})
 	}
 	return relocs
 }
@@ -80,8 +88,11 @@ func (e *encoder) render(relocs []relocation) string {
 			statements = append(statements, byteStatement(e.code[from:r.At]))
 		}
 		kind := "R_X86_64_PC32"
-		if r.plt {
+		switch r.kind {
+		case relocPLT32:
 			kind = "R_X86_64_PLT32"
+		case relocGOTPCRELX:
+			kind = "R_X86_64_REX_GOTPCRELX"
 		}
 		statements = append(statements, fmt.Sprintf(".reloc ., %s, %s-%d", kind, r.target, r.distance), ".long 0")
 		from = r.At + 4
@@ -176,7 +187,11 @@ func (e *encoder) modrm(reg int, rm *check.Operand) {
 		}
 	case VM_OPERAND_RIP:
 		e.bytes(byte(reg&7)<<3 | 5)
-		e.field(operandText(rm.Reference), false)
+		kind := relocPC32
+		if rm.Reference.Kind == VM_OPERAND_SYMBOL && rm.Reference.GOT {
+			kind = relocGOTPCRELX
+		}
+		e.field(operandText(rm.Reference), kind)
 	default:
 		panic("unreachable operand kind in modrm")
 	}
@@ -447,8 +462,11 @@ var setccCodes = map[int]byte{
 // target of call or jmp is a PLT32 relocation.
 func encodeBranch(e *encoder, opcode []byte, target *check.Operand, defined map[string]bool, callOrJump bool) {
 	e.bytes(opcode...)
-	plt := callOrJump && target.Kind == VM_OPERAND_SYMBOL && !defined[target.Name]
-	e.field(operandText(target), plt)
+	kind := relocPC32
+	if callOrJump && target.Kind == VM_OPERAND_SYMBOL && !defined[target.Name] {
+		kind = relocPLT32
+	}
+	e.field(operandText(target), kind)
 }
 
 // encodeArith covers the two-operand ALU group: add, or, and, sub, xor, cmp.

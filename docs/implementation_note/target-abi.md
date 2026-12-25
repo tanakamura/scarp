@@ -89,6 +89,7 @@ local、配列 literal の backing storage、aggregate 一時値を stack / aren
 これを slice の copy / subslice における暗黙の heap allocation と混同しない。
 
 入力ファイル、relocatable .o、assembly、外部 cc による最終 link は [ビルドと実行](../user_guide/building.md)。
+object は PIE にも PIE でない実行ファイルにも link できる。外の記号の address は GOT を通す。
 
 ## Value / storage / view 改訂の target 契約
 

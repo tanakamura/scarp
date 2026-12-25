@@ -1,4 +1,4 @@
-// Direct object output (docs/implementation_note/object-format.md): the ELF64 relocatable that
+// Direct object output: the ELF64 relocatable that
 // -o writes. It is written from the same image as the assembly text, so it has no encoding of its own.
 package backend
 
@@ -35,8 +35,9 @@ const (
 	sttFunc    = 2
 	sttSection = 3
 
-	rX8664PC32  = 2
-	rX8664PLT32 = 4
+	rX8664PC32         = 2
+	rX8664PLT32        = 4
+	rX8664REXGOTPCRELX = 42
 )
 
 // Section indices of .text and .rodata; the section header table starts with the null section.
@@ -139,8 +140,11 @@ func objectFile(img *Image, machine []check.Instruction) []byte {
 	for _, line := range img.Lines {
 		for _, r := range line.Relocs {
 			kind := uint32(rX8664PC32)
-			if r.plt {
+			switch r.kind {
+			case relocPLT32:
 				kind = rX8664PLT32
+			case relocGOTPCRELX:
+				kind = rX8664REXGOTPCRELX
 			}
 			reloc := objectReloc{offset: uint64(line.Offset + r.At), kind: kind, target: r.target, addend: -int64(r.distance)}
 			if at, ok := img.rodataLabels[r.target]; ok {

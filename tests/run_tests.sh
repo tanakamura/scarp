@@ -16,9 +16,9 @@ for source in "$ROOT"/tests/run/*.scarp; do
     "$SCARP" "$source" -o "$dir/module.o" --jobs "$JOBS" --no-cache
     if [ -f "$ROOT/tests/run/$name.c" ]; then
         "$CC" -std=c11 -O1 -c "$ROOT/tests/run/$name.c" -o "$dir/companion.o"
-        "$CC" -no-pie "$dir/module.o" "$dir/companion.o" "$WORK/runtime.o" -o "$dir/program"
+        "$CC" "$dir/module.o" "$dir/companion.o" "$WORK/runtime.o" -o "$dir/program"
     else
-        "$CC" -no-pie "$dir/module.o" "$WORK/runtime.o" -o "$dir/program"
+        "$CC" "$dir/module.o" "$WORK/runtime.o" -o "$dir/program"
     fi
     status=0
     "$dir/program" > "$dir/stdout" 2>&1 || status=$?

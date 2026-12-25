@@ -1,6 +1,6 @@
 unit
 
-# Port of bootstrap/go/frontend/asm.go: assembly text (-S) and the instruction layout shared with the
+# Port of bootstrap/go/backend/asm.go: assembly text (-S) and the instruction layout shared with the
 # encoder. GNU assembler Intel-syntax printing for structured machine instructions.
 
 pub F asm_text(out: *Buf, s: Str):
@@ -255,6 +255,8 @@ pub F asm_operand(out: *Buf, o: *Operand):
 		asm_size(out, o.width)
 		asm_text(out, "[rip+")
 		asm_operand(out, o.reference)
+		if o.reference.kind == VM_OPERAND_SYMBOL && o.reference.got:
+			asm_text(out, "@GOTPCREL")
 		asm_text(out, "]")
 	else:
 		fatal("unreachable operand kind")

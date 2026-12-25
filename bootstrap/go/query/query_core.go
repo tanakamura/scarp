@@ -1,4 +1,4 @@
-// Debug queries over core files (docs/iter2/debug_server.md): the frames of a crashed or
+// Debug queries over core files (docs/user_guide/debugging.md): the frames of a crashed or
 // gcore'd process, and the results of the expressions a frame has evaluated so far.
 package query
 

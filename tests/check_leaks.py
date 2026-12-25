@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The allocation layer (docs/implementation_note/scarpc_v1_fastcompile_design.md, "memory"): every byte a run
+"""The allocation layer: every byte a run
 takes is given back by its owner when the run ends. Each command runs with --check-leaks (which fails the run
 when something is still held) and --poison-free (which fills what is given back, so that a use after it breaks),
 and must end as it does without them: the spec examples checked and built, scarpc itself built on 1 and 8 threads,
@@ -51,7 +51,7 @@ def main():
             count += 1
         done = same_end(compiler, '-S', entry, '-o', work/'scarpc.s', '--no-cache')
         assert done.returncode == 0, done.stderr.decode(errors='replace')[-2000:]
-        linked = subprocess.run(['cc', '-no-pie', work/'scarpc.o', '-lm', '-o', work/'scarpc'], capture_output=True)
+        linked = subprocess.run(['cc', work/'scarpc.o', '-lm', '-o', work/'scarpc'], capture_output=True)
         assert linked.returncode == 0, linked.stderr.decode()
         for tool in (['refs', entry, 'vtype_new'], ['stmt', entry, 'scarpc/check/types.scarp:100'],
                      ['fmt', ROOT/'scarpc/check/ast.scarp'],

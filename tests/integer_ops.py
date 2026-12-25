@@ -16,7 +16,7 @@ def main():
         run(compiler, ROOT/'tests/run/ops.scarp', '-o', obj, '--no-cache')
         for optimize in ('-O0', '-O2'):
             exe = work/'ops'
-            run('cc', '-std=c11', optimize, '-no-pie', ROOT/'tests/run/ops.c', obj, '-o', exe)
+            run('cc', '-std=c11', optimize, ROOT/'tests/run/ops.c', obj, '-o', exe)
             result = run(exe)
             assert result.stdout == (ROOT/'tests/run/ops.out').read_bytes(), result.stdout
     print('integer ops: 17,200 checks per C O0/O2 passed')

@@ -1,6 +1,6 @@
 unit
 
-# Port of bootstrap/go/frontend/query_core.go: debug queries over core files (docs/iter2/debug_server.md).
+# Port of bootstrap/go/query/query_core.go: debug queries over core files (docs/user_guide/debugging.md).
 # The JSON of the replies (encoding/json in the Go code) is the JVal model below: maps are objects with
 # their keys written in sorted order, as json.Marshal writes them. Numbers are integers here: every
 # number a reply holds is one.
@@ -866,7 +866,7 @@ pub F frame_entry_of(s: *Query, d: *QueryDebug, base: u64, f: StackFrame, origin
 
 # inline_frames gives the frames of one machine frame, innermost first: an inline expansion the instruction
 # is in is a frame of its own, marked with its function's name; the machine frame comes last. They share the
-# instruction, the address and the CFA (debug_server.md §5). The origins of a frame outside an expansion are
+# instruction, the address and the CFA. The origins of a frame outside an expansion are
 # the call the expansion stands for (role code), in the context of the function holding the call.
 pub F inline_frames(s: *Query, d: *QueryDebug, base: u64, f: StackFrame, out: *JArr, machine_origins: *Vec[Origin]):
 	let ins = d.info.program.machine.data[f.index]

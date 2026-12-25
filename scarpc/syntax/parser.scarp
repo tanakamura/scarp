@@ -1,6 +1,6 @@
 unit
 
-# Port of bootstrap/go/frontend/parser.go: source text -> AST (docs/language_spec/syntax-to-ast.md).
+# Port of bootstrap/go/syntax/parser.go: source text -> AST (docs/language_spec/syntax-to-ast.md).
 # Go's panic(parseBail{}) and its recover are the setjmp/longjmp pair: every recover point
 # (header, item, stmtOrSkip) pushes a jump buffer; parse_fail reports and jumps to the innermost.
 

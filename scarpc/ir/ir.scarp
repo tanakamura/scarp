@@ -1,6 +1,6 @@
 unit
 
-# The IR of the optimizing backend (docs/implementation_note/scarpc_v1_optimizer.md): one function's
+# The IR of the optimizing backend: one function's
 # checked body as a control-flow graph of blocks holding values. Locals and temporaries live in frame
 # slots; a value is a scalar in a register image. Each value keeps the checked node it was made from,
 # the origin of the instructions it becomes.

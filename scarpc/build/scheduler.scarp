@@ -1,6 +1,6 @@
 unit
 
-# The task scheduler of the compile (docs/implementation_note/scarpc_v1_fastcompile_design.md, "scheduler").
+# The task scheduler of the compile.
 # A task names the tasks it needs when it is made and runs once they are done; it never waits for another,
 # so no worker blocks on a task and the graph cannot deadlock. A task may make tasks while it runs.
 # Workers are --jobs threads, the calling one included; one mutex guards the ready list and the counts.

@@ -1,4 +1,4 @@
-// Questions about a SCARP program (docs/iter2/query.md): `scarpc refs`, `scarpc stmt` and
+// Questions about a SCARP program (docs/user_guide/query.md): `scarpc refs`, `scarpc stmt` and
 // `scarpc debug` read the program's files, check them, and answer from them. A node is named by
 // where it is written, file:line:column.
 package query

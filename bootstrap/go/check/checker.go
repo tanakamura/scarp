@@ -137,7 +137,7 @@ func vname(fc *VCheckContext, token *syntax.Token) (*Node, error) {
 // vcheck_expr applies exactly one automatic view, except after ^ and for void results.
 // SPEC-values-results.
 // vcheck_expr checks an expression against want. One that fails is NaT (Not a Type) and
-// checking goes on (query.md §5): its diagnostic is reported where it arose, and when a
+// checking goes on: its diagnostic is reported where it arose, and when a
 // part of it was NaT already, the diagnostics it adds itself are consequences and are dropped.
 func vcheck_expr(fc *VCheckContext, e syntax.AstExpr, want *Type) (*Node, error) {
 	context := fc.Program
@@ -1539,7 +1539,7 @@ func vcheck_stmt(fc *VCheckContext, s syntax.AstStmt) (*Node, error) {
 	if err != base.ErrDiagnostic {
 		return nil, err
 	}
-	// A statement that fails on a NaT expression adds no diagnostic of its own (query.md §5).
+	// A statement that fails on a NaT expression adds no diagnostic of its own.
 	if context := fc.Program; fc.NaTs > nats && len(context.Diagnostics) > fc.NaTDiagnostics {
 		context.Silent += len(context.Diagnostics) - fc.NaTDiagnostics
 		context.Diagnostics = context.Diagnostics[:fc.NaTDiagnostics]

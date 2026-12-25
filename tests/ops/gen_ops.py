@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate the integer-semantics conformance test: ops.scarp (SCARP source)
 and ops.c (C harness computing expected values independently).
-Integer operations run at 64 bits (docs/iter2/operators.md); a narrow result is
+Integer operations run at 64 bits (docs/language_spec/operators.md); a narrow result is
 converted back with cvt. Outputs are committed; rerun only when changing the test."""
 import os
 

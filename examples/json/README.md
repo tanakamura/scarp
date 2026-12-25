@@ -5,7 +5,7 @@ their validated text) and prints it formatted, compact (`--compact`) or only val
 `zig/` is a Zig implementation of the same tool for comparison; `fixtures/` holds inputs.
 
 ```sh
-out/scarpc $(find examples/json/scarp -name '*.scarp') -o out/jsonfmt.o && cc -no-pie out/jsonfmt.o -o out/jsonfmt
+out/scarpc $(find examples/json/scarp -name '*.scarp') -o out/jsonfmt.o && cc out/jsonfmt.o -o out/jsonfmt
 out/jsonfmt examples/json/fixtures/representative.json
 ```
 

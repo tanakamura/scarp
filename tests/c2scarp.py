@@ -228,7 +228,7 @@ def compile_run(compiler, work, scarp, c_source):
     c_file.write_text(c_source)
     run(compiler, 'check', source)
     run(compiler, source, '-o', obj, '--no-cache')
-    run('clang', '-std=c11', '-D_GNU_SOURCE', '-no-pie', c_file, obj, '-o', executable)
+    run('clang', '-std=c11', '-D_GNU_SOURCE', c_file, obj, '-o', executable)
     run(executable)
 
 

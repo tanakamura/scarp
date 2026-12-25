@@ -1,6 +1,6 @@
 unit
 
-# Port of bootstrap/go/frontend/debug.go: the debug information (docs/iter2/debug_server.md).
+# Port of bootstrap/go/backend/debug.go: the debug information (docs/user_guide/debugging.md).
 # Every machine instruction carries the origins it was made from; a checked node that leads to no
 # instruction carries its fate. Go's maps keyed by structs become vectors; Go's closures and their
 # restore functions become explicit enter/leave pairs carrying the saved state.

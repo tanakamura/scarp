@@ -1,4 +1,4 @@
-// AST of docs/iter2/scarp.asdl. Type and field names follow the ASDL
+// AST of docs/language_spec/scarp.asdl. Type and field names follow the ASDL
 // constructors; every node keeps the token that spans it for diagnostics.
 package syntax
 

@@ -103,6 +103,11 @@ pub F isel_reg(s: *ISel, v: *IrValue) -> isize:
 	let d = isel_new_reg(s)
 	if v.op == IR_CONST:
 		isel_emit(s, VM_MOV, lreg(s.lf.arena, d, 8), limm(s.lf.arena, cvt(u64, v.aux)))
+	elif v.op == IR_SYM_ADDR && v.sym.got:
+		# The address of a symbol outside the object, read from its GOT entry.
+		let m = lmem(s.lf.arena, -1, 0, 8)
+		m.sym = v.sym
+		isel_emit(s, VM_MOV, lreg(s.lf.arena, d, 8), m)
 	else:
 		isel_emit(s, VM_LEA, lreg(s.lf.arena, d, 8), isel_addr(s, v, 0, 0))
 	ret d
@@ -124,7 +129,7 @@ pub F isel_addr(s: *ISel, p: *IrValue, off: i64, w: isize) -> *LOp:
 		let m = lmem(s.lf.arena, VM_REG_RBP, off, w)
 		m.slot = p.slot
 		ret m
-	if p.op == IR_SYM_ADDR && off == 0:
+	if p.op == IR_SYM_ADDR && off == 0 && !p.sym.got:
 		let m = lmem(s.lf.arena, -1, 0, w)
 		m.sym = p.sym
 		ret m

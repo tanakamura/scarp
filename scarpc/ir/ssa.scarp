@@ -1,6 +1,6 @@
 unit
 
-# SSA construction for the optimizing backend (iter1/optimization-001-go/ssa.go): reachability, reverse postorder,
+# SSA construction for the optimizing backend: reachability, reverse postorder,
 # dominators, and the promotion of the frame slots whose address does not escape into SSA values with phis. A load
 # of a promoted slot becomes a copy of the value it reads; a copy that carries the results of nodes stays, without
 # code, as the debugger's mark of where those values are (isel's LP_DEBUG).

@@ -1,8 +1,10 @@
 unit
 
-# Port of bootstrap/go/frontend/mir.go: machine instructions (MIR), operands and their emission.
+# Port of bootstrap/go/backend/mir.go: machine instructions (MIR), operands and their emission.
 
-# Operand: a memory operand is [reg + (index - 1) * scale + displacement], with no index when index is 0.
+# Operand: a memory operand is [reg + (index - 1) * scale + displacement], with no index when index is 0. got marks
+# a symbol the object does not define (a C function or C data): its address is read from the GOT, and a
+# rip-relative operand of it is [rip+symbol@GOTPCREL].
 pub R Operand:
 	kind: isize
 	reg: isize
@@ -15,6 +17,7 @@ pub R Operand:
 	reference: *Operand
 	index: isize
 	scale: isize
+	got: bool
 
 # Instruction is one MIR instruction; notes, made only for an instruction that has some, are its marks for the
 # debugger.
@@ -259,6 +262,12 @@ pub F vm_symbol(mem: *Arena, name: Str) -> *Operand:
 	let o = ptrcast(*Operand, arena_alloc(mem, sizeof(Operand)))
 	o.kind = VM_OPERAND_SYMBOL
 	o.name = name
+	ret o
+
+# vm_got_symbol is a symbol the object does not define, whose address is read from the GOT.
+pub F vm_got_symbol(mem: *Arena, name: Str) -> *Operand:
+	let o = vm_symbol(mem, name)
+	o.got = true
 	ret o
 
 pub F vm_label(mem: *Arena, family: isize, first: u64, second: u64) -> *Operand:

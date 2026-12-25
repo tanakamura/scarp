@@ -1,6 +1,6 @@
 unit
 
-# Port of bootstrap/go/frontend/control_flow.go: continuation analysis, the CFG and reachability (noreturn
+# Port of bootstrap/go/check/control_flow.go: continuation analysis, the CFG and reachability (noreturn
 # and missing-value checks). A defer statement falls through; its body is not on the graph (SPEC-flow-defer).
 
 # vexpr_continues: operand evaluation and short-circuiting determine normal continuation.

@@ -1,6 +1,6 @@
 unit
 
-# SSA optimizations of the optimizing backend (iter1/optimization-001-go/opt.go, with the meaning of this IR: an
+# SSA optimizations of the optimizing backend (with the meaning of this IR: an
 # integer operation computes on 64-bit images and makes the result canonical for its kind). Constant folding and
 # algebraic simplification of integer operations, branches on constants, value numbering over the dominator tree,
 # loop-invariant code motion and the joining of blocks. Floating-point values are never folded or reassociated.
