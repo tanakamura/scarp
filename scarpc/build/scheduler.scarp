@@ -482,15 +482,11 @@ pub R BodyJob:
 	unknown: Table
 	references: Table
 	expansions: Vec[*VFunction]
-	deps: Table
+	reads: Table
 	cached: bool
 	cached_bytes: Str
 	blob: Str
 	record: *CacheRecord
-
-# function_key names a function in the task record: its module path and name.
-pub F function_key(mem: *Arena, f: *VFunction) -> Str:
-	ret str_cat3(mem, vmodule_path(mem, f.owner), "::", f.name)
 
 # ParseJob is the reading and parsing of one file, by a Parse task ahead of the load (structure_task).
 # directory is its module's directory, from which its mod and source directives name their files.
@@ -501,8 +497,7 @@ pub R ParseJob:
 	source: *VSource
 	tree: *CompilationUnit
 	error: Err
-	diagnostics: Vec[Diagnostic]
-	broken: Table
+	report: Report
 	taken: bool
 
 # parse_request makes a Parse task for the file at path, unless one was made for it, and makes the
@@ -553,14 +548,10 @@ pub F parse_task(w: *Worker, job: *ParseJob):
 	if w.parse_program == null:
 		w.parse_program = vafragment_context(w.lasting, job.build.program)
 	let p = w.parse_program
-	p.diagnostics = vec_new(w.lasting, cvt(isize, sizeof(Diagnostic)))
+	p.report = report_new(w.lasting)
 	p.silent = 0
-	p.diagnostic_expected = str_empty()
-	p.diagnostic_actual = str_empty()
-	p.broken = table_new(w.lasting, 1, 16, 1)
 	job.error = load_file(p, job.path, &job.source, &job.tree)
-	job.diagnostics = p.diagnostics
-	job.broken = p.broken
+	job.report = p.report
 	if job.tree == null:
 		ret
 	let k: isize = 0
@@ -583,17 +574,18 @@ pub F parsed_load(loader: *Loader, path: Str, source_out: **VSource, tree_out: *
 	let job = parse_take(ptrcast(*BuildJob, loader.data), path)
 	if job == null:
 		ret load_file(loader.context, path, source_out, tree_out)
+	let into = &loader.context.report
 	let k: isize = 0
-	while k < job.diagnostics.len:
-		let dg = job.diagnostics.data[k]
+	while k < job.report.diagnostics.len:
+		let dg = job.report.diagnostics.data[k]
 		k = k + 1
-		loader.context.diagnostic_expected = dg.expected
-		loader.context.diagnostic_actual = dg.actual
-		vd_add(loader.context, dg.token, dg.code, dg.message)
-	# The names of the declarations its parse could not read (vbroken).
+		into.expected = dg.expected
+		into.actual = dg.actual
+		report_add(into, dg.token, dg.code, dg.message)
+	# The names of the declarations its parse could not read (report_broken).
 	let b: isize = 0
-	while b < job.broken.count:
-		vbroken(loader.context, *ptrcast(*Str, offset(job.broken.keys, b * job.broken.keysize)))
+	while b < job.report.broken.count:
+		report_broken(into, *ptrcast(*Str, offset(job.report.broken.keys, b * job.report.broken.keysize)))
 		b = b + 1
 	*source_out = job.source
 	*tree_out = job.tree
@@ -643,12 +635,10 @@ pub F resolve_task(w: *Worker, job: *BuildJob):
 # signatures_task resolves the signatures of a range of functions (vresolve_functions) in a context of its own.
 pub F signatures_task(w: *Worker, job: *SigJob):
 	let p = vafragment_context(w.lasting, job.build.program)
-	p.diagnostics = vec_new(w.lasting, cvt(isize, sizeof(Diagnostic)))
+	report_restart(w.lasting, &p.report)
 	p.silent = 0
 	p.unknown = table_new(w.lasting, 1, 16, cvt(isize, sizeof(Pair)))
 	p.references = table_new(w.lasting, 0, 8, 8)
-	p.diagnostic_expected = str_empty()
-	p.diagnostic_actual = str_empty()
 	p.spans = null
 	job.error = vresolve_functions(p, job.from, job.to)
 	# With the cache, each function's body fingerprint once, here (a Body's record and the comparisons read it).
@@ -658,7 +648,7 @@ pub F signatures_task(w: *Worker, job: *SigJob):
 			let f = p.functions.data[i]
 			i = i + 1
 			f.body_fp = function_body_fp(w.lasting, f)
-	job.diagnostics = p.diagnostics
+	job.diagnostics = p.report.diagnostics
 	job.unknown = p.unknown
 	job.references = p.references
 	job.silent = p.silent
@@ -774,8 +764,8 @@ pub F sources_task(w: *Worker, job: *BuildJob):
 
 # frontend_sources_checked reports whether the build compared the sources (sources_task); then
 # frontend_build's result is SourceChanged when one changed.
-pub F frontend_sources_checked(p: *VProgram) -> bool:
-	ret p.build != null && p.build.sources_checked
+pub F frontend_sources_checked(build: *BuildJob) -> bool:
+	ret build != null && build.sources_checked
 
 # cache_open reads the saved records and makes the fingerprints of the program now (CacheState).
 pub F cache_open(job: *BuildJob) -> *CacheState:
@@ -831,26 +821,24 @@ pub F body_task(w: *Worker, job: *BodyJob):
 	if w.program == null:
 		w.program = vafragment_context(w.lasting, build.program)
 	let p = w.program
-	p.diagnostics = vec_new(w.lasting, cvt(isize, sizeof(Diagnostic)))
+	report_restart(w.lasting, &p.report)
 	p.silent = 0
 	p.unknown = table_new(w.lasting, 1, 16, cvt(isize, sizeof(Pair)))
 	p.references = table_new(w.lasting, 0, 8, 8)
 	p.inline_expansions = vec_new(w.lasting, cvt(isize, sizeof(*VFunction)))
-	p.diagnostic_expected = str_empty()
-	p.diagnostic_actual = str_empty()
 	# The marks of the function's nodes go to its fragment, which Merge gives back; without a fragment, they go
 	# when the Body ends.
 	p.visited = heap_table_new(0, 8, 1)
 	p.fates = heap_table_new(0, 8, 16)
 	let function = job.function
-	p.deps = null
+	p.reads = null
 	# A green function takes its saved fragment instead of its check and code (--verify-cache does both
 	# and compares them).
 	if build.cache != null && body_cached(w, build, job):
-		p.diagnostics = vec_new(w.lasting, cvt(isize, sizeof(Diagnostic)))
+		report_restart(w.lasting, &p.report)
 		w.node.note = "green"
 		if !build.verify_cache:
-			job.diagnostics = p.diagnostics
+			job.diagnostics = p.report.diagnostics
 			table_free(&p.visited)
 			table_free(&p.fates)
 			ret
@@ -858,10 +846,10 @@ pub F body_task(w: *Worker, job: *BodyJob):
 	if build.cache != null && !job.cached:
 		w.node.note = "red"
 	if build.cache != null:
-		job.deps = table_new(w.lasting, 1, 16, cvt(isize, sizeof(Fp)))
-		p.deps = &job.deps
-		cache_note(p, "types", build.cache.types_fp)
-		cache_note(p, str_cat(w.lasting, "self|", function_key(w.lasting, function)), function.body_fp)
+		job.reads = table_new(w.lasting, 1, 16, cvt(isize, sizeof(Fp)))
+		p.reads = &job.reads
+		note_read(p, "types", build.cache.types_fp)
+		note_read(p, str_cat(w.lasting, "self|", function_key(w.lasting, function)), function.body_fp)
 	if w.node.spans.arena == null:
 		w.node.spans = vec_new(w.lasting, cvt(isize, sizeof(TaskSpan)))
 	p.spans = &w.node.spans
@@ -869,7 +857,7 @@ pub F body_task(w: *Worker, job: *BodyJob):
 	span_mark(p, "check", w.node.start)
 	job.checked = true
 	job.error = e
-	if !build.check_only && !err_is(e) && p.diagnostics.len == 0 && p.silent == 0:
+	if !build.check_only && !err_is(e) && p.report.diagnostics.len == 0 && p.silent == 0:
 		# --verify-cache: the saved fragment was read into the same place; its bytes are compared, it goes.
 		fragment_free(p, offset(build.fragments, job.index))
 		vafragment(p, function, offset(build.fragments, job.index))
@@ -881,8 +869,8 @@ pub F body_task(w: *Worker, job: *BodyJob):
 			if job.cached && !str_eq(bytes, job.cached_bytes):
 				job.error = str_cat3(w.lasting, "the cache record of ", function_key(w.lasting, function), " misses a dependency: its saved fragment differs (--verify-cache)")
 			job.blob = cache_put_blob(w.lasting, build.cache.dir, bytes, w.id)
-	p.deps = null
-	job.diagnostics = p.diagnostics
+	p.reads = null
+	job.diagnostics = p.report.diagnostics
 	job.silent = p.silent
 	job.unknown = p.unknown
 	job.references = p.references
@@ -934,11 +922,11 @@ pub F merge_part(p: *VProgram, diagnostics: *Vec[Diagnostic], unknown: *Table, r
 		d = d + 1
 		if flag_get_of(&dropped, &local):
 			continue
-		let at = p.diagnostics.len
-		p.diagnostic_expected = dg.expected
-		p.diagnostic_actual = dg.actual
-		vd_add(p, dg.token, dg.code, dg.message)
-		if p.diagnostics.len > at:
+		let at = p.report.diagnostics.len
+		p.report.expected = dg.expected
+		p.report.actual = dg.actual
+		report_add(&p.report, dg.token, dg.code, dg.message)
+		if p.report.diagnostics.len > at:
 			tab_put_of(&placed, &local, ptrcast(*u8, &at))
 	k = 0
 	while k < unknown.count:
@@ -961,8 +949,8 @@ pub F merge_unknown_counts(p: *VProgram):
 		let key = *ptrcast(*Str, offset(p.unknown.keys, u * p.unknown.keysize))
 		let pair = ptrcast(*Pair, offset(p.unknown.vals, u * p.unknown.valsize))
 		u = u + 1
-		if pair.b > 1 && pair.a < p.diagnostics.len:
-			let dg = &p.diagnostics.data[pair.a]
+		if pair.b > 1 && pair.a < p.report.diagnostics.len:
+			let dg = &p.report.diagnostics.data[pair.a]
 			dg.message = str_cat3(p.lasting, key, ", used ", str_cat(p.lasting, itoa(p.lasting, pair.b), " times [SPEC-symbol-namespaces]"))
 	ret
 
@@ -977,7 +965,7 @@ pub F cache_save_graph(mem: *Arena, job: *BuildJob):
 		let body = offset(job.bodies, i)
 		i = i + 1
 		if body.checked && body.generated && body.diagnostics.len == 0 && body.silent == 0 && slen(body.blob) > 0:
-			cache_record_text(mem, &b, function_key(mem, body.function), body.blob, &body.deps)
+			cache_record_text(mem, &b, function_key(mem, body.function), body.blob, &body.reads)
 		elif body.cached && body.record != null:
 			# A record that still holds is written as it was read.
 			buf_str(&b, body.record.text)
@@ -1005,7 +993,7 @@ pub F merge_steps(w: *Worker, job: *BuildJob):
 			job.error = body.error
 	merge_diagnostics(job)
 	let t = span_mark(p, "merge.diagnostics", w.node.start)
-	if err_is(job.error) || p.diagnostics.len != 0 || job.check_only:
+	if err_is(job.error) || p.report.diagnostics.len != 0 || job.check_only:
 		ret
 	# The expansions of each Body after those of the earlier ones (vamerge renumbers their origins).
 	i = 0
@@ -1043,16 +1031,16 @@ pub F merge_steps(w: *Worker, job: *BuildJob):
 # files, Structure loads the program, Resolve gives it names, types and layouts, Plan makes the Body of each
 # function (its check, and its code unless check_only) and the Merge, on jobs threads (0: the processors).
 # With cache_dir, a function whose saved record holds takes its saved fragment (cache.scarp); verify_cache
-# runs its Body too and fails when the fragments differ. An error other than a diagnostic stops the build and is the result. Diagnostics are in p.diagnostics;
+# runs its Body too and fails when the fragments differ. An error other than a diagnostic stops the build and is the result. Diagnostics are in p.report.diagnostics;
 # without any, out_object or out_assembly holds the output, unless check_only. seed orders the ready tasks
-# (--schedule-seed, 0: by estimate). With p.for_link there is no object: backend_link takes the merged program.
-pub F frontend_build(p: *VProgram, entry: Str, jobs: isize, seed: u64, check_only: bool, assembly_only: bool, verify_debug: bool, cache_dir: Str, verify_cache: bool, out_object: *Buf, out_assembly: *Str) -> Err:
+# (--schedule-seed, 0: by estimate). With p.for_link there is no
+# object: backend_link takes the merged program. out_build is the build, for its log and to give it back (frontend_free).
+pub F frontend_build(p: *VProgram, entry: Str, jobs: isize, seed: u64, check_only: bool, assembly_only: bool, verify_debug: bool, cache_dir: Str, verify_cache: bool, out_build: **BuildJob, out_object: *Buf, out_assembly: *Str) -> Err:
 	# Only --verify-debug reads the debug view of a build (scarpc debug makes its own, codegen_debug).
 	p.no_debug_view = !verify_debug
 	p.no_text_view = !verify_debug && !assembly_only
 	p.no_references = true
 	let s = sched_new(p.lasting, sched_jobs(jobs), seed)
-	p.scheduler = s
 	let job = ptrcast(*BuildJob, arena_alloc(p.lasting, sizeof(BuildJob)))
 	job.program = p
 	job.scheduler = s
@@ -1061,7 +1049,7 @@ pub F frontend_build(p: *VProgram, entry: Str, jobs: isize, seed: u64, check_onl
 	job.parse_arena = arena_new(MEM_SHARED)
 	job.parsed = table_new(job.parse_arena, 1, 16, 8)
 	mutex_init(&job.parsed_lock)
-	p.build = job
+	*out_build = job
 	job.check_only = check_only
 	job.assembly_only = assembly_only
 	job.verify_debug = verify_debug
@@ -1098,16 +1086,16 @@ pub F frontend_build(p: *VProgram, entry: Str, jobs: isize, seed: u64, check_onl
 		ret "SourceChanged"
 	ret job.error
 
-# frontend_free gives back what the build of p (frontend_build) holds beyond p's own arena: the arenas of its
+# frontend_free gives back what a build (frontend_build) holds beyond its program's own arena: the arenas of its
 # workers, of their programs' code and of the scheduler. The caller does it once it has used the diagnostics and
 # the output, which point into them.
-pub F frontend_free(p: *VProgram):
-	let s = p.scheduler
-	if s == null:
+pub F frontend_free(build: *BuildJob):
+	if build == null:
 		ret
+	let p = build.program
+	let s = build.scheduler
 	# The fragments first: their list is in the arena of the worker that ran the Plan.
-	let build = p.build
-	if build != null && build.fragments != null:
+	if build.fragments != null:
 		let f: isize = 0
 		while f < p.functions.len:
 			fragment_free(p, offset(build.fragments, f))
@@ -1121,9 +1109,6 @@ pub F frontend_free(p: *VProgram):
 		if w.parse_program != null:
 			arena_free(w.parse_program.arena)
 		arena_free(w.lasting)
-	if build != null:
-		arena_free(build.parse_arena)
+	arena_free(build.parse_arena)
 	arena_free(s.arena)
-	p.scheduler = null
-	p.build = null
 	ret

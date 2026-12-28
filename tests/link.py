@@ -446,6 +446,29 @@ def sysroot(t):
     p = t.driver('-v', '--sysroot', t.work/'root', HERE/'uses_libc.scarp', '-o', 'program', env={'PATH': '/none', 'HOME': str(t.work)})
     assert b'crtbegin' not in p.stderr and b' /usr/lib/' not in p.stderr, p.stderr
     assert result(t, t.work/'program')[0] == 5
+    assert b'no GCC under' in p.stderr, p.stderr
+
+
+@case
+def newest_gcc(t):
+    """The newest GCC is found in either directory that systems keep it in."""
+    lib = t.work/'root/usr/lib'
+    lib.mkdir(parents=True)
+    for name in ('Scrt1.o', 'crti.o', 'crtn.o', 'libc.so.6'):
+        (lib/name).write_bytes(b'\x7fELF')
+    (lib/'libc.so').write_text('GROUP ( /usr/lib/libc.so.6 )')
+    def gcc(place, version):
+        dir = t.work/'root/usr'/place/'gcc/x86_64-any-linux'/version
+        dir.mkdir(parents=True)
+        for name in ('crtbeginS.o', 'crtendS.o', 'libgcc.a'):
+            (dir/name).touch()
+        line = t.driver('-v', '--dry-run', '--sysroot', t.work/'root', 'x.o', '-o', 'x')
+        assert b'no GCC under' not in line.stderr
+        return next(w for w in line.stdout.decode().split() if w.endswith('crtbeginS.o'))
+    assert '/lib64/gcc/x86_64-any-linux/9/' in gcc('lib64', '9')
+    assert '/lib/gcc/x86_64-any-linux/10.2/' in gcc('lib', '10.2')
+    assert '/lib/gcc/x86_64-any-linux/10.2/' in gcc('lib64', '10')
+    assert '/lib64/gcc/x86_64-any-linux/11/' in gcc('lib64', '11')
 
 
 @case
@@ -678,6 +701,38 @@ int one=5; extern int two __attribute__((alias("one"))); int same(void){ return 
     t.run('./q', status=21)
     (t.work/'w.map').write_text('W1 { global: only; get; };')
     t.run('cc', '-shared', '-fPIC', '-x', 'c', '-', '-o', 'libw.so', '-Wl,--version-script=w.map', data=b'int only=5; int get(void){return only;}')
+    user = t.cc('w.c', '-fPIE', text='int get(void); __asm__(".symver mine, only@W1"); int main(void){ __asm__("movl $9, mine(%rip)"); return get(); }')
+    t.driver(user, '-L.', '-lw', '--rpath', t.work, '-o', 'r')
+    t.run('./r', status=9)
+
+
+@case
+def old_versions(t):
+    """Names in two versions: the default one without a version, the other when it is asked for."""
+    names = [f'f{i}' for i in range(12)]
+    (t.work/'v.map').write_text(f'V1 {{ global: {"; ".join(names)}; local: *; }}; V2 {{ global: {"; ".join(names)}; }} V1;')
+    # The old and the default version of a name stand in either order in the library's table.
+    both = [f'int {n}_1(void){{return 1;}} __asm__(".symver {n}_1, {n}@V1");' for n in names]
+    default = [f'int {n}_2(void){{return 2;}} __asm__(".symver {n}_2, {n}@@V2");' for n in names]
+    lines = [x for i, (a, b) in enumerate(zip(both, default)) for x in ((a, b) if i % 2 else (b, a))]
+    plain = ''.join(f'int {n}(void);' for n in names) + 'int main(void){ return ' + '+'.join(f'{n}()' for n in names) + '; }'
+    asked = ''.join(f'int {n}_old(void); __asm__(".symver {n}_old, {n}@V1");' for n in names) + 'int main(void){ return ' + '+'.join(f'{n}_old()' for n in names) + '; }'
+    plain, asked = t.cc('plain.c', '-fPIE', text=plain), t.cc('asked.c', '-fPIE', text=asked)
+    for style in ('sysv', 'gnu'):
+        t.run('cc', '-shared', '-fPIC', '-x', 'c', '-', '-o', f'lib{style}.so', f'-Wl,--hash-style={style},--version-script=v.map', data='\n'.join(lines).encode())
+        t.driver(plain, '-L.', f'-l{style}', '--rpath', t.work, '-o', 'p')
+        t.run('./p', status=24)
+        t.driver(asked, '-L.', f'-l{style}', '--rpath', t.work, '-o', 'q')
+        t.run('./q', status=12)
+
+
+@case
+def copy_of_old_version(t):
+    """The copy of data in a version that is not the default is the one the library itself uses."""
+    (t.work/'w.map').write_text('W1 { global: only; get; local: *; }; W2 { global: only; } W1;')
+    data = t.cc('data.c', '-fPIC', text='int a=5, b=6; __asm__(".symver a, only@W1"); __asm__(".symver b, only@@W2");')
+    code = t.cc('code.c', '-fPIC', text='extern int a; __asm__(".symver a, only@W1"); int get(void){return a;}')
+    t.run('cc', '-shared', data, code, '-o', 'libw.so', '-Wl,--version-script=w.map')
     user = t.cc('w.c', '-fPIE', text='int get(void); __asm__(".symver mine, only@W1"); int main(void){ __asm__("movl $9, mine(%rip)"); return get(); }')
     t.driver(user, '-L.', '-lw', '--rpath', t.work, '-o', 'r')
     t.run('./r', status=9)

@@ -41,7 +41,7 @@ driver は scarpc に置き換わる（`exec`）ので、診断と終了状態�
 Scrt1.o crti.o crtbeginS.o  <入力>  libgcc.a libgcc_s libc libgcc.a  crtendS.o crtn.o
 ```
 
-- `Scrt1.o` などがなければ誤り（C library の開発用 package が要る）。GCC の file は、あれば一番新しい版を使い、なければ並べない。
+- `Scrt1.o` などがなければ誤り（C library の開発用 package が要る）。GCC の file は、あれば一番新しい版を使い、なければ並べない（`-v` で、見つからなかったことを表示する）。
 - `libc.so` のような linker script は、書かれた file に開いて渡す。読むのは `INPUT`・`GROUP`・`AS_NEEDED` だけ。
 - musl を使うには `--crt-dir /usr/lib/musl/lib --dynamic-linker /lib/ld-musl-x86_64.so.1`。
 - `.scarp` は 1 つ。ほかの SCARP の program は、先に `scarpc -o` で object にして渡す。C++ の object には `-lstdc++ -lm` を付ける。

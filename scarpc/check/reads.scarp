@@ -1,0 +1,185 @@
+unit
+
+# What a Body reads: the check records every value outside the function that it depends on, as a key and the fingerprint
+# of the value, into VProgram.reads. The compile cache saves them, and takes a function's saved code while they hold
+# (build/cache.scarp, which reads the same keys back).
+
+# function_key names a function in the task record: its module path and name.
+pub F function_key(mem: *Arena, f: *VFunction) -> Str:
+	ret str_cat3(mem, vmodule_path(mem, f.owner), "::", f.name)
+
+# vaconstant_index is the index of a constant in the program's constant list.
+pub F vaconstant_index(context: *VProgram, constant: *VConstant) -> isize:
+	let i: isize = 0
+	while i < context.constants.len:
+		if context.constants.data[i] == constant:
+			ret i
+		i = i + 1
+	ret 0
+
+# fp_type writes a type: kinds, names with their modules, and the types it is made of; a record or an
+# enum by its identity only (its content is in cache_types_fp).
+pub F fp_type(mem: *Arena, b: *Buf, ty: *Type):
+	if ty == null:
+		buf_str(b, "?")
+		ret
+	buf_str(b, "(")
+	buf_str(b, itoa(mem, ty.kind))
+	buf_str(b, " ")
+	buf_str(b, ty.name)
+	if ty.owner != null:
+		buf_str(b, "@")
+		buf_str(b, vmodule_path(mem, ty.owner))
+	buf_str(b, " a")
+	buf_str(b, itoa(mem, ty.attributes))
+	if ty.array_count != null:
+		buf_str(b, " n")
+		buf_str(b, ty.array_count.data)
+	if ty.kind != TYPE_RECORD:
+		if ty.target != null && ty.target != ty:
+			buf_str(b, " ")
+			fp_type(mem, b, ty.target)
+		let i: isize = 0
+		while i < ty.parameters.len:
+			buf_str(b, " p")
+			fp_type(mem, b, ty.parameters.data[i])
+			i = i + 1
+		if ty.result != null:
+			buf_str(b, " r")
+			fp_type(mem, b, ty.result)
+	buf_str(b, ")")
+	ret
+
+pub F function_text(mem: *Arena, f: *VFunction) -> Str:
+	let b = buf_new(mem)
+	buf_str(&b, "F ")
+	buf_str(&b, function_key(mem, f))
+	buf_str(&b, " ")
+	buf_str(&b, f.label)
+	buf_str(&b, " e")
+	buf_str(&b, f.export_symbol)
+	buf_str(&b, " x")
+	buf_str(&b, f.extern_symbol)
+	buf_str(&b, " v")
+	buf_str(&b, itoa(mem, f.visible))
+	buf_str(&b, " i")
+	buf_str(&b, itoa(mem, f.id))
+	buf_str(&b, " a")
+	buf_str(&b, itoa(mem, f.attributes))
+	buf_str(&b, " tp")
+	buf_str(&b, itoa(mem, f.type_params.len))
+	buf_str(&b, " ")
+	fp_type(mem, &b, f.signature)
+	ret buf_text(&b)
+
+pub F constant_text(p: *VProgram, c: *VConstant) -> Str:
+	let b = buf_new(p.lasting)
+	buf_str(&b, "C ")
+	buf_str(&b, vmodule_path(p.lasting, c.owner))
+	buf_str(&b, "::")
+	buf_str(&b, c.name)
+	buf_str(&b, " v")
+	buf_str(&b, itoa(p.lasting, c.visible))
+	if c.untyped:
+		buf_str(&b, " untyped")
+	# A C without a type keeps its value as its literal only.
+	if c.initializer != null:
+		buf_str(&b, " =")
+		buf_str(&b, c.initializer.data)
+	buf_str(&b, " b")
+	buf_hex(&b, c.bits)
+	buf_str(&b, " i")
+	buf_str(&b, itoa(p.lasting, vaconstant_index(p, c)))
+	buf_str(&b, " ")
+	fp_type(p.lasting, &b, c.typ)
+	ret buf_text(&b)
+
+pub F external_text(p: *VProgram, v: *VExternalData) -> Str:
+	let b = buf_new(p.lasting)
+	buf_str(&b, "V ")
+	buf_str(&b, vmodule_path(p.lasting, v.owner))
+	buf_str(&b, "::")
+	buf_str(&b, v.name)
+	buf_str(&b, " v")
+	buf_str(&b, itoa(p.lasting, v.visible))
+	buf_str(&b, " s")
+	buf_str(&b, v.symbol)
+	if v.defined:
+		buf_str(&b, " defined")
+	if v.exported:
+		buf_str(&b, " exported")
+	if v.initializer != null:
+		buf_str(&b, " =")
+		buf_str(&b, v.initializer.data)
+	buf_str(&b, " b")
+	buf_hex(&b, v.bits)
+	let i: isize = 0
+	while i < p.external_data.len:
+		if p.external_data.data[i] == v:
+			buf_str(&b, " i")
+			buf_str(&b, itoa(p.lasting, i))
+		i = i + 1
+	buf_str(&b, " ")
+	fp_type(p.lasting, &b, v.typ)
+	ret buf_text(&b)
+
+# lookup_fp is the fingerprint of the outcome of a lookup (vhere): private, absent, or what it found.
+pub F lookup_fp(p: *VProgram, e: Err, found: *VDeclaration) -> Fp:
+	if err_is(e):
+		ret fp_of("private")
+	if found == null:
+		ret fp_of("absent")
+	if found.function != null:
+		ret fp_of(function_text(p.lasting, found.function))
+	if found.type_ref != null:
+		let b = buf_new(p.lasting)
+		buf_str(&b, "T ")
+		fp_type(p.lasting, &b, found.type_ref)
+		ret fp_of(buf_text(&b))
+	if found.value != null:
+		if found.value.constant != null:
+			ret fp_of(constant_text(p, found.value.constant))
+		if found.value.external_data != null:
+			ret fp_of(external_text(p, found.value.external_data))
+	if found.module != null:
+		ret fp_of(str_cat3(p.lasting, "M ", vmodule_path(p.lasting, found.module), str_cat(p.lasting, " v", itoa(p.lasting, found.module.visible))))
+	ret fp_of("unknown")
+
+pub F lookup_key(mem: *Arena, from: *VModule, owner: *VModule, space: isize, name: Str) -> Str:
+	let b = buf_new(mem)
+	buf_str(&b, "lookup|")
+	buf_str(&b, vmodule_path(mem, from))
+	buf_str(&b, "|")
+	buf_str(&b, vmodule_path(mem, owner))
+	buf_str(&b, "|")
+	buf_str(&b, itoa(mem, space))
+	buf_str(&b, "|")
+	buf_str(&b, name)
+	ret buf_text(&b)
+
+# note_read records that the Body checking in p read key with fingerprint fp; nothing when p records
+# nothing (no cache, or not in a Body).
+pub F note_read(p: *VProgram, key: Str, fp: Fp):
+	if p.reads == null:
+		ret
+	let value = fp
+	table_put_str(p.reads, key, ptrcast(*u8, &value))
+	ret
+
+# note_lookup records the outcome of a lookup (called by vhere).
+pub F note_lookup(p: *VProgram, from: *VModule, owner: *VModule, space: isize, name: Str, e: Err, found: *VDeclaration):
+	if p.reads == null:
+		ret
+	# A name looked up again finds what it found before: the first outcome is the one recorded.
+	let key = lookup_key(p.lasting, from, owner, space, name)
+	if table_get_str(p.reads, key) != null:
+		ret
+	note_read(p, key, lookup_fp(p, e, found))
+	ret
+
+# note_body records the body of a callee that the Body expands inline.
+pub F note_body(p: *VProgram, callee: *VFunction):
+	if p.reads == null:
+		ret
+	note_read(p, str_cat(p.lasting, "body|", function_key(p.lasting, callee)), callee.body_fp)
+	ret

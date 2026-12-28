@@ -1,0 +1,26 @@
+unit
+
+# A source, and the tokens that name places in it.
+
+pub R VSource:
+	path: Str
+	canonical: Str
+	data: Str
+	lazy: bool
+
+pub R Token:
+	kind: isize
+	data: Str
+	offset: isize
+	end: isize
+	source: *VSource
+
+pub C TOKEN_INTEGER: isize = 256
+pub C TOKEN_IDENTIFIER: isize = 257
+pub C TOKEN_STRING: isize = 259
+pub C TOKEN_FLOAT: isize = 260
+
+pub F vtoken_new(mem: *Arena, kind: isize, data: Str, offset: isize, source: *VSource) -> *Token:
+	let t = ptrcast(*Token, arena_alloc(mem, sizeof(Token)))
+	*t = Token{kind: kind, data: data, offset: offset, end: offset + slen(data), source: source}
+	ret t

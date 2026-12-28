@@ -4,6 +4,7 @@ unit main
 
 mod base
 mod target
+mod ast
 mod syntax
 mod check
 mod ir
@@ -68,9 +69,9 @@ use base::vec_push
 use target::target_default
 use target::target_find
 use target::target_names
-use check::Diagnostic
+use ast::Diagnostic
+use ast::VSource
 use check::VProgram
-use check::VSource
 use check::is_diag
 use check::path_clean
 use check::path_dir
@@ -86,6 +87,7 @@ use elf::file_is_archive
 use elf::file_is_elf
 use elf::map_file
 use backend::backend_link
+use build::BuildJob
 use build::frontend_build
 use build::frontend_format
 use build::frontend_free

@@ -54,7 +54,7 @@ def main():
         linked = subprocess.run(['cc', work/'scarpc.o', '-lm', '-o', work/'scarpc'], capture_output=True)
         assert linked.returncode == 0, linked.stderr.decode()
         for tool in (['refs', entry, 'vtype_new'], ['stmt', entry, 'scarpc/check/types.scarp:100'],
-                     ['fmt', ROOT/'scarpc/check/ast.scarp'],
+                     ['fmt', ROOT/'scarpc/check/program.scarp'],
                      ['debug', entry, 'locate', '--binary', work/'scarpc', '--function', 'vtype_new', '--offset', '8']):
             done = same_end(compiler, *tool)
             assert done.returncode == 0, (tool, done.stderr.decode(errors='replace')[-2000:])

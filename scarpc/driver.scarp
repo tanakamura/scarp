@@ -91,9 +91,13 @@ F main(argc: i32, argv: **u8) -> i32 export "main":
 
 # stop ends the driver with a message.
 F stop(mem: *Arena, message: Str) attr(noreturn):
+	say(mem, message)
+	exit(1)
+
+F say(mem: *Arena, message: Str):
 	let text = str_cat3(mem, "scarp-driver: ", message, "\n")
 	write(2, ptrcast(*const u8, text.data), text.len)
-	exit(1)
+	ret
 
 F put(d: *Driver, arg: Str):
 	if str_eq(arg, "--as-needed") || str_eq(arg, "--no-as-needed"):
@@ -168,6 +172,8 @@ F make_command(d: *Driver, rest: *Vec[Str]):
 	if slen(gcc) > 0:
 		vec_push(&d.dirs, &gcc)
 	system_dirs(d)
+	if d.verbose && slen(gcc) == 0 && !d.no_libc:
+		say(d.mem, str_cat3(d.mem, "no GCC under ", d.sysroot, "/usr/lib/gcc or /usr/lib64/gcc: its start files and libgcc are left out, which C and C++ objects may need"))
 	if d.no_libc:
 		d.static_only = true
 		put(d, "--emit=static-exe")

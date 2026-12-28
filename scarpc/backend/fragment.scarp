@@ -31,7 +31,7 @@ pub F vafragment(w: *VProgram, function: *VFunction, out: *CodeFragment):
 	if w.arena == null:
 		w.arena = arena_new(MEM_TASK)
 	let t = clock_ns()
-	let ir = ig_function(w.arena, w, function)
+	let ir = ig_function(w.arena, w, function, &backend_abi)
 	t = span_mark(w, "irgen", t)
 	ssa_optimize(ir)
 	span_mark(w, "optimize", t)

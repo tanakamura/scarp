@@ -1,21 +1,8 @@
 unit
 
-# Port of bootstrap/go/check/ast.go: Token, semantic Type, checked Node, Program and constants.
+# The checked program: semantic types, modules, declarations and checked nodes (Go: check/ast.go, whose tokens and numbers
+# are in ast/).
 # Go `int` is isize; `uint64` is u64; `string` is Str; maps are Table (base/common.scarp).
-
-pub R Diagnostic:
-	token: *Token
-	code: isize
-	message: Str
-	expected: Str
-	actual: Str
-
-pub R Token:
-	kind: isize
-	data: Str
-	offset: isize
-	end: isize
-	source: *VSource
 
 # private marks a type a Body made from its syntax (vresolve_syntax_type), or a function's parameter or result type:
 # its thread resolves it without the type lock, as no other thread sees it before.
@@ -110,17 +97,22 @@ pub R TaskSpan:
 	start: u64
 	end: u64
 
-# VProgram is one program being compiled, for target; backend is what the target's backend keeps in it
-# (backend_state). inline_expansions lists the expansions by inline_id - 1
-# (SPEC-attribute-inline). lasting is the arena of what it makes that lasts the build. Each worker has its own
-# copy of the program, whose lasting is the worker's; the tasks of the program itself, which run one after the
-# other, take its arena on their thread (arena_adopt). arena is the arena of the code of one function, given back
-# when its fragment is made. spans takes the phases of the task the program's worker runs (span_mark); null outside
-# a Body. no_debug_view: no visited marks and fates are kept (a build whose debug view nobody reads); no_text_view: a
-# fragment keeps no instructions and lines once laid out, and the merge makes no program instructions (a build that
-# writes only the object); parsed_dir: where the compile cache marks the sources read whole without an error (a
-# source marked is read lazily, VSource.lazy; empty: none); types_private: the types vtype_of makes are private (vresolve_syntax_type); for_link: the merge places the program for backend_link, which writes the executable; no_references: no references of names to declarations are kept (only scarpc refs reads
-# them, from its own check).
+# VProgram is one program being compiled, for target. Each worker has its own copy of it, whose lasting is the worker's;
+# the tasks of the program itself, which run one after the other, take its arena on their thread (arena_adopt).
+#
+# The memory: lasting is the arena of what lasts the build; arena that of the code of one function, given back when its
+# fragment is made.
+#
+# What the build asks for: no_debug_view keeps no visited marks and fates (nobody reads the debug view); no_text_view
+# keeps no instructions and lines of a fragment once laid out, and the merge makes no program instructions (only the
+# object is written); no_references keeps no references of names to declarations (only scarpc refs reads them, from its
+# own check); for_link makes the merge place the program for backend_link, which writes the executable; types_private
+# makes the types of vtype_of private (vresolve_syntax_type); parsed_dir is where the compile cache marks the sources
+# read whole without an error, which are then read lazily (VSource.lazy; empty: none).
+#
+# The rest: backend is what the target's backend keeps (backend_state); spans takes the phases of the task the worker
+# runs (span_mark), null outside a Body; inline_expansions lists the expansions by inline_id - 1
+# (SPEC-attribute-inline); reads takes what a Body reads, for the compile cache (reads.scarp), null without one.
 pub R VProgram:
 	target: *Target
 	backend: *void
@@ -142,13 +134,10 @@ pub R VProgram:
 	current_function: *VFunction
 	primitives: Vec[*Type]
 	external_data: Vec[*VExternalData]
-	diagnostics: Vec[Diagnostic]
-	broken: Table
+	report: Report
 	unknown: Table
 	references: Table
 	silent: isize
-	diagnostic_expected: Str
-	diagnostic_actual: Str
 	visited: Table
 	fates: Table
 	scope_serial: isize
@@ -156,16 +145,8 @@ pub R VProgram:
 	arena: *Arena
 	lasting: *Arena
 	defined_data: isize
-	scheduler: *Scheduler
-	build: *BuildJob
 	defined: Table
-	deps: *Table
-
-pub R VSource:
-	path: Str
-	canonical: Str
-	data: Str
-	lazy: bool
+	reads: *Table
 
 # VConstant is a constant. untyped is a C without a type (its value is the integer literal initializer);
 # scope is the static_if branch that declares it (0 outside every branch) (SPEC-static-if).
@@ -432,39 +413,8 @@ pub R NFence:
 	head: Node
 	operator: isize
 
-pub C TOKEN_INTEGER: isize = 256
-pub C TOKEN_IDENTIFIER: isize = 257
-pub C TOKEN_STRING: isize = 259
-pub C TOKEN_FLOAT: isize = 260
-
 pub C VDECL_CONSTANT: isize = 0
 pub C VDECL_EXTERNAL_DATA: isize = 1
-
-
-pub C TYPE_VOID: isize = 0
-pub C TYPE_BOOL: isize = 1
-pub C TYPE_I8: isize = 2
-pub C TYPE_U8: isize = 3
-pub C TYPE_I16: isize = 4
-pub C TYPE_U16: isize = 5
-pub C TYPE_I32: isize = 6
-pub C TYPE_U32: isize = 7
-pub C TYPE_I64: isize = 8
-pub C TYPE_U64: isize = 9
-pub C TYPE_F64: isize = 10
-pub C TYPE_PTR: isize = 11
-pub C TYPE_RECORD: isize = 12
-pub C TYPE_ARRAY: isize = 13
-pub C TYPE_FORWARD_RECORD: isize = 14
-pub C TYPE_FUNCTION: isize = 15
-pub C TYPE_NAMED: isize = 16
-pub C TYPE_ALIAS: isize = 17
-pub C TYPE_F32: isize = 19
-pub C TYPE_SLICE: isize = 20
-pub C TYPE_CONST: isize = 21
-pub C TYPE_VIEW: isize = 22
-pub C TYPE_STORAGE: isize = 23
-pub C TYPE_NAT: isize = 24
 
 pub C VLINK_EXPORT: isize = 0
 pub C VLINK_EXTERN: isize = 1
@@ -509,35 +459,9 @@ pub C NODE_INLINE: isize = 36
 # NODE_FENCE is rmb, wmb or mb (NFence).
 pub C NODE_FENCE: isize = 37
 
-pub C FENCE_READ: isize = 0
-pub C FENCE_WRITE: isize = 1
-pub C FENCE_FULL: isize = 2
-
 # FN_VARIADIC is the function-type attribute of a fn type or an extern F ending in ... (SPEC-call-variadic). It is
 # part of the type: a function pointer with ... differs from one without it.
 pub C FN_VARIADIC: isize = 8
-
-pub C OP_ADD: isize = 0
-pub C OP_SUB: isize = 1
-pub C OP_MUL: isize = 2
-pub C OP_DIV: isize = 3
-pub C OP_REM: isize = 4
-pub C OP_AND: isize = 5
-pub C OP_OR: isize = 6
-pub C OP_XOR: isize = 7
-pub C OP_SHL: isize = 8
-pub C OP_SHR: isize = 9
-pub C OP_NEG: isize = 10
-pub C OP_NOT: isize = 11
-pub C OP_EQ: isize = 12
-pub C OP_NE: isize = 13
-pub C OP_LT: isize = 14
-pub C OP_LE: isize = 15
-pub C OP_GT: isize = 16
-pub C OP_GE: isize = 17
-pub C OP_LAND: isize = 18
-pub C OP_LOR: isize = 19
-pub C OP_LNOT: isize = 20
 
 # unqualified (SPEC-types-const): strip outer const.
 pub F unqualified(ty: *Type) -> *Type:

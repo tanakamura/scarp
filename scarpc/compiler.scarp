@@ -113,8 +113,8 @@ F ensure_not_input_alias(program: *VProgram, output: Str) -> Err:
 
 # verify_source_snapshot checks that every source is still the text the program was built from, unless the
 # build did (frontend_sources_checked).
-F verify_source_snapshot(program: *VProgram) -> Err:
-	if frontend_sources_checked(program) || vsources_unchanged(program.lasting, program):
+F verify_source_snapshot(program: *VProgram, build: *BuildJob) -> Err:
+	if frontend_sources_checked(build) || vsources_unchanged(program.lasting, program):
 		ret err_none()
 	ret "SourceChanged"
 
@@ -238,8 +238,8 @@ F trim_nul(s: Str) -> Str:
 F diagnostics_plain(program: *VProgram, source: *VSource) -> Str:
 	let out = buf_new(program.lasting)
 	let i: isize = 0
-	while i < program.diagnostics.len:
-		let d = &program.diagnostics.data[i]
+	while i < program.report.diagnostics.len:
+		let d = &program.report.diagnostics.data[i]
 		i = i + 1
 		let code = str_cat(program.lasting, "E", pad_zero4(program.lasting, d.code))
 		let expected = trim_nul(d.expected)
@@ -281,8 +281,8 @@ F diagnostics_json(program: *VProgram, source: *VSource) -> Str:
 	let b = buf_new(program.lasting)
 	buf_str(&b, "{\"version\":1,\"diagnostics\":[")
 	let i: isize = 0
-	while i < program.diagnostics.len:
-		let d = &program.diagnostics.data[i]
+	while i < program.report.diagnostics.len:
+		let d = &program.report.diagnostics.data[i]
 		if i > 0:
 			buf_str(&b, ",")
 		let loc = diagnostic_location(d, source)
@@ -345,15 +345,14 @@ F parse_u16(text: Str, out: *u64) -> Err:
 
 # write_trace writes --trace: the compile as one span and the scheduler's tasks on their workers' tracks, in the
 # Chrome trace format (microseconds).
-F write_trace(program: *VProgram, path: Str, start: u64, end: u64) -> Err:
+F write_trace(program: *VProgram, build: *BuildJob, path: Str, start: u64, end: u64) -> Err:
 	let b = buf_new(program.lasting)
 	buf_str(&b, "{\"traceEvents\":[{\"name\":\"compile\",\"ph\":\"X\",\"pid\":1,\"tid\":0,\"ts\":")
 	buf_uint(&b, start / 1000)
 	buf_str(&b, ",\"dur\":")
 	buf_uint(&b, (end - start) / 1000)
 	buf_str(&b, "}")
-	if program.scheduler != null:
-		sched_trace_events(program.lasting, program.scheduler, &b)
+	sched_trace_events(program.lasting, build.scheduler, &b)
 	buf_str(&b, "]}\n")
 	ret write_output(program.lasting, path, buf_text(&b), false)
 
@@ -377,7 +376,7 @@ F format_sources(mem: *Arena, paths: Vec[Str], out_code: *isize) -> Err:
 		let e3 = frontend_format(program, source, &text)
 		if err_is(e3) && !is_diag(e3):
 			ret e3
-		if program.diagnostics.len != 0:
+		if program.report.diagnostics.len != 0:
 			write_all(2, str_cat(mem, diagnostics_json(program, source), "\n"))
 			*out_code = 1
 			ret err_none()
@@ -634,27 +633,29 @@ F run(mem: *Arena, args: Vec[Str], out_code: *isize) -> Err:
 	if err_is(e0):
 		ret e0
 	program.for_link = links
-	let e = run_program(mem, program, &opt, start, &object, out_code)
+	let build: *BuildJob = null
+	let e = run_program(mem, program, &opt, start, &build, &object, out_code)
 	# The diagnostics and the output point into the build's arenas: they go once both are written, when the
 	# memory is checked (the process's exit gives it back faster).
 	if mem_gives_back():
 		buf_free(&object)
-		frontend_free(program)
+		frontend_free(build)
 	ret e
 
 # run_program builds the program of opt.entry, prints its diagnostics and writes its output (run). The whole
 # compile runs as tasks on the scheduler (frontend_build): Parse, Structure, Resolve, Plan, the Body of each
 # function (its check, and its code unless check) and Merge.
-F run_program(mem: *Arena, program: *VProgram, options: *Options, start: u64, object: *Buf, out_code: *isize) -> Err:
+F run_program(mem: *Arena, program: *VProgram, options: *Options, start: u64, build_out: **BuildJob, object: *Buf, out_code: *isize) -> Err:
 	let opt = *options
 	let assembly = str_empty()
 	let cache_dir = str_empty()
 	if !opt.no_cache:
 		cache_dir = default_cache_dir(mem, opt.cache_dir)
 	let e3 = frontend_build(program, opt.entry, opt.jobs, opt.schedule_seed, opt.check_only, opt.assembly_only, opt.verify_debug,
-		cache_dir, opt.verify_cache, object, &assembly)
+		cache_dir, opt.verify_cache, build_out, object, &assembly)
+	let build = *build_out
 	if slen(opt.task_log) > 0:
-		let el = write_output(mem, opt.task_log, sched_log(mem, program.scheduler), false)
+		let el = write_output(mem, opt.task_log, sched_log(mem, build.scheduler), false)
 		if err_is(el):
 			ret el
 	if err_is(e3) && !is_diag(e3):
@@ -662,10 +663,10 @@ F run_program(mem: *Arena, program: *VProgram, options: *Options, start: u64, ob
 	let source = program.sources.data[0]
 	# The sources must still be the text the program was built from: the build compared them once its Bodies
 	# ended (SourceChanged from frontend_build); a build that stopped before has them compared here.
-	let e4 = verify_source_snapshot(program)
+	let e4 = verify_source_snapshot(program, build)
 	if err_is(e4):
 		ret e4
-	if program.diagnostics.len != 0:
+	if program.report.diagnostics.len != 0:
 		if opt.plain:
 			write_all(2, diagnostics_plain(program, source))
 		else:
@@ -702,7 +703,7 @@ F run_program(mem: *Arena, program: *VProgram, options: *Options, start: u64, ob
 		if err_is(ei):
 			ret ei
 	if slen(opt.trace) > 0:
-		let ej = write_trace(program, opt.trace, start, now_ns())
+		let ej = write_trace(program, build, opt.trace, start, now_ns())
 		if err_is(ej):
 			ret ej
 	if opt.stats:

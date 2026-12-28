@@ -51,10 +51,10 @@ use super::super::base::vec_new
 use super::super::base::vec_push
 use super::super::base::vec_push_isize
 use super::super::target::Target
+use super::super::ast::TYPE_ARRAY
+use super::super::ast::TYPE_STORAGE
+use super::super::ast::TYPE_VOID
 use super::super::check::FN_VARIADIC
-use super::super::check::TYPE_ARRAY
-use super::super::check::TYPE_STORAGE
-use super::super::check::TYPE_VOID
 use super::super::check::Type
 use super::super::check::VExternalData
 use super::super::check::VFunction

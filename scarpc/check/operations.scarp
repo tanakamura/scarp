@@ -321,9 +321,9 @@ pub F vwiden(fc: *VCheckContext, node: *Node, from: *Type, kind: isize, token: *
 pub F vindex_operand(fc: *VCheckContext, e: AstExpr, pointer: bool, out: **Node) -> Err:
 	let context = fc.program
 	let token = expr_token(e)
-	let target = usize_kind(context)
+	let target = usize_kind(context.target)
 	if pointer:
-		target = isize_kind(context)
+		target = isize_kind(context.target)
 	let folded = zero(I128)
 	let is_const = false
 	let ce = vconst_int(fc, e, &folded, &is_const)
@@ -350,11 +350,11 @@ pub F vindex_operand(fc: *VCheckContext, e: AstExpr, pointer: bool, out: **Node)
 		ret vwiden(fc, node, ty, vsize_kind(context, ty.kind), token, out)
 	if signedp(ty.kind):
 		ret vwiden(fc, node, ty, target, token, out)
-	let w1 = vwiden(fc, node, ty, usize_kind(context), token, &widened)
+	let w1 = vwiden(fc, node, ty, usize_kind(context.target), token, &widened)
 	if err_is(w1):
 		*out = widened
 		ret w1
-	ret vwiden(fc, widened, vprim(context, usize_kind(context)), target, token, out)
+	ret vwiden(fc, widened, vprim(context, usize_kind(context.target)), target, token, out)
 
 # vcheck_cvt converts between numeric types; the source type is the operand's.
 # SPEC-expression-integers, SPEC-float-conversions.
@@ -421,7 +421,7 @@ pub F vcheck_cvt(fc: *VCheckContext, e: *Cvt, out: **Node) -> Err:
 			ret et2
 	if source.kind == TYPE_PTR:
 		# A pointer's address, as usize (SPEC-memory-pointers).
-		if kind != usize_kind(context):
+		if kind != usize_kind(context.target):
 			*out = null
 			ret vf_fail(context, token, 501, "a pointer converts only to usize [SPEC-memory-pointers]")
 	elif !vnumeric_type(source.kind):
@@ -625,9 +625,9 @@ pub F vcheck_binary(fc: *VCheckContext, e: *Binary, out: **Node) -> Err:
 			if !lok:
 				*out = null
 				ret vf_fail(context, token, 205, "the shifted operand needs a type [iter2 operators]")
-			lt = vprim(context, usize_kind(context))
+			lt = vprim(context, usize_kind(context.target))
 			if i128_sign(l) < 0:
-				lt = vprim(context, isize_kind(context))
+				lt = vprim(context, isize_kind(context.target))
 		err = vcheck_expr(fc, e.lhs, lt, &left)
 		if err_is(err):
 			*out = null
@@ -635,7 +635,7 @@ pub F vcheck_binary(fc: *VCheckContext, e: *Binary, out: **Node) -> Err:
 	if r_untyped:
 		rt = lt
 		if shift:
-			rt = vprim(context, usize_kind(context))
+			rt = vprim(context, usize_kind(context.target))
 		err = vcheck_expr(fc, e.rhs, rt, &right)
 		if err_is(err):
 			*out = null
@@ -673,8 +673,8 @@ pub F vcheck_binary(fc: *VCheckContext, e: *Binary, out: **Node) -> Err:
 				*out = null
 				ret vd_constraint(context, expr_token(e.rhs), "unsigned shift count", right.type_ref, "iter2 operators: shift")
 		elif signedp(lk) != signedp(rk):
-			context.diagnostic_expected = vd_type_name(fc.program.lasting, lt)
-			context.diagnostic_actual = vd_type_name(fc.program.lasting, rt)
+			context.report.expected = vd_type_name(fc.program.lasting, lt)
+			context.report.actual = vd_type_name(fc.program.lasting, rt)
 			*out = null
 			ret vf_fail(context, token, 501, "integer operands differ in signedness; convert one with cvt [iter2 operators]")
 		# The widest of the size type and the operands' (operators.md): a shift takes the shifted operand's alone, and
@@ -702,8 +702,8 @@ pub F vcheck_binary(fc: *VCheckContext, e: *Binary, out: **Node) -> Err:
 		ret err_none()
 	if vfloat_type(lk) || vfloat_type(rk):
 		if lk != rk:
-			context.diagnostic_expected = vd_type_name(fc.program.lasting, lt)
-			context.diagnostic_actual = vd_type_name(fc.program.lasting, rt)
+			context.report.expected = vd_type_name(fc.program.lasting, lt)
+			context.report.actual = vd_type_name(fc.program.lasting, rt)
 			*out = null
 			ret vf_fail(context, token, 501, "float operands must have the same type [iter2 operators]")
 		if op == OP_REM || (op >= OP_AND && op <= OP_SHR):
@@ -806,7 +806,7 @@ pub F venum_tag(fc: *VCheckContext, value: *Node, ty: *Type, token: *Token, out_
 		*out_ty = null
 		ret re
 	*out_node = read_node
-	*out_ty = vprim(context, usize_kind(context))
+	*out_ty = vprim(context, usize_kind(context.target))
 	ret err_none()
 
 pub F vinteger_kind(kind: isize) -> bool:
@@ -818,5 +818,5 @@ pub F vsize_kind(context: *VProgram, kind: isize) -> isize:
 	if width(kind) > context.target.pointer_size:
 		ret kind
 	if signedp(kind):
-		ret isize_kind(context)
-	ret usize_kind(context)
+		ret isize_kind(context.target)
+	ret usize_kind(context.target)

@@ -617,3 +617,69 @@ pub F expr_token(e: AstExpr) -> *Token:
 		case AstExpr::TUPLE_LIT(x):
 			ret x.token
 	ret null
+
+pub F ast_type_is_nil(t: AstType) -> bool:
+	match t:
+		case AstType::NIL:
+			ret true
+		else:
+			ret false
+	ret false
+
+pub F stmt_is_comment(s: AstStmt) -> bool:
+	match s:
+		case AstStmt::COMMENT(x):
+			ret true
+		else:
+			ret false
+	ret false
+
+pub F stmt_is_nil(s: AstStmt) -> bool:
+	match s:
+		case AstStmt::NIL:
+			ret true
+		else:
+			ret false
+	ret false
+
+# p_colon reads the ':' that ends the line of a block-opening form.
+# is_static_if_decl reports whether a declaration is a static_if at item position.
+pub F is_static_if_decl(decl: AstDecl) -> bool:
+	match decl:
+		case AstDecl::STATIC_IF(x):
+			ret true
+		else:
+			ret false
+	ret false
+
+pub F decl_pub(decl: AstDecl) -> bool:
+	match decl:
+		case AstDecl::FUNC(x):
+			ret x.pub_flag
+		case AstDecl::EXTERN_FUNC(x):
+			ret x.pub_flag
+		case AstDecl::RECORD(x):
+			ret x.pub_flag
+		case AstDecl::ENUM(x):
+			ret x.pub_flag
+		case AstDecl::OPAQUE(x):
+			ret x.pub_flag
+		case AstDecl::ALIAS(x):
+			ret x.pub_flag
+		case AstDecl::CONST(x):
+			ret x.pub_flag
+		case AstDecl::EXTERN_DATA(x):
+			ret x.pub_flag
+		else:
+			ret false
+	ret false
+
+# attr_find gives the attribute of kind in attrs, or nil when there is none.
+pub F attr_find(attrs: *Vec[*AstAttr], kind: isize) -> *AstAttr:
+	let i: isize = 0
+	while i < attrs.len:
+		let a = attrs.data[i]
+		i = i + 1
+		if a.kind == kind:
+			ret a
+	ret null

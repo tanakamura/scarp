@@ -94,11 +94,11 @@ pub F static_name(env: *StaticEnv, token: *Token, out: *I128) -> Err:
 		if local != null:
 			ret static_unusable(context, token, env.fc)
 	let found: *VDeclaration = null
-	let before = context.diagnostics.len
+	let before = context.report.diagnostics.len
 	let ef = vfindpath(context, env.owner, token.data, VSPACE_VALUE, token, &found)
 	if err_is(ef):
 		# a path that is not visible from here is not usable either; its own diagnostic is not reported
-		context.diagnostics.len = before
+		context.report.diagnostics.len = before
 		ret static_unusable(context, token, env.fc)
 	if found == null:
 		ret vunknown(context, token.data, token, "unknown name")

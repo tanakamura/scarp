@@ -107,20 +107,8 @@ pub F vtuple_add(mem: *Arena, tuple: *Type, element: *Type, token: *Token):
 	vec_push(&tuple.record_fields, &field)
 	ret
 
-# SPEC-types-kinds, SPEC-float-literals: primitive identities, including usize/char aliases and f32/f64.
-# usize_kind and isize_kind are the kinds usize and isize are names of: the integers of the target's pointer width.
-pub F usize_kind(context: *VProgram) -> isize:
-	if context.target.pointer_size == 4:
-		ret TYPE_U32
-	ret TYPE_U64
-
-pub F isize_kind(context: *VProgram) -> isize:
-	if context.target.pointer_size == 4:
-		ret TYPE_I32
-	ret TYPE_I64
-
 pub F vprimitive_kind(context: *VProgram, name: Str) -> isize:
-	let kind = prim_kind_of(context, name)
+	let kind = prim_kind_of(context.target, name)
 	if kind < 0:
 		ret 256
 	ret kind
@@ -809,7 +797,7 @@ pub F vlayout_held(context: *VProgram, ty: *Type, token: *Token) -> Err:
 		ty.size = 2 * word
 		ty.alignment = word
 		if ty.record_fields.len == 0:
-			let length = vfield_new(context.lasting, "len", vprim(context, usize_kind(context)), token)
+			let length = vfield_new(context.lasting, "len", vprim(context, usize_kind(context.target)), token)
 			length.typ = length.type_ref
 			let data = vfield_new(context.lasting, "data", vpointer(context, ty.owner, ty.target, token), token)
 			data.typ = data.type_ref
@@ -840,7 +828,7 @@ pub F vlayout_held(context: *VProgram, ty: *Type, token: *Token) -> Err:
 		let count_value: u64 = 0
 		if count.kind == TOKEN_INTEGER:
 			let v: u64 = 0
-			let e2 = vbits(context, count, vprim(context, usize_kind(context)), &v)
+			let e2 = vbits(context, count, vprim(context, usize_kind(context.target)), &v)
 			if err_is(e2):
 				ret e2
 			count_value = v
@@ -867,7 +855,7 @@ pub F vlayout_held(context: *VProgram, ty: *Type, token: *Token) -> Err:
 					ret vf_fail(context, token, 205, "array count constant must be positive [SPEC-values-constants]")
 				count_value = literal.lo
 			else:
-				if vplain(constant_value.typ).kind != usize_kind(context):
+				if vplain(constant_value.typ).kind != usize_kind(context.target):
 					ret vf_fail(context, token, 205, "array count constant must be usize [SPEC-values-constants]")
 				count_value = constant_value.bits
 		if count_value == 0 || count_value > vobject_limit(context) / cvt(u64, element.size):
@@ -979,7 +967,7 @@ pub F vlayout_enum(context: *VProgram, ty: *Type) -> Err:
 			ret e2
 		size = inline imax(size, payload.size)
 		alignment = inline imax(alignment, payload.alignment)
-	let tag = vfield_new(context.lasting, "$tag", vprim(context, usize_kind(context)), ty.token)
+	let tag = vfield_new(context.lasting, "$tag", vprim(context, usize_kind(context.target)), ty.token)
 	tag.typ = tag.type_ref
 	ty.record_fields = vec_new(context.lasting, cvt(isize, sizeof(*VField)))
 	vec_push(&ty.record_fields, &tag)
@@ -1096,23 +1084,12 @@ pub F vbits(context: *VProgram, token: *Token, ty: *Type, out: *u64) -> Err:
 	if token_kind != 256 || kind < TYPE_I8 || kind > TYPE_U64:
 		vd_literal_context(context, token, ty)
 		ret vf_fail(context, token, 507, "integer literal requires integer type [SPEC-values-literals]")
-	let pos: isize = 0
-	let negative = vb(value, 0) == 45
-	if negative:
-		pos = 1
-	let base: u64 = 10
-	if vb(value, pos) == 48 && vb(value, pos + 1) == 120:
-		base = 16
-		pos = pos + 2
-	let digits = pos
+	let negative = str_has_prefix(value, "-")
+	let text = str_trim_prefix(value, "-")
 	let magnitude: u64 = 0
-	while vb(value, pos) != 0:
-		let digit = cvt(u64, hex(vb(value, pos)))
-		if digit >= base || magnitude > (18446744073709551615 - digit) / base:
-			ret vf_fail(context, token, 103, "invalid or overflowing integer [SPEC-values-literals]")
-		magnitude = magnitude * base + digit
-		pos = pos + 1
-	if digits == pos:
+	if !integer_magnitude(text, &magnitude):
+		ret vf_fail(context, token, 103, "invalid or overflowing integer [SPEC-values-literals]")
+	if slen(text) == 0 || str_eq(text, "0x"):
 		ret vf_fail(context, token, 101, "integer needs digits [SPEC-values-literals]")
 	let bits_width = cvt(u64, width(kind) * 8)
 	if signedp(kind):

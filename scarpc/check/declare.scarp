@@ -23,7 +23,7 @@ pub F flag_set_of[K](t: *Table, key: *K, value: bool):
 
 # vsource_tree reads one source to its AST.
 pub F vsource_tree(context: *VProgram, source: *VSource, out: **CompilationUnit) -> Err:
-	ret vparse(context, source, out)
+	ret vparse(context.lasting, context.target, &context.report, source, out)
 
 # vattribute_flags checks the attributes of a declaration: the flag bits and the align value.
 pub F vattribute_flags(context: *VProgram, attrs: *Vec[*AstAttr], record: bool, flags_out: *isize, align_out: *isize) -> Err:
@@ -463,36 +463,6 @@ pub F vdeclare_type(context: *VProgram, owner: *VModule, decl: AstDecl, visible:
 	vec_push(&owner.types, &ty)
 	vec_push(&context.types, &ty)
 	ret err_none()
-
-pub F decl_pub(decl: AstDecl) -> bool:
-	match decl:
-		case AstDecl::FUNC(x):
-			ret x.pub_flag
-		case AstDecl::EXTERN_FUNC(x):
-			ret x.pub_flag
-		case AstDecl::RECORD(x):
-			ret x.pub_flag
-		case AstDecl::ENUM(x):
-			ret x.pub_flag
-		case AstDecl::OPAQUE(x):
-			ret x.pub_flag
-		case AstDecl::ALIAS(x):
-			ret x.pub_flag
-		case AstDecl::CONST(x):
-			ret x.pub_flag
-		case AstDecl::EXTERN_DATA(x):
-			ret x.pub_flag
-		else:
-			ret false
-	ret false
-
-# vbroken marks the name of a declaration that was dropped for a syntax error: its error is
-# already reported, so its uses fail without another diagnostic.
-pub F vbroken(context: *VProgram, name: Str):
-	if slen(name) == 0:
-		ret
-	flag_set_str(&context.broken, name, true)
-	ret
 
 # vcname validates a C symbol name.
 pub F vcname(context: *VProgram, name: Str, token: *Token) -> Err:

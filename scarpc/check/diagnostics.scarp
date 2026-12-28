@@ -90,23 +90,23 @@ pub F vd_type_name(mem: *Arena, ty: *Type) -> Str:
 	ret buf_text(&output)
 
 pub F vd_mismatch(context: *VProgram, token: *Token, expected: *Type, actual: *Type) -> Err:
-	context.diagnostic_expected = vd_type_name(context.lasting, expected)
-	context.diagnostic_actual = vd_type_name(context.lasting, actual)
+	context.report.expected = vd_type_name(context.lasting, expected)
+	context.report.actual = vd_type_name(context.lasting, actual)
 	ret vf_fail(context, token, 501, "expression type mismatch [SPEC-values-results, SPEC-types-const]")
 
 pub F vd_mismatch_literal(context: *VProgram, token: *Token, expected: *Type, actual: Str) -> Err:
-	context.diagnostic_expected = vd_type_name(context.lasting, expected)
-	context.diagnostic_actual = actual
+	context.report.expected = vd_type_name(context.lasting, expected)
+	context.report.actual = actual
 	ret vf_fail(context, token, 501, "expression type mismatch [SPEC-values-literals]")
 
 # vd_constraint: spec is the bracketed SPEC reference appended to the message.
 pub F vd_constraint(context: *VProgram, token: *Token, expected: Str, actual: *Type, spec: Str) -> Err:
-	context.diagnostic_expected = expected
-	context.diagnostic_actual = vd_type_name(context.lasting, actual)
+	context.report.expected = expected
+	context.report.actual = vd_type_name(context.lasting, actual)
 	ret vf_fail(context, token, 501, str_cat3(context.lasting, "expression type mismatch [", spec, "]"))
 
 pub F vd_literal_context(context: *VProgram, token: *Token, ty: *Type):
-	context.diagnostic_expected = vd_type_name(context.lasting, ty)
+	context.report.expected = vd_type_name(context.lasting, ty)
 	let actual = "integer literal"
 	if token.kind == TOKEN_FLOAT:
 		actual = "floating literal"
@@ -115,37 +115,12 @@ pub F vd_literal_context(context: *VProgram, token: *Token, ty: *Type):
 			actual = "null literal"
 		else:
 			actual = "^bool"
-	context.diagnostic_actual = actual
+	context.report.actual = actual
 	ret
 
-pub F vtoken_new(mem: *Arena, kind: isize, data: Str, offset: isize, source: *VSource) -> *Token:
-	let t = ptrcast(*Token, arena_alloc(mem, sizeof(Token)))
-	*t = Token{kind: kind, data: data, offset: offset, end: offset + slen(data), source: source}
-	ret t
-
-# vf_fail records a diagnostic and aborts the phase: the result is the errDiagnostic sentinel.
+# vf_fail records a diagnostic of the program and aborts the phase (report_fail).
 pub F vf_fail(context: *VProgram, token: *Token, code: isize, message: Str) -> Err:
-	vd_add(context, token, code, message)
-	ret errDiagnostic()
-
-# vd_add appends a diagnostic and consumes the expected/actual texts. A diagnostic already recorded at the same
-# token with the same code and message is not repeated: an inline expansion checks its callee's body again, and
-# the error of that body is the same error (SPEC-attribute-inline).
-pub F vd_add(context: *VProgram, token: *Token, code: isize, message: Str):
-	let k: isize = 0
-	while k < context.diagnostics.len:
-		let recorded = context.diagnostics.data[k]
-		k = k + 1
-		if recorded.token == token && recorded.code == code && str_eq(recorded.message, message):
-			context.diagnostic_expected = str_empty()
-			context.diagnostic_actual = str_empty()
-			ret
-	let d = Diagnostic{token: token, code: code, message: message,
-		expected: context.diagnostic_expected, actual: context.diagnostic_actual}
-	vec_push(&context.diagnostics, &d)
-	context.diagnostic_expected = str_empty()
-	context.diagnostic_actual = str_empty()
-	ret
+	ret report_fail(&context.report, token, code, message)
 
 # vd_abort aborts without adding a diagnostic.
 pub F vd_abort(context: *VProgram) -> Err:

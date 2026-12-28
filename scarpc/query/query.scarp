@@ -1132,7 +1132,7 @@ pub F parse_text(mem: *Arena, path: Str, text: Str, out_unit: **CompilationUnit,
 	let source = ptrcast(*VSource, arena_alloc(mem, sizeof(VSource)))
 	*source = VSource{path: path, canonical: path, data: text, lazy: false}
 	let unit: *CompilationUnit = null
-	let e2 = vparse(program, source, &unit)
+	let e2 = vparse(mem, program.target, &program.report, source, &unit)
 	if err_is(e2) && !is_diag(e2):
 		*out_unit = null
 		*out_program = null
@@ -1344,7 +1344,7 @@ pub F unreached(s: *Query, src: *QuerySource) -> bool:
 pub F diagnostics_count(p: *VProgram) -> isize:
 	if p == null:
 		ret 0
-	ret p.diagnostics.len
+	ret p.report.diagnostics.len
 
 # placeOf finds the source and the name of the declaration that contain node.
 pub R PlaceRes:

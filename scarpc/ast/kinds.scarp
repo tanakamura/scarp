@@ -1,0 +1,109 @@
+unit
+
+# The numbers the syntax tree and the checked program share: the operators, the fences and the kinds of types. The
+# tree holds the kinds of the primitives only (Prim); the others are the checker's, in the same numbering.
+
+pub C TYPE_VOID: isize = 0
+pub C TYPE_BOOL: isize = 1
+pub C TYPE_I8: isize = 2
+pub C TYPE_U8: isize = 3
+pub C TYPE_I16: isize = 4
+pub C TYPE_U16: isize = 5
+pub C TYPE_I32: isize = 6
+pub C TYPE_U32: isize = 7
+pub C TYPE_I64: isize = 8
+pub C TYPE_U64: isize = 9
+pub C TYPE_F64: isize = 10
+pub C TYPE_PTR: isize = 11
+pub C TYPE_RECORD: isize = 12
+pub C TYPE_ARRAY: isize = 13
+pub C TYPE_FORWARD_RECORD: isize = 14
+pub C TYPE_FUNCTION: isize = 15
+pub C TYPE_NAMED: isize = 16
+pub C TYPE_ALIAS: isize = 17
+pub C TYPE_F32: isize = 19
+pub C TYPE_SLICE: isize = 20
+pub C TYPE_CONST: isize = 21
+pub C TYPE_VIEW: isize = 22
+pub C TYPE_STORAGE: isize = 23
+pub C TYPE_NAT: isize = 24
+
+# usize_kind and isize_kind are the kinds usize and isize are names of: the integers of the target's pointer width
+# (SPEC-types-kinds).
+pub F usize_kind(target: *Target) -> isize:
+	if target.pointer_size == 4:
+		ret TYPE_U32
+	ret TYPE_U64
+
+pub F isize_kind(target: *Target) -> isize:
+	if target.pointer_size == 4:
+		ret TYPE_I32
+	ret TYPE_I64
+
+# prim_kind_of gives the primitive kind of a keyword (primitiveKinds), or -1; usize and isize are the integers of the
+# width of a pointer of target.
+pub F prim_kind_of(target: *Target, s: Str) -> isize:
+	if s.len < 2 || s.len > 5:
+		ret -1
+	# The first letter picks the few names to compare: v b i u c f are 118 98 105 117 99 102.
+	let c = cvt(isize, cvt(u8, s[0]))
+	if c == 118 && str_eq(s, "void"):
+		ret TYPE_VOID
+	if c == 98 && str_eq(s, "bool"):
+		ret TYPE_BOOL
+	if c == 105:
+		if str_eq(s, "i8"):
+			ret TYPE_I8
+		if str_eq(s, "i16"):
+			ret TYPE_I16
+		if str_eq(s, "i32"):
+			ret TYPE_I32
+		if str_eq(s, "i64"):
+			ret TYPE_I64
+		if str_eq(s, "isize"):
+			ret isize_kind(target)
+	if c == 117:
+		if str_eq(s, "u8"):
+			ret TYPE_U8
+		if str_eq(s, "u16"):
+			ret TYPE_U16
+		if str_eq(s, "u32"):
+			ret TYPE_U32
+		if str_eq(s, "u64"):
+			ret TYPE_U64
+		if str_eq(s, "usize"):
+			ret usize_kind(target)
+	if c == 99 && str_eq(s, "char"):
+		ret TYPE_U8
+	if c == 102:
+		if str_eq(s, "f64"):
+			ret TYPE_F64
+		if str_eq(s, "f32"):
+			ret TYPE_F32
+	ret -1
+
+pub C FENCE_READ: isize = 0
+pub C FENCE_WRITE: isize = 1
+pub C FENCE_FULL: isize = 2
+
+pub C OP_ADD: isize = 0
+pub C OP_SUB: isize = 1
+pub C OP_MUL: isize = 2
+pub C OP_DIV: isize = 3
+pub C OP_REM: isize = 4
+pub C OP_AND: isize = 5
+pub C OP_OR: isize = 6
+pub C OP_XOR: isize = 7
+pub C OP_SHL: isize = 8
+pub C OP_SHR: isize = 9
+pub C OP_NEG: isize = 10
+pub C OP_NOT: isize = 11
+pub C OP_EQ: isize = 12
+pub C OP_NE: isize = 13
+pub C OP_LT: isize = 14
+pub C OP_LE: isize = 15
+pub C OP_GT: isize = 16
+pub C OP_GE: isize = 17
+pub C OP_LAND: isize = 18
+pub C OP_LOR: isize = 19
+pub C OP_LNOT: isize = 20

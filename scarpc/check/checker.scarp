@@ -98,8 +98,8 @@ pub F vliteral(fc: *VCheckContext, e: *Lit, want: *Type, out: **Node) -> Err:
 		ret err_none()
 	if e.kind == LIT_NULL:
 		if want == null:
-			context.diagnostic_expected = "pointer type"
-			context.diagnostic_actual = "null literal"
+			context.report.expected = "pointer type"
+			context.report.actual = "null literal"
 			*out = null
 			ret vf_fail(context, token, 205, "null literal needs a pointer context [SPEC-values-literals]")
 	elif e.kind == LIT_FLOAT || e.kind == LIT_NAN || e.kind == LIT_INF:
@@ -175,7 +175,7 @@ pub F vname(fc: *VCheckContext, token: *Token, out: **Node) -> Err:
 pub F vcheck_expr(fc: *VCheckContext, e: AstExpr, want: *Type, out: **Node) -> Err:
 	let context = fc.program
 	let nats = fc.nats
-	let reported = context.diagnostics.len
+	let reported = context.report.diagnostics.len
 	let node: *Node = null
 	let err = vcheck_expr_want(fc, e, want, &node)
 	if is_diag(err):
@@ -184,14 +184,14 @@ pub F vcheck_expr(fc: *VCheckContext, e: AstExpr, want: *Type, out: **Node) -> E
 			keep = reported
 		elif fc.nats > nats:
 			keep = fc.nat_diagnostics
-		if keep >= 0 && context.diagnostics.len > keep:
-			context.silent = context.silent + (context.diagnostics.len - keep)
-			context.diagnostics.len = keep
+		if keep >= 0 && context.report.diagnostics.len > keep:
+			context.silent = context.silent + (context.report.diagnostics.len - keep)
+			context.report.diagnostics.len = keep
 		node = vnat_node(fc, expr_token(e))
 		err = err_none()
 	if !err_is(err) && vnat(node.type_ref):
 		fc.nats = fc.nats + 1
-		fc.nat_diagnostics = context.diagnostics.len
+		fc.nat_diagnostics = context.report.diagnostics.len
 	*out = node
 	ret err
 
@@ -685,7 +685,7 @@ pub F vcheck_measure(fc: *VCheckContext, syntax: AstType, token: *Token, align: 
 	if err_is(e2):
 		*out = null
 		ret e2
-	let node = vnode_struct(fc, NODE_LITERAL, vprim(context, usize_kind(context)), token)
+	let node = vnode_struct(fc, NODE_LITERAL, vprim(context, usize_kind(context.target)), token)
 	as_literal(node).bits = cvt(u64, measured.size)
 	if align:
 		as_literal(node).bits = cvt(u64, measured.alignment)
@@ -887,7 +887,7 @@ pub F vinline_target(fc: *VCheckContext, selected: *Node, token: *Token) -> Err:
 	let k = chain.len - 1
 	while k >= 0:
 		let outer = chain.data[k]
-		vd_add(context, outer.inline_token, 502, vinline_cycle_message(fc.program.lasting, outer.name, outer.inline_parent.name))
+		report_add(&context.report, outer.inline_token, 502, vinline_cycle_message(fc.program.lasting, outer.name, outer.inline_parent.name))
 		k = k - 1
 	ret vf_fail(context, token, 502, vinline_cycle_message(fc.program.lasting, callee.name, fc.function.name))
 
@@ -935,7 +935,7 @@ pub F vfunction_body(context: *VProgram, f: *VFunction) -> *AstBlock:
 		ret body
 	if f.decl == null || f.decl.body_next == 0:
 		ret null
-	let parsed = vparse_body(context, f.decl)
+	let parsed = vparse_body(context.lasting, context.target, &context.report, f.decl)
 	mutex_lock(&type_lock)
 	if f.body == null:
 		wmb
@@ -950,7 +950,7 @@ pub F vfunction_body(context: *VProgram, f: *VFunction) -> *AstBlock:
 pub F vexpand_inline(fc: *VCheckContext, call: *Node, token: *Token, out: **Node) -> Err:
 	let context = fc.program
 	let callee = as_call(call).function
-	cache_note_body(context, callee)
+	note_body(context, callee)
 	let call_type = as_call(call).function_type
 	let sfn = ptrcast(*VFunction, arena_alloc(fc.program.lasting, sizeof(VFunction)))
 	sfn.name = callee.name
@@ -1351,7 +1351,7 @@ pub F vcheck_variant(fc: *VCheckContext, ty_in: *Type, variant: *VField, args: V
 	let node2 = vnode_struct(fc, NODE_RECORD, ty, token)
 	let tag: *Node = null
 	let tag_v = i128_from_i64(cvt(i64, variant.tag))
-	let e4 = vint_literal(fc, token, tag_v, vprim(context, usize_kind(context)), &tag)
+	let e4 = vint_literal(fc, token, tag_v, vprim(context, usize_kind(context.target)), &tag)
 	if err_is(e4):
 		*out = null
 		ret e4
@@ -1417,8 +1417,8 @@ pub F vfield_select(fc: *VCheckContext, base: *Node, member: *Token, token: *Tok
 				ret e5
 			ret vfield_select(fc, based, member, token, out)
 	if !(plain.kind == TYPE_RECORD || plain.kind == TYPE_SLICE):
-		context.diagnostic_expected = "record, slice or pointer to one"
-		context.diagnostic_actual = vd_type_name(fc.program.lasting, base.type_ref)
+		context.report.expected = "record, slice or pointer to one"
+		context.report.actual = vd_type_name(fc.program.lasting, base.type_ref)
 		*out = null
 		ret vf_fail(context, token, 501, "field requires a record, a slice or a pointer to one [SPEC-aggregate-fields]")
 	let field = vfield_find(&plain.record_fields, member.data)
@@ -1643,14 +1643,6 @@ pub F vcheck_static_stmt(fc: *VCheckContext, x: *StaticIf, result: *Node, termin
 		ret vcheck_stmt_list(fc, &x.orelse.stmts, result, terminated)
 	ret err_none()
 
-pub F stmt_is_comment(s: AstStmt) -> bool:
-	match s:
-		case AstStmt::COMMENT(x):
-			ret true
-		else:
-			ret false
-	ret false
-
 # vbinding_type returns the declared or inferred type of let and the checked initializer.
 pub F vbinding_type(fc: *VCheckContext, syntax: AstType, init: AstExpr, out_ty: **Type, out_node: **Node) -> Err:
 	let context = fc.program
@@ -1686,9 +1678,9 @@ pub F vinferred_value(fc: *VCheckContext, init: AstExpr, out_ty: **Type, out_nod
 		*out_node = null
 		ret ce
 	if is_const:
-		let ity = vprim(context, usize_kind(context))
+		let ity = vprim(context, usize_kind(context.target))
 		if i128_sign(folded) < 0:
-			ity = vprim(context, isize_kind(context))
+			ity = vprim(context, isize_kind(context.target))
 		let node: *Node = null
 		let e4 = vcheck_expr(fc, init, ity, &node)
 		*out_ty = ity
@@ -1719,14 +1711,6 @@ pub F vinferred_value(fc: *VCheckContext, init: AstExpr, out_ty: **Type, out_nod
 	*out_ty = ty2
 	*out_node = value2
 	ret err_none()
-
-pub F ast_type_is_nil(t: AstType) -> bool:
-	match t:
-		case AstType::NIL:
-			ret true
-		else:
-			ret false
-	ret false
 
 # vcheck_stmt_inner checks one statement. SPEC-flow-structured, SPEC-flow-defer, SPEC-values-bindings.
 pub F vcheck_stmt_inner(fc: *VCheckContext, s: AstStmt, out: **Node) -> Err:
@@ -2008,7 +1992,7 @@ pub F vd_check_function_inner(context: *VProgram, function: *VFunction) -> Err:
 		parameter.local = vlocal(fc, parameter.token, parameter.typ)
 	let source_body = vfunction_body(context, function)
 	fc.has_defer = block_has_defer(source_body)
-	let before = context.diagnostics.len + context.silent
+	let before = context.report.diagnostics.len + context.silent
 	let body: *Node = null
 	let e = vcheck_block(fc, source_body, &body)
 	function.locals = fc.locals
@@ -2016,7 +2000,7 @@ pub F vd_check_function_inner(context: *VProgram, function: *VFunction) -> Err:
 	if err_is(e):
 		ret e
 	function.checked_body = body
-	if before == context.diagnostics.len + context.silent:
+	if before == context.report.diagnostics.len + context.silent:
 		if fc.nats > 0:
 			# A NaT whose diagnostic another task reported (a type declaration that failed): the body is
 			# not generated either.
@@ -2046,9 +2030,9 @@ pub F vcheck_stmt(fc: *VCheckContext, s: AstStmt, out: **Node) -> Err:
 		ret e
 	# A statement that fails on a NaT expression adds no diagnostic of its own.
 	let context = fc.program
-	if fc.nats > nats && context.diagnostics.len > fc.nat_diagnostics:
-		context.silent = context.silent + (context.diagnostics.len - fc.nat_diagnostics)
-		context.diagnostics.len = fc.nat_diagnostics
+	if fc.nats > nats && context.report.diagnostics.len > fc.nat_diagnostics:
+		context.silent = context.silent + (context.report.diagnostics.len - fc.nat_diagnostics)
+		context.report.diagnostics.len = fc.nat_diagnostics
 	fc.loop_depth = depth
 	match s:
 		case AstStmt::LET(l):

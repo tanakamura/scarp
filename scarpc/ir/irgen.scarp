@@ -12,6 +12,7 @@ unit
 pub R IrGen:
 	program: *VProgram
 	function: *VFunction
+	place: *fn(*Arena, *Target, *Type) -> *AbiPlan
 	f: *IrFunc
 	cur: *IrBlock
 	locals: Table
@@ -252,15 +253,6 @@ pub F vapacked_record(qualified_ty: *Type) -> bool:
 		let field_type = unqualified(field.typ)
 		end = end + field_type.size
 	ret end == ty.size
-
-# vaconstant_index is the index of a constant in the program's constant list.
-pub F vaconstant_index(context: *VProgram, constant: *VConstant) -> isize:
-	let i: isize = 0
-	while i < context.constants.len:
-		if context.constants.data[i] == constant:
-			ret i
-		i = i + 1
-	ret 0
 
 # Aggregates.
 
@@ -989,7 +981,7 @@ pub F ig_result_ok(plan: *AbiPlan, result: *Type) -> bool:
 	ret ig_value_type(result)
 
 pub F ig_plan(g: *IrGen, ft: *Type) -> *AbiPlan:
-	ret backend_abi(g.program.lasting, g.f.target, ft)
+	ret (*g.place)(g.program.lasting, g.f.target, ft)
 
 # Calls (vacall): the callee, then each argument, evaluated and copied in order.
 
@@ -1328,9 +1320,10 @@ pub F ig_return(g: *IrGen, n: *Node):
 	g.cur = null
 	ret
 
-# ig_function makes the IR of a checked function.
-pub F ig_function(ar: *Arena, program: *VProgram, function: *VFunction) -> *IrFunc:
-	let g = IrGen{program: program, function: function, f: ir_func_new(program, function, ar), cur: null,
+# ig_function makes the IR of a checked function; place gives the placement of the arguments and the result of a function
+# type on the target (backend_abi).
+pub F ig_function(ar: *Arena, program: *VProgram, function: *VFunction, place: *fn(*Arena, *Target, *Type) -> *AbiPlan) -> *IrFunc:
+	let g = IrGen{program: program, function: function, place: place, f: ir_func_new(program, function, ar), cur: null,
 		locals: table_new(ar, 0, 8, 8), node: null, break_to: null, continue_to: null, sret: null,
 		blocks: vec_new(ar, cvt(isize, sizeof(*Node))), defer_floor: 0, loop_floor: 0, flags: table_new(ar, 0, 8, 8), inline: 0,
 		expand_end: null, begins: vec_new(ar, cvt(isize, sizeof(*Node)))}

@@ -286,10 +286,10 @@ pub F vvisible(from: *VModule, owner: *VModule, public: isize) -> bool:
 # vhere finds name among the declarations, then the use bindings, of owner in one namespace.
 # out is nil when nothing is found.
 # vhere looks name up in owner's namespace space, seen from from; a Body records the outcome for the
-# cache (cache_note_lookup).
+# compile cache (note_lookup).
 pub F vhere(context: *VProgram, from: *VModule, owner: *VModule, name: Str, space: isize, token: *Token, out: **VDeclaration) -> Err:
 	let e = vhere_find(context, from, owner, name, space, token, out)
-	cache_note_lookup(context, from, owner, space, name, e, *out)
+	note_lookup(context, from, owner, space, name, e, *out)
 	ret e
 
 pub F vhere_find(context: *VProgram, from: *VModule, owner: *VModule, name: Str, space: isize, token: *Token, out: **VDeclaration) -> Err:
@@ -396,10 +396,10 @@ pub F vfindpath(context: *VProgram, from: *VModule, path: Str, space: isize, tok
 	ret vhere(context, from, owner, pieces.data[index], space, token, out)
 
 # vunknown reports an unknown name, or fails silently for a declaration dropped for a syntax error,
-# whose error is already reported (vbroken).
+# whose error is already reported (report_broken).
 pub F vunknown(context: *VProgram, path: Str, token: *Token, message: Str) -> Err:
 	let name = str_from(path, str_last_index_byte(path, 58) + 1)
-	if flag_get_str(&context.broken, name):
+	if flag_get_str(&context.report.broken, name):
 		context.silent = context.silent + 1
 		ret errDiagnostic()
 	# One diagnostic stands for every use of the same unknown name: a program written in parts would
@@ -409,11 +409,11 @@ pub F vunknown(context: *VProgram, path: Str, token: *Token, message: Str) -> Er
 	if seen_p != null:
 		let seen = ptrcast(*Pair, seen_p)
 		seen.b = seen.b + 1
-		let dg = &context.diagnostics.data[seen.a]
+		let dg = &context.report.diagnostics.data[seen.a]
 		dg.message = str_cat3(context.lasting, key, ", used ", str_cat(context.lasting, itoa(context.lasting, seen.b), " times [SPEC-symbol-namespaces]"))
 		context.silent = context.silent + 1
 		ret errDiagnostic()
-	let fresh = Pair{a: context.diagnostics.len, b: 1}
+	let fresh = Pair{a: context.report.diagnostics.len, b: 1}
 	table_put_str(&context.unknown, key, ptrcast(*u8, &fresh))
 	ret vf_fail(context, token, 204, str_cat(context.lasting, key, " [SPEC-symbol-namespaces]"))
 
