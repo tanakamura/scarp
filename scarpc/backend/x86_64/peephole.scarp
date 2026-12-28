@@ -1,0 +1,305 @@
+unit
+
+# Rewrites of allocated LIR, instruction by instruction: a copy and the operation on it become one instruction, and
+# the common constants and masks take their short forms. The registers are the physical ones, so what a rewrite saves
+# is known; none reads a register its instructions did not.
+
+pub F peephole(lf: *LFunc):
+	ph_slots(lf)
+	let bi: isize = 0
+	while bi < lf.blocks.len:
+		let b = lf.blocks.data[bi]
+		bi = bi + 1
+		ph_join_copies(lf, b)
+		ph_short_forms(lf, b)
+	ret
+
+# ph_slots drops the loads of a spill slot whose value a register still holds, and the stores of what the slot has.
+# held[r] is the slot whose value register r has. A block starts with what all the blocks before it end with; one a
+# later block jumps to, with nothing.
+pub F ph_slots(lf: *LFunc):
+	if lf.spill_slots.count == 0:
+		ret
+	let n = lf.blocks.len
+	# What each block starts with: at block * LREG_VIRTUAL + register. entered counts the blocks before it done.
+	let starts: Vec[*IrSlot] = vec_make_zero(lf.arena, cvt(isize, sizeof(*IrSlot)), n * LREG_VIRTUAL)
+	let entered: Vec[isize] = vec_make_zero(lf.arena, cvt(isize, sizeof(isize)), n)
+	let preds: Vec[isize] = vec_make_zero(lf.arena, cvt(isize, sizeof(isize)), n)
+	let bi: isize = 0
+	while bi < n:
+		let b = lf.blocks.data[bi]
+		bi = bi + 1
+		let k: isize = 0
+		while k < b.succs.len:
+			let id = (b.succs.data[k]).id
+			preds.data[id] = preds.data[id] + 1
+			k = k + 1
+	let defs: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	let uses: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	bi = 0
+	while bi < n:
+		let held = offset(starts.data, bi * LREG_VIRTUAL)
+		let b = lf.blocks.data[bi]
+		if entered.data[bi] != preds.data[bi]:
+			let r: isize = 0
+			while r < LREG_VIRTUAL:
+				*offset(held, r) = null
+				r = r + 1
+		bi = bi + 1
+		ph_slots_block(lf, b, held, &defs, &uses)
+		let k: isize = 0
+		while k < b.succs.len:
+			let id = (b.succs.data[k]).id
+			k = k + 1
+			let to = offset(starts.data, id * LREG_VIRTUAL)
+			let r: isize = 0
+			while r < LREG_VIRTUAL:
+				if entered.data[id] == 0:
+					*offset(to, r) = *offset(held, r)
+				elif *offset(to, r) != *offset(held, r):
+					*offset(to, r) = null
+				r = r + 1
+			entered.data[id] = entered.data[id] + 1
+	ret
+
+# ph_spill_slot is the spill slot o reads or writes, or null.
+pub F ph_spill_slot(lf: *LFunc, o: *LOp) -> *IrSlot:
+	if o == null || o.k != LO_MEM || o.slot == null || !flag_get_of(&lf.spill_slots, &o.slot):
+		ret null
+	ret o.slot
+
+pub F ph_slots_block(lf: *LFunc, b: *LBlock, held: **IrSlot, defs: *Vec[isize], uses: *Vec[isize]):
+	let n: isize = 0
+	let pending: *LInst = null
+	let k: isize = 0
+	while k < b.insts.len:
+		let i = b.insts.data[k]
+		k = k + 1
+		let moves = (i.op == VM_MOV || i.op == VM_MOVQ) && i.a.w == 8
+		if moves && i.a.k == LO_REG && ph_spill_slot(lf, i.b) != null:
+			let from = ph_holder(held, i.b.slot, i.a.r)
+			if from == i.a.r:
+				# The register has the value: what the load marks goes to its neighbours.
+				if n > 0:
+					ra_add_results(lf, b.insts.data[n - 1], i)
+				if pending != null:
+					ph_move_begins(lf, pending, i)
+				pending = i
+				continue
+			let slot = i.b.slot
+			if from >= 0:
+				i.b = lreg(lf.arena, from, 8)
+			*offset(held, i.a.r) = slot
+		elif moves && i.b.k == LO_REG && ph_spill_slot(lf, i.a) != null:
+			if ph_holder(held, i.a.slot, i.b.r) == i.b.r:
+				if n > 0:
+					ra_add_results(lf, b.insts.data[n - 1], i)
+				if pending != null:
+					ph_move_begins(lf, pending, i)
+				pending = i
+				continue
+			let r: isize = 0
+			while r < LREG_VIRTUAL:
+				if *offset(held, r) == i.a.slot:
+					*offset(held, r) = null
+				r = r + 1
+			*offset(held, i.b.r) = i.a.slot
+		elif i.op != LP_DEBUG:
+			if i.b != null && i.b.k == LO_MEM && i.a.k == LO_REG && ph_spill_slot(lf, i.b) != null:
+				let from = ph_holder(held, i.b.slot, -1)
+				if from >= 0:
+					i.b = lreg(lf.arena, from, 8)
+			linst_effects(i, defs, uses)
+			let d: isize = 0
+			while d < defs.len:
+				*offset(held, defs.data[d]) = null
+				d = d + 1
+			if moves && i.a.k == LO_REG && i.b.k == LO_REG:
+				*offset(held, i.a.r) = *offset(held, i.b.r)
+		if pending != null && i.op != LP_DEBUG:
+			ph_move_begins(lf, pending, i)
+			pending = null
+		b.insts.data[n] = i
+		n = n + 1
+	b.insts.len = n
+	ret
+
+# ph_holder is a register that has the value of slot s, first if it does, or -1.
+pub F ph_holder(held: **IrSlot, s: *IrSlot, first: isize) -> isize:
+	if first >= 0 && *offset(held, first) == s:
+		ret first
+	let r: isize = 0
+	while r < LREG_VIRTUAL:
+		if *offset(held, r) == s:
+			ret r
+		r = r + 1
+	ret -1
+
+# ph_whole reports the 8 bytes of a general register.
+pub F ph_whole(o: *LOp) -> bool:
+	ret o != null && o.k == LO_REG && o.r < LREG_XMM && o.w == 8
+
+# ph_join_copies joins mov d, a and the operation on d right after it (the debugger's marks aside) when one
+# instruction makes the same of a. The flags of the operation are lost: nothing reads those of any it joins.
+pub F ph_join_copies(lf: *LFunc, b: *LBlock):
+	let last: *LInst = null
+	let dropped = false
+	let k: isize = 0
+	while k < b.insts.len:
+		let i = b.insts.data[k]
+		k = k + 1
+		if i.op == LP_DEBUG:
+			continue
+		if last != null && last.op == VM_MOV && ph_whole(last.a) && ph_whole(last.b) && ph_join(lf, last, i):
+			# A mark between them holds what the copy left in d, which is no longer there.
+			let m = k - 2
+			while b.insts.data[m] != last:
+				let mark = b.insts.data[m]
+				if mark.a.r == last.a.r:
+					mark.op = LP_NOMARK
+				m = m - 1
+			ph_move_begins(lf, last, i)
+			last.op = LP_NOMARK
+			dropped = true
+		last = i
+	if !dropped:
+		ret
+	let n: isize = 0
+	k = 0
+	while k < b.insts.len:
+		let i = b.insts.data[k]
+		k = k + 1
+		if i.op != LP_NOMARK:
+			b.insts.data[n] = i
+			n = n + 1
+	b.insts.len = n
+	ret
+
+# ph_move_begins gives the statements that begin with from to to, before its own.
+pub F ph_move_begins(lf: *LFunc, from: *LInst, to: *LInst):
+	if from.begins.len == 0:
+		ret
+	let begins: Vec[*Node] = vec_new(lf.arena, cvt(isize, sizeof(*Node)))
+	let k: isize = 0
+	while k < from.begins.len:
+		vec_push(&begins, &from.begins.data[k])
+		k = k + 1
+	k = 0
+	while k < to.begins.len:
+		vec_push(&begins, &to.begins.data[k])
+		k = k + 1
+	to.begins = begins
+	ret
+
+# ph_join makes i, which follows copy (mov d, a), do both, and reports it.
+pub F ph_join(lf: *LFunc, copy: *LInst, i: *LInst) -> bool:
+	if i.a == null || i.b == null || i.a.k != LO_REG || i.a.r != copy.a.r:
+		ret false
+	let from = copy.b.r
+	let b = i.b
+	if i.op == VM_MOVZX || i.op == VM_MOVSX || i.op == VM_MOVSXD || (i.op == VM_MOV && i.a.w == 4):
+		# The extension of d in d.
+		if b.k != LO_REG || b.r != i.a.r:
+			ret false
+		i.b = lreg(lf.arena, from, b.w)
+		ret true
+	if i.a.w == 4 && (i.op == VM_ADD || i.op == VM_SUB):
+		# The 32-bit sums, which clear the upper half as lea to the 32-bit register does.
+		if b.k == LO_IMM:
+			let d = cvt(i64, cvt(i32, cvt(u32, b.imm)))
+			if i.op == VM_SUB:
+				d = -d
+			if !ir_fits32(d):
+				ret false
+			i.b = lmem(lf.arena, from, d, 0)
+		elif i.op == VM_ADD && b.k == LO_REG:
+			let m = lmem(lf.arena, from, 0, 0)
+			m.index = b.r
+			if b.r == i.a.r:
+				m.index = from
+			m.scale = 1
+			i.b = m
+		else:
+			ret false
+		i.op = VM_LEA
+		ret true
+	if i.a.w != 8:
+		ret false
+	if i.op == VM_ADD && b.k == LO_REG:
+		let m = lmem(lf.arena, from, 0, 0)
+		m.index = b.r
+		if b.r == i.a.r:
+			m.index = from
+		m.scale = 1
+		i.op = VM_LEA
+		i.b = m
+		ret true
+	if i.op == VM_SHL && b.k == LO_IMM && b.imm == 1:
+		let m = lmem(lf.arena, from, 0, 0)
+		m.index = from
+		m.scale = 1
+		i.op = VM_LEA
+		i.b = m
+		ret true
+	if (i.op == VM_ADD || i.op == VM_SUB) && b.k == LO_IMM:
+		let d = cvt(i64, b.imm)
+		if i.op == VM_SUB:
+			d = cvt(i64, cvt(u64, 0) - b.imm)
+		if !ir_fits32(d):
+			ret false
+		i.op = VM_LEA
+		i.b = lmem(lf.arena, from, d, 0)
+		ret true
+	if i.op == VM_AND && b.k == LO_IMM && (b.imm == 255 || b.imm == 65535):
+		ph_mask(lf, i, from)
+		ret true
+	ret false
+
+# ph_mask makes i, and d, 255 (or 65535), the zero extension of the low byte (or two) of register from.
+pub F ph_mask(lf: *LFunc, i: *LInst, from: isize):
+	let w: isize = 1
+	if i.b.imm == 65535:
+		w = 2
+	i.op = VM_MOVZX
+	i.a = lreg(lf.arena, i.a.r, 4)
+	i.b = lreg(lf.arena, from, w)
+	ret
+
+# ph_short_forms gives the constants and masks of b the shortest instructions that do the same: a write of a 32-bit
+# register clears the upper half. xor r, r writes the flags, so it stands for mov r, 0 only where no jump or setcc
+# after it reads them; they are never read in another block.
+pub F ph_short_forms(lf: *LFunc, b: *LBlock):
+	let flags = false
+	let k = b.insts.len - 1
+	while k >= 0:
+		let i = b.insts.data[k]
+		k = k - 1
+		let op = i.op
+		if op == VM_MOV && i.b.k == LO_IMM && ph_whole(i.a):
+			if i.b.imm == 0 && !flags:
+				i.op = VM_XOR
+				i.a = lreg(lf.arena, i.a.r, 4)
+				i.b = lreg(lf.arena, i.a.r, 4)
+			elif i.b.imm >> 32 == 0:
+				i.a = lreg(lf.arena, i.a.r, 4)
+		elif op == VM_CMP && i.b.k == LO_IMM && i.b.imm == 0 && ph_whole(i.a):
+			i.op = VM_TEST
+			i.b = i.a
+		elif op == VM_AND && i.b.k == LO_IMM && ph_whole(i.a) && i.b.imm >> 31 == 0:
+			if i.b.imm == 255 || i.b.imm == 65535:
+				ph_mask(lf, i, i.a.r)
+			else:
+				i.a = lreg(lf.arena, i.a.r, 4)
+		elif op == VM_LEA && i.b.base >= 0 && i.b.disp == 0 && i.b.slot == null && i.b.index >= 0 && i.b.scale == 1 && i.a.w == 8 && !flags:
+			# lea d, [d+x] is add d, x.
+			if i.b.base == i.a.r:
+				i.op = VM_ADD
+				i.b = lreg(lf.arena, i.b.index, 8)
+			elif i.b.index == i.a.r:
+				i.op = VM_ADD
+				i.b = lreg(lf.arena, i.b.base, 8)
+		if em_inverse(op) >= 0 || op == VM_JP || is_setcc(op):
+			flags = true
+		elif op == VM_CMP || op == VM_TEST || op == VM_BT || op == VM_ADD || op == VM_SUB || op == VM_UCOMISD || op == VM_UCOMISS:
+			flags = false
+	ret

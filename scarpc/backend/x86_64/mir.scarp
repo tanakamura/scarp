@@ -193,6 +193,8 @@ pub C VM_MOVAPS: isize = 98
 # VM_MULW and VM_IMULW multiply rax by their operand into rdx:rax, unsigned or signed (one-operand mul and imul).
 pub C VM_MULW: isize = 99
 pub C VM_IMULW: isize = 100
+# VM_BT puts bit right (mod 64) of the register left in the carry.
+pub C VM_BT: isize = 101
 
 # Register operands are never changed once made, so one operand serves every use of a register and
 # width (reg 0..15, width 0..8), in static storage; others are made each time.

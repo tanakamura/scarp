@@ -93,7 +93,10 @@ def split_assembly(name, text):
         mnemonic, operands = words[0], ' '.join(words[1:])
         if (mnemonic == 'call' or mnemonic.startswith('j')) and not REGISTERS.fullmatch(operands):
             opcode = code[start:len(code)-4]
-            assert opcode in (b'\xe9', b'\xe8') or (len(opcode) == 2 and opcode[0] == 0x0f and opcode[1] & 0xf0 == 0x80), (where, 'branches use rel32')
+            if mnemonic != 'call' and len(code) - start == 2:
+                assert code[start] == 0xeb or code[start] & 0xf0 == 0x70, (where, 'a short branch is rel8')
+            else:
+                assert opcode in (b'\xe9', b'\xe8') or (len(opcode) == 2 and opcode[0] == 0x0f and opcode[1] & 0xf0 == 0x80), (where, 'a long branch is rel32')
         assert not instruction.startswith('.'), where
         reference.append('  '+instruction)
         spellings.append(' '.join(words[:2]) if mnemonic == 'rep' else mnemonic)

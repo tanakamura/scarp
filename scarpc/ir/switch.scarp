@@ -1,0 +1,302 @@
+unit
+
+# Chains of tests of one value against constants (if op == A … elif op == B …, op == A || op == B || …) become a
+# search: the constants that lead to one place are tested as a set, and the others by halves.
+
+# SwCase is a range of values, unsigned images from low to high, and the edge they take: to block to, whose phis take
+# args from it.
+pub R SwCase:
+	low: u64
+	high: u64
+	to: *IrBlock
+	args: Vec[*IrValue]
+
+# Switch is a chain: the value x it tests, its first block, its cases, and the edge of the values of no case.
+pub R Switch:
+	f: *IrFunc
+	x: *IrValue
+	kind: isize
+	model: *IrValue
+	cases: Vec[SwCase]
+	other: SwCase
+
+# The tests a chain has at least, and the ranges one after the other tests at the leaves of the search at most.
+pub C SW_TESTS: isize = 5
+pub C SW_LEAF: isize = 3
+
+pub F opt_switches(f: *IrFunc) -> bool:
+	let changed = false
+	th_mark_outside_uses(f)
+	let n = f.blocks.len
+	let k: isize = 0
+	while k < n:
+		let b = f.blocks.data[k]
+		k = k + 1
+		# The head of a chain: a test that is not a later one of the chain before it.
+		if (b.preds.len == 0 && b != f.entry) || sw_test(b) == null || (b.preds.len == 1 && th_only_tests(b) && sw_follows(b.preds.data[0], b)):
+			continue
+		if sw_chain(f, b):
+			changed = true
+	if changed:
+		ssa_reachable(f)
+		ssa_rpo(f)
+	ret changed
+
+# sw_test is the comparison for equality with a constant b branches on, or null.
+pub F sw_test(b: *IrBlock) -> *IrValue:
+	if b.kind != BK_IF || b.succs.data[0] == b.succs.data[1]:
+		ret null
+	let c = ssa_resolve(b.control)
+	if c.op != IR_CMP || ik_float(c.aux2) || (c.aux != CC_EQ && c.aux != CC_NE) || !opt_const(ssa_resolve(inline ir_arg(c, 1))):
+		ret null
+	ret c
+
+# sw_unequal is where b goes for the values unlike its test's constant.
+pub F sw_unequal(b: *IrBlock) -> *IrBlock:
+	if ssa_resolve(b.control).aux == CC_EQ:
+		ret b.succs.data[1]
+	ret b.succs.data[0]
+
+# sw_follows reports that b goes on with the chain of a: a's other values come to it, and it tests the same value.
+pub F sw_follows(a: *IrBlock, b: *IrBlock) -> bool:
+	let c = sw_test(a)
+	let d = sw_test(b)
+	if c == null || d == null || a == b || sw_unequal(a) != b:
+		ret false
+	ret ssa_resolve(inline ir_arg(c, 0)) == ssa_resolve(inline ir_arg(d, 0)) && c.aux2 == d.aux2
+
+# sw_edge is the case low to high of the edge from b to to.
+pub F sw_edge(f: *IrFunc, b: *IrBlock, to: *IrBlock, low: u64, high: u64) -> SwCase:
+	let e = SwCase{low: low, high: high, to: to, args: vec_new(f.arena, cvt(isize, sizeof(*IrValue)))}
+	let at = ssa_pred_index(to, b)
+	let i: isize = 0
+	while i < to.values.len:
+		let v = to.values.data[i]
+		i = i + 1
+		if v.op == IR_PHI:
+			let x = ssa_resolve(inline ir_arg(v, at))
+			vec_push(&e.args, &x)
+	ret e
+
+pub F sw_same_edge(a: *SwCase, b: *SwCase) -> bool:
+	if a.to != b.to:
+		ret false
+	let i: isize = 0
+	while i < a.args.len:
+		if !opt_same_operand(a.args.data[i], b.args.data[i]):
+			ret false
+		i = i + 1
+	ret true
+
+# sw_chain makes the chain from head a search, when it is long enough.
+pub F sw_chain(f: *IrFunc, head: *IrBlock) -> bool:
+	let first = sw_test(head)
+	let x = ssa_resolve(inline ir_arg(first, 0))
+	let kind = IK_U32
+	if ik_width(x.kind) == 8:
+		kind = IK_U64
+	let s = Switch{f: f, x: x, kind: kind, model: first, cases: vec_new(f.arena, cvt(isize, sizeof(SwCase))),
+		other: sw_edge(f, head, sw_unequal(head), 0, 0)}
+	let chain: Vec[*IrBlock] = vec_new(f.arena, cvt(isize, sizeof(*IrBlock)))
+	let tests: isize = 0
+	let b = head
+	while true:
+		let c = sw_test(b)
+		let k = opt_bits(ssa_resolve(inline ir_arg(c, 1)))
+		tests = tests + 1
+		let to = b.succs.data[0]
+		if to == sw_unequal(b):
+			to = b.succs.data[1]
+		let e = sw_edge(f, b, to, k, k)
+		sw_insert(&s, &e)
+		s.other = sw_edge(f, b, sw_unequal(b), 0, 0)
+		let next = sw_unequal(b)
+		if next.preds.len != 1 || !sw_follows(b, next) || !th_only_tests(next) || sw_test(next).live || tests >= 512:
+			break
+		vec_push(&chain, &next)
+		b = next
+	if tests < SW_TESTS || sw_takes_from(&s.other, &chain):
+		ret false
+	let i: isize = 0
+	while i < s.cases.len:
+		if sw_takes_from(&s.cases.data[i], &chain):
+			ret false
+		i = i + 1
+	sw_join(&s)
+	# The edges of the head go; the rest of the chain is not reached any more.
+	let e: isize = 0
+	while e < 2:
+		ssa_remove_pred(head.succs.data[e], head)
+		e = e + 1
+	head.succs.len = 0
+	sw_search(&s, sw_sets(&s, head), 0, s.cases.len)
+	ret true
+
+# sw_takes_from reports an edge that carries a value one of the blocks, which go, makes.
+pub F sw_takes_from(e: *SwCase, blocks: *Vec[*IrBlock]) -> bool:
+	let i: isize = 0
+	while i < e.args.len:
+		let x = e.args.data[i]
+		i = i + 1
+		let k: isize = 0
+		while k < blocks.len && !opt_const(x):
+			if x.block == blocks.data[k]:
+				ret true
+			k = k + 1
+	ret false
+
+# sw_insert adds a case in the order of the constants; a constant tested twice keeps its first test.
+pub F sw_insert(s: *Switch, e: *SwCase):
+	let i = s.cases.len
+	while i > 0 && s.cases.data[i - 1].low > e.low:
+		i = i - 1
+	if i > 0 && s.cases.data[i - 1].low == e.low:
+		ret
+	vec_push(&s.cases, e)
+	let k = s.cases.len - 1
+	while k > i:
+		s.cases.data[k] = s.cases.data[k - 1]
+		k = k - 1
+	s.cases.data[i] = *e
+	ret
+
+# sw_join makes neighbours that take one edge a range.
+pub F sw_join(s: *Switch):
+	let n: isize = 0
+	let i: isize = 0
+	while i < s.cases.len:
+		let e = s.cases.data[i]
+		i = i + 1
+		if n > 0 && s.cases.data[n - 1].high + 1 == e.low && sw_same_edge(&s.cases.data[n - 1], &e):
+			s.cases.data[n - 1].high = e.high
+			continue
+		s.cases.data[n] = e
+		n = n + 1
+	s.cases.len = n
+	ret
+
+# sw_block is a new block of the search.
+pub F sw_block(s: *Switch) -> *IrBlock:
+	let b = ir_block_new(s.f)
+	b.node = s.model.node
+	b.ctx = s.model.ctx
+	ret b
+
+# sw_go makes the edge of e from b.
+pub F sw_go(b: *IrBlock, e: *SwCase):
+	let to = e.to
+	ir_edge(b, to)
+	let a: isize = 0
+	let i: isize = 0
+	while i < to.values.len:
+		let v = to.values.data[i]
+		i = i + 1
+		if v.op == IR_PHI:
+			vec_push(&v.args, &e.args.data[a])
+			a = a + 1
+	ret
+
+pub F sw_compare(s: *Switch, b: *IrBlock, cc: isize, x: *IrValue, kind: isize, bits: u64):
+	let c = th_value(s.f, b, s.model, IR_CMP, IK_BOOL, x, th_const(s.f, s.model, kind, bits))
+	c.aux = cvt(i64, cc)
+	c.aux2 = kind
+	b.kind = BK_IF
+	b.control = c
+	ret
+
+# sw_within makes b test that x is from low to high.
+pub F sw_within(s: *Switch, b: *IrBlock, low: u64, high: u64):
+	if low == high:
+		sw_compare(s, b, CC_EQ, s.x, s.x.kind, low)
+		ret
+	let d = th_value(s.f, b, s.model, IR_SUB, s.kind, s.x, th_const(s.f, s.model, s.kind, low))
+	sw_compare(s, b, CC_BE, d, s.kind, high - low)
+	ret
+
+# sw_sets tests, from b on, the ranges that take one edge as a set of bits, where there are enough of them within 64
+# values; it returns the block the rest goes on from, with those cases gone.
+pub F sw_sets(s: *Switch, b0: *IrBlock) -> *IrBlock:
+	let b = b0
+	let i: isize = 0
+	while i < s.cases.len:
+		let e = s.cases.data[i]
+		let mask: u64 = 0
+		let count: isize = 0
+		let k = i
+		while k < s.cases.len && s.cases.data[k].high - e.low < 64:
+			let c = &s.cases.data[k]
+			k = k + 1
+			if !sw_same_edge(c, &e):
+				continue
+			count = count + 1
+			# By the distance from the lowest: the last value may be the last there is.
+			let v = c.low - e.low
+			while v <= c.high - e.low:
+				mask = mask | (cvt(u64, 1) << v)
+				v = v + 1
+		if count < 3:
+			i = i + 1
+			continue
+		let end = k
+		let top: u64 = 63
+		while mask >> top == 0:
+			top = top - 1
+		let inside = sw_block(s)
+		let rest = sw_block(s)
+		sw_within(s, b, e.low, e.low + top)
+		ir_edge(b, inside)
+		ir_edge(b, rest)
+		let d = th_value(s.f, inside, s.model, IR_SUB, s.kind, s.x, th_const(s.f, s.model, s.kind, e.low))
+		if s.kind != IK_U64:
+			let wide = ir_value_new(s.f, IR_EXT, IK_U64)
+			wide.block = inside
+			wide.node = s.model.node
+			wide.ctx = s.model.ctx
+			vec_push(&wide.args, &d)
+			vec_push(&inside.values, &wide)
+			d = wide
+		let shifted = th_value(s.f, inside, s.model, IR_SHR, IK_U64, th_const(s.f, s.model, IK_U64, mask), d)
+		inside.control = th_value(s.f, inside, s.model, IR_AND, IK_U64, shifted, th_const(s.f, s.model, IK_U64, 1))
+		sw_compare(s, inside, CC_NE, inside.control, IK_U64, 0)
+		sw_go(inside, &e)
+		ir_edge(inside, rest)
+		b = rest
+		# The cases of the set go.
+		let n = i
+		k = i
+		while k < s.cases.len:
+			let c = s.cases.data[k]
+			if k >= end || !sw_same_edge(&c, &e):
+				s.cases.data[n] = c
+				n = n + 1
+			k = k + 1
+		s.cases.len = n
+	ret b
+
+# sw_search ends b with the search among the cases from first up to, not including, last.
+pub F sw_search(s: *Switch, b: *IrBlock, first: isize, last: isize):
+	if last - first > SW_LEAF:
+		let middle = first + (last - first) / 2
+		sw_compare(s, b, CC_B, s.x, s.x.kind, s.cases.data[middle].low)
+		let below = sw_block(s)
+		let above = sw_block(s)
+		ir_edge(b, below)
+		ir_edge(b, above)
+		sw_search(s, below, first, middle)
+		sw_search(s, above, middle, last)
+		ret
+	if first == last:
+		b.kind = BK_PLAIN
+		b.control = null
+		sw_go(b, &s.other)
+		ret
+	let e = &s.cases.data[first]
+	sw_within(s, b, e.low, e.high)
+	sw_go(b, e)
+	if first + 1 == last:
+		sw_go(b, &s.other)
+		ret
+	let next = sw_block(s)
+	ir_edge(b, next)
+	sw_search(s, next, first + 1, last)
+	ret

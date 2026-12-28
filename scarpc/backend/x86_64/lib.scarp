@@ -8,6 +8,7 @@ source codegen
 source lir
 source isel
 source regalloc
+source peephole
 source emit
 source asm
 source encode
@@ -221,7 +222,9 @@ use super::super::ir::ir_arg
 use super::super::ir::ir_fits32
 use super::super::ir::ir_slot_new
 use super::super::ir::ir_type_kind
+use super::super::ir::opt_ext_same
 use super::super::ir::opt_same_operand
+use super::super::ir::opt_same_place
 use super::super::ir::va_value_source_type
 use super::super::link::CodeFragment
 use super::super::link::DataItem

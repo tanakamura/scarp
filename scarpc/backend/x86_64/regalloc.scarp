@@ -99,75 +99,15 @@ pub F ra_add_edge(a: *Allocator, u: isize, v: isize):
 	ret
 
 # ra_block_weights weighs each block by the loops around it, 8 to the power of their number: a register read or
-# written in an inner loop costs more to spill. A loop is the natural one of a back edge, an edge to a block not
-# after its source; its body, the blocks that reach the source without passing the header.
+# written in an inner loop costs more to spill.
 pub F ra_block_weights(lf: *LFunc) -> Vec[i64]:
-	let n = lf.blocks.len
-	let depth: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
-	let preds: Vec[Vec[isize]] = vec_new(lf.arena, cvt(isize, sizeof(Vec[isize])))
-	let i: isize = 0
-	while i < n:
-		inline vec_push_isize(&depth, 0)
-		let p: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
-		vec_push(&preds, &p)
-		i = i + 1
-	i = 0
-	while i < n:
-		let b = lf.blocks.data[i]
-		let j: isize = 0
-		while j < b.succs.len:
-			inline vec_push_isize(&preds.data[(b.succs.data[j]).id], i)
-			j = j + 1
-		i = i + 1
-	let in_loop = bits_new(lf.arena, n)
-	let work: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
-	i = 0
-	while i < n:
-		let b = lf.blocks.data[i]
-		let j: isize = 0
-		while j < b.succs.len:
-			let h = (b.succs.data[j]).id
-			j = j + 1
-			if h > i:
-				continue
-			let w: isize = 0
-			while w < in_loop.len:
-				in_loop.data[w] = 0
-				w = w + 1
-			inline bits_set(&in_loop, h)
-			work.len = 0
-			if !inline bits_has(&in_loop, i):
-				inline bits_set(&in_loop, i)
-				inline vec_push_isize(&work, i)
-			while work.len > 0:
-				let x = work.data[work.len - 1]
-				work.len = work.len - 1
-				let ps = &preds.data[x]
-				let q: isize = 0
-				while q < ps.len:
-					let y = ps.data[q]
-					q = q + 1
-					if !inline bits_has(&in_loop, y):
-						inline bits_set(&in_loop, y)
-						inline vec_push_isize(&work, y)
-			let x: isize = 0
-			while x < n:
-				if inline bits_has(&in_loop, x):
-					depth.data[x] = depth.data[x] + 1
-				x = x + 1
-		i = i + 1
 	let weights: Vec[i64] = vec_new(lf.arena, cvt(isize, sizeof(i64)))
-	i = 0
-	while i < n:
-		let d = depth.data[i]
-		if d > 6:
-			d = 6
-		let wt: i64 = 1
-		while d > 0:
-			wt = wt * 8
-			d = d - 1
-		vec_push(&weights, &wt)
+	let i: isize = 0
+	while i < lf.blocks.len:
+		let d = imin((lf.blocks.data[i]).depth, 6)
 		i = i + 1
+		let weight = cvt(i64, 1) << cvt(u64, 3 * d)
+		vec_push(&weights, &weight)
 	ret weights
 
 pub F ra_build(a: *Allocator):
@@ -777,6 +717,7 @@ pub F ra_rewrite_spills(lf: *LFunc, spilled: *Vec[isize]):
 						ra_held_add(&next, rb, inline lreg_of(inst.a), -1)
 					ra_held_swap(&held, &next)
 					continue
+			ra_fold_spilled(lf, inst, &slots, &held)
 			linst_effects(inst, &defs, &uses)
 			let call = inst.op == VM_CALL || inst.call != null
 			temps.len = 0
@@ -852,6 +793,32 @@ pub F ra_rewrite_spills(lf: *LFunc, spilled: *Vec[isize]):
 			out = kept
 		b.insts = out
 	lf.live_valid = false
+	ret
+
+# ra_fold_spilled lets inst read a spilled register in its slot, as its right operand (or the left one of a
+# comparison), when no register holds the value already and the instruction takes memory there.
+pub F ra_fold_spilled(lf: *LFunc, inst: *LInst, slots: *Vec[*IrSlot], held: *RaHeld):
+	let op = inst.op
+	let a = inst.a
+	let b = inst.b
+	if a == null || b == null || a.k == LO_MEM || b.k == LO_MEM:
+		ret
+	let w: isize = 8
+	if op == VM_ADDSS || op == VM_SUBSS || op == VM_MULSS || op == VM_DIVSS || op == VM_UCOMISS:
+		w = 4
+	elif op == VM_ADD || op == VM_SUB || op == VM_AND || op == VM_OR || op == VM_XOR || op == VM_IMUL || op == VM_CMP:
+		if a.w != 8:
+			ret
+	elif op != VM_ADDSD && op != VM_SUBSD && op != VM_MULSD && op != VM_DIVSD && op != VM_UCOMISD:
+		ret
+	let s = inline ra_slot_of(slots, inline lreg_of(b))
+	if s != null && a.r != b.r && ra_held_find(held, b.r) < 0:
+		inst.b = ra_slot_mem(lf.arena, s, w)
+		ret
+	if op == VM_CMP:
+		s = inline ra_slot_of(slots, inline lreg_of(a))
+		if s != null && ra_held_find(held, a.r) < 0 && (b.k == LO_IMM || b.r != a.r):
+			inst.a = ra_slot_mem(lf.arena, s, w)
 	ret
 
 # RaHeld is what ra_rewrite_spills holds in registers between two instructions.
@@ -1132,6 +1099,7 @@ pub F ra_split_move(lf: *LFunc, at: *LInst, a: *LOp, b: *LOp) -> *LInst:
 pub F lfunc_allocate(lf: *LFunc):
 	let p = lf.ir.program
 	let t = clock_ns()
+	lfunc_loops(lf)
 	ra_split_calls(lf)
 	span_mark(p, "ra.split_calls", t)
 	let round: isize = 0

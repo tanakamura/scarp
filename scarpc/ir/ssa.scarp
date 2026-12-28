@@ -33,9 +33,17 @@ pub F ssa_optimize(f: *IrFunc):
 	if opt_forward_memory(f):
 		opt_simplify(f)
 	opt_merge(f)
+	# A block that joins the value of an inner && or || is one that branches on it only once the outer one is gone.
+	let threads: isize = 0
+	while threads < 6 && opt_thread(f):
+		threads = threads + 1
 	t = span_mark(p, "opt.simplify", t)
 	if opt_cse(f):
 		opt_simplify(f)
+		# Two addresses are the same value now where they were made twice.
+		if opt_forward_memory(f):
+			opt_simplify(f)
+			opt_cse(f)
 	t = span_mark(p, "opt.cse", t)
 	if opt_checks(f):
 		opt_simplify(f)
@@ -51,6 +59,11 @@ pub F ssa_optimize(f: *IrFunc):
 		opt_simplify(f)
 		opt_cse(f)
 	t = span_mark(p, "opt.ivopt", t)
+	# These two look for blocks of one test alone: the dead values go first.
+	ssa_dce(f)
+	let joined = opt_switches(f)
+	if opt_ranges(f) || joined:
+		opt_simplify(f)
 	ssa_dce(f)
 	opt_merge(f)
 	ssa_split_edges(f)

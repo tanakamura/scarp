@@ -1,0 +1,310 @@
+unit
+
+# What memory is known to hold: the loads of it that need not be done again (SPEC-memory-sharing lets the compiler
+# keep a value in a register up to a fence or a call).
+
+# MemPlace is a range of bytes: from origin + index + from up to, not including, origin + index + to. The index is null
+# for a fixed place; its value is from 0 to span, or anything when span is all ones.
+pub R MemPlace:
+	origin: *IrValue
+	index: *IrValue
+	from: i64
+	to: i64
+	span: u64
+
+# MemFact is one thing known at a point of the program, in a list of them, the latest first: that the bytes of place
+# hold value, or, when bound is set, that value is at most place.span. Lists share their ends: what holds after two
+# blocks that join is the part their lists share. depth is the length of the list from here.
+pub R MemFact:
+	place: MemPlace
+	value: *IrValue
+	bound: bool
+	depth: isize
+	next: *MemFact
+
+# The facts kept at a point at most: a longer list starts again.
+pub C MEM_FACTS: isize = 48
+
+pub C MEM_ANY: u64 = 18446744073709551615
+
+# opt_forward_memory reads what is known to be in memory instead of reading it again: a load of the bytes a store
+# wrote, of the kind of the value stored and its width, is that value; a second load of one place and kind is the
+# first. A store ends what is known of the bytes it may write; a call, a copy or clear of memory, or a fence, what
+# is known of all but the slots whose address stays in the function.
+pub F opt_forward_memory(f: *IrFunc) -> bool:
+	ssa_rpo(f)
+	mem_find_leaks(f)
+	let changed = false
+	# The facts at the end of each block done; done counts them.
+	let ends: Vec[*MemFact] = vec_make_zero(f.arena, cvt(isize, sizeof(*MemFact)), f.blocks.len)
+	let done: isize = 0
+	while done < f.blocks.len:
+		let b = f.blocks.data[done]
+		let facts: *MemFact = null
+		let p: isize = 0
+		while p < b.preds.len:
+			let id = (b.preds.data[p]).id
+			if id >= done:
+				# A loop's back edge: what the loop writes is not known yet.
+				facts = null
+				p = b.preds.len
+			elif p == 0:
+				facts = ends.data[id]
+			else:
+				facts = mem_shared(facts, ends.data[id])
+			p = p + 1
+		if b.preds.len == 1 && (b.preds.data[0]).kind == BK_IF:
+			let from = b.preds.data[0]
+			if from.succs.data[0] != from.succs.data[1]:
+				facts = mem_learn(f, facts, from.control, from.succs.data[0] == b)
+		let i: isize = 0
+		while i < b.values.len:
+			let v = b.values.data[i]
+			i = i + 1
+			let op = v.op
+			if op == IR_LOAD:
+				let place = mem_place(facts, inline ir_arg(v, 0), v.aux, ik_width(v.kind))
+				let found = mem_find(facts, &place, v.kind)
+				if found != null:
+					opt_copy(v, found)
+					changed = true
+				else:
+					facts = mem_add(f, facts, &place, v)
+			elif op == IR_STORE:
+				let place = mem_place(facts, inline ir_arg(v, 0), v.aux, v.aux2)
+				facts = mem_forget(f, facts, &place)
+				let stored = ssa_resolve(inline ir_arg(v, 1))
+				if stored.kind != IK_VOID && ik_width(stored.kind) == v.aux2:
+					facts = mem_add(f, facts, &place, stored)
+			elif op == IR_MEMCPY || op == IR_MEMZERO:
+				let place = mem_place(facts, inline ir_arg(v, 0), 0, cvt(isize, v.aux))
+				facts = mem_forget(f, facts, &place)
+			elif op == IR_CALL && v.call.twice:
+				# A later return resumes here with what memory holds then.
+				facts = null
+			elif op == IR_CALL || op == IR_CALL_RESULT || op == IR_FENCE || op == IR_FCONV:
+				facts = mem_forget(f, facts, null)
+			elif op == IR_TRAP_IF:
+				facts = mem_learn(f, facts, inline ir_arg(v, 0), false)
+		ends.data[done] = facts
+		done = done + 1
+	if changed:
+		ssa_copy_prop(f)
+	ret changed
+
+# mem_base is the value the address p is made from, by offsets and indices.
+pub F mem_base(p: *IrValue) -> *IrValue:
+	let v = ssa_resolve(p)
+	while v.op == IR_OFF_PTR || v.op == IR_ADD:
+		v = ssa_resolve(inline ir_arg(v, 0))
+	ret v
+
+# mem_find_leaks marks the slots whose address may be known outside the loads, stores, copies and clears of the
+# function: it is stored, passed, compared, or goes through a phi.
+pub F mem_find_leaks(f: *IrFunc):
+	let k: isize = 0
+	while k < f.slots.len:
+		(f.slots.data[k]).leaked = false
+		k = k + 1
+	k = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		let i: isize = 0
+		while i < b.values.len:
+			let v = b.values.data[i]
+			i = i + 1
+			let a: isize = 0
+			while a < v.args.len:
+				let x = ssa_resolve(inline ir_arg(v, a))
+				let address = a == 0 && (v.op == IR_LOAD || v.op == IR_STORE || v.op == IR_OFF_PTR || v.op == IR_ADD)
+				a = a + 1
+				if !address && v.op != IR_MEMCPY && v.op != IR_MEMZERO && v.op != IR_COPY:
+					mem_leak(x)
+		if b.control != null:
+			mem_leak(b.control)
+		let r: isize = 0
+		while r < b.rets.len:
+			mem_leak(b.rets.data[r])
+			r = r + 1
+	ret
+
+# mem_leak marks the slot the address v is in.
+pub F mem_leak(v: *IrValue):
+	let x = mem_base(v)
+	if x.op == IR_SLOT_ADDR:
+		x.slot.leaked = true
+	ret
+
+# mem_place is the place of the width bytes at p + off.
+pub F mem_place(facts: *MemFact, p0: *IrValue, off: i64, width: isize) -> MemPlace:
+	let place = MemPlace{origin: null, index: null, from: off, to: 0, span: 0}
+	let p = ssa_resolve(p0)
+	while p.op == IR_OFF_PTR:
+		place.from = place.from + p.aux
+		p = ssa_resolve(inline ir_arg(p, 0))
+	if p.op == IR_ADD:
+		place.index = ssa_resolve(inline ir_arg(p, 1))
+		place.span = mem_upper(facts, place.index, 0)
+		if place.span > 4294967295:
+			place.span = MEM_ANY
+		p = ssa_resolve(inline ir_arg(p, 0))
+		while p.op == IR_OFF_PTR:
+			place.from = place.from + p.aux
+			p = ssa_resolve(inline ir_arg(p, 0))
+	place.origin = p
+	place.to = place.from + cvt(i64, width)
+	ret place
+
+# mem_upper is a bound x does not exceed, read unsigned: opt_upper's, or a smaller one from what is known here.
+pub F mem_upper(facts: *MemFact, x0: *IrValue, depth: isize) -> u64:
+	let x = ssa_resolve(x0)
+	let top = opt_upper(x, 0)
+	let k = facts
+	while k != null:
+		if k.bound && k.value == x:
+			top = opt_min(top, k.place.span)
+		k = k.next
+	if x.args.len == 2 && depth < 4 && (ik_width(x.kind) == 8 || !ik_signed(x.kind)) && opt_const(ssa_resolve(inline ir_arg(x, 1))):
+		let c = opt_bits(ssa_resolve(inline ir_arg(x, 1)))
+		if x.op == IR_SHL && c < 32:
+			let u = mem_upper(facts, inline ir_arg(x, 0), depth + 1)
+			if u <= 4294967295 >> c:
+				top = opt_min(top, u << c)
+		elif x.op == IR_MUL && c > 0 && c <= 65535:
+			let u = mem_upper(facts, inline ir_arg(x, 0), depth + 1)
+			if u <= 65535:
+				top = opt_min(top, u * c)
+	ret top
+
+# mem_same_origin reports two origins of one address.
+pub F mem_same_origin(x: *IrValue, y: *IrValue) -> bool:
+	if x == y:
+		ret true
+	if x.op != y.op:
+		ret false
+	if x.op == IR_SLOT_ADDR:
+		ret x.slot == y.slot
+	if x.op == IR_SYM_ADDR:
+		ret x.sym == y.sym
+	ret false
+
+# mem_private reports a slot no pointer from elsewhere reaches.
+pub F mem_private(x: *IrValue) -> bool:
+	ret x.op == IR_SLOT_ADDR && !x.slot.leaked
+
+# mem_apart reports two places that share no byte.
+pub F mem_apart(x: *MemPlace, y: *MemPlace) -> bool:
+	if !mem_same_origin(x.origin, y.origin):
+		# Different slots, a slot and a symbol, or a slot nothing else points to.
+		if x.origin.op == IR_SLOT_ADDR && (y.origin.op == IR_SLOT_ADDR || y.origin.op == IR_SYM_ADDR || mem_private(x.origin)):
+			ret true
+		ret y.origin.op == IR_SLOT_ADDR && (x.origin.op == IR_SYM_ADDR || mem_private(y.origin))
+	if (x.index == null && y.index == null) || x.index == y.index:
+		ret x.to <= y.from || y.to <= x.from
+	let end_x = mem_end(x)
+	let end_y = mem_end(y)
+	ret (end_x != MEM_NO_END && end_x <= y.from) || (end_y != MEM_NO_END && end_y <= x.from)
+
+pub C MEM_NO_END: i64 = 9223372036854775807
+
+# mem_end is the end of the bytes place may be at, or MEM_NO_END.
+pub F mem_end(place: *MemPlace) -> i64:
+	if place.index == null:
+		ret place.to
+	if place.span == MEM_ANY:
+		ret MEM_NO_END
+	ret place.to + cvt(i64, place.span)
+
+# mem_find is the value known to be at place, of kind (or of another integer kind of 8 bytes, whose image is the
+# same), or null.
+pub F mem_find(facts: *MemFact, place: *MemPlace, kind: isize) -> *IrValue:
+	let k = facts
+	while k != null:
+		if !k.bound && k.place.from == place.from && k.place.to == place.to && mem_same_origin(k.place.origin, place.origin):
+			let whole = ik_width(kind) == 8 && !ik_float(kind) && ik_width(k.value.kind) == 8 && !ik_float(k.value.kind)
+			if (k.value.kind == kind || whole) && mem_same_index(k.place.index, place.index):
+				ret k.value
+		k = k.next
+	ret null
+
+pub F mem_same_index(x: *IrValue, y: *IrValue) -> bool:
+	if x == null || y == null:
+		ret x == y
+	ret opt_same_operand(x, y)
+
+# mem_add is facts and that place holds value.
+pub F mem_add(f: *IrFunc, facts: *MemFact, place: *MemPlace, value: *IrValue) -> *MemFact:
+	let k = ptrcast(*MemFact, arena_alloc(f.arena, sizeof(MemFact)))
+	k.place = *place
+	k.value = value
+	k.depth = 1
+	if facts != null && facts.depth < MEM_FACTS:
+		k.next = facts
+		k.depth = facts.depth + 1
+	ret k
+
+# mem_learn is facts and what the condition c, which holds or does not, says of the bound of its operand.
+pub F mem_learn(f: *IrFunc, facts: *MemFact, c0: *IrValue, holds: bool) -> *MemFact:
+	let c = ssa_resolve(c0)
+	if c.op != IR_CMP || ik_float(c.aux2) || !opt_const(ssa_resolve(inline ir_arg(c, 1))):
+		ret facts
+	let cc = cvt(isize, c.aux)
+	if !holds:
+		cc = opt_negate_cc(cc)
+	let top = opt_bits(ssa_resolve(inline ir_arg(c, 1)))
+	if cc == CC_B && top > 0:
+		top = top - 1
+	elif cc != CC_BE && cc != CC_EQ:
+		ret facts
+	let x = ssa_resolve(inline ir_arg(c, 0))
+	let place = MemPlace{origin: x, index: null, from: 0, to: 0, span: top}
+	let k = mem_add(f, facts, &place, x)
+	k.bound = true
+	ret k
+
+# mem_forget is facts without those of the bytes place may be at (null: of all but the private slots).
+pub F mem_forget(f: *IrFunc, facts: *MemFact, place: *MemPlace) -> *MemFact:
+	# The facts up to the last one that goes are made again without those; the rest is shared.
+	let last: *MemFact = null
+	let k = facts
+	while k != null:
+		if mem_loses(k, place):
+			last = k
+		k = k.next
+	if last == null:
+		ret facts
+	let kept: Vec[*MemFact] = vec_new(f.arena, cvt(isize, sizeof(*MemFact)))
+	k = facts
+	while k != last:
+		if !mem_loses(k, place):
+			vec_push(&kept, &k)
+		k = k.next
+	let out = last.next
+	let i = kept.len - 1
+	while i >= 0:
+		let old = kept.data[i]
+		i = i - 1
+		out = mem_add(f, out, &old.place, old.value)
+		out.bound = old.bound
+	ret out
+
+pub F mem_loses(k: *MemFact, place: *MemPlace) -> bool:
+	if k.bound:
+		ret false
+	if place == null:
+		ret !mem_private(k.place.origin)
+	ret !mem_apart(&k.place, place)
+
+# mem_shared is what two lists share.
+pub F mem_shared(x0: *MemFact, y0: *MemFact) -> *MemFact:
+	let x = x0
+	let y = y0
+	while x != y:
+		if x == null || y == null:
+			ret null
+		if x.depth >= y.depth:
+			x = x.next
+		else:
+			y = y.next
+	ret x

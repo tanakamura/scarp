@@ -144,6 +144,7 @@ pub C BK_TRAP: isize = 3
 
 # IrSlot is a frame slot: a local or a temporary. offset is its place in the frame, set by the backend's frame layout.
 # promoted marks one whose contents became SSA values (it takes no frame space).
+# leaked marks one whose address goes elsewhere than to the loads and stores of the function (mem_find_leaks).
 pub R IrSlot:
 	id: isize
 	size: isize
@@ -151,6 +152,7 @@ pub R IrSlot:
 	offset: isize
 	promoted: bool
 	escaped: bool
+	leaked: bool
 	accesses: Vec[*IrValue]
 	vars: Vec[*PVar]
 

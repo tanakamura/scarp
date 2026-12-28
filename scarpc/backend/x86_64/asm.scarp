@@ -190,6 +190,7 @@ pub F asm_opcode(op: isize) -> Str:
 	names[cvt(usize, VM_MOVAPS)] = "movaps"
 	names[cvt(usize, VM_MULW)] = "mul"
 	names[cvt(usize, VM_IMULW)] = "imul"
+	names[cvt(usize, VM_BT)] = "bt"
 	if op < 0 || op >= 128:
 		ret "ud2"
 	let mn = names[cvt(usize, op)]
@@ -339,9 +340,9 @@ pub F place_lines(p: *VProgram, fragments: *CodeFragment, own: *OwnCode):
 	ret
 
 # layout_fragment places the lines of the fragment f (lines[i] for machine[i]) from offset 0, as if its start
-# were aligned to 16, the alignment of a function's start: instruction lengths do not depend on distances
-# (branches and RIP-relative fields are always 4 bytes), so one walk fixes every offset. The fields aimed at the
-# fragment's own labels are filled, the others stay in the lines' relocs. The lines are in mem; what the merge
+# were aligned to 16, the alignment of a function's start. A jump to a label of the fragment takes its 2-byte form
+# where the distance fits a signed byte; the other relative fields are 4 bytes. The fields aimed at the fragment's
+# own labels are filled, the others stay in the lines' relocs. The lines are in mem; what the merge
 # joins goes to f in keep (fragment_text).
 pub F layout_fragment(mem: *Arena, keep: *Arena, f: *CodeFragment, defined: *Table):
 	let view = x86_view(f)
@@ -352,7 +353,10 @@ pub F layout_fragment(mem: *Arena, keep: *Arena, f: *CodeFragment, defined: *Tab
 	vec_reserve(lines, machine.len)
 	lines.len = machine.len
 	let labels = heap_table_new(1, 16, 8)
-	let offset: isize = 0
+	# The bytes of each line, or for an alignment what it aligns to; and the jumps, with the lines they go to.
+	let sizes: Vec[isize] = vec_make_zero(mem, cvt(isize, sizeof(isize)), machine.len)
+	let jumps: Vec[isize] = vec_new(mem, cvt(isize, sizeof(isize)))
+	let targets: Vec[isize] = vec_new(mem, cvt(isize, sizeof(isize)))
 	let index: isize = 0
 	while index < machine.len:
 		let ins = &machine.data[index]
@@ -362,32 +366,103 @@ pub F layout_fragment(mem: *Arena, keep: *Arena, f: *CodeFragment, defined: *Tab
 			fatal("section directive in a fragment")
 		elif op == VM_LABEL:
 			let key = operand_text(mem, ins.left)
-			table_put_str(&labels, key, ptrcast(*u8, &offset))
+			table_put_str(&labels, key, ptrcast(*u8, &index))
 		elif op == VM_ALIGN:
 			let n = cvt(isize, cvt(u64, 1) << ins.left.first)
 			if n > 16:
 				fatal("alignment above 16 in a fragment")
-			let pad = (n - offset % n) % n
-			let line_pad = TextLine{offset: 0, encoded: null, padding: buf_new(mem), relocs: zero(Vec[Relocation])}
-			nop_bytes(pad, &line_pad.padding)
-			lines.data[index] = line_pad
-			offset = offset + pad
+			lines.data[index] = TextLine{offset: 0, encoded: null, padding: buf_new(mem), relocs: zero(Vec[Relocation])}
+			sizes.data[index] = n
 		else:
 			let encoded = encode_instruction(mem, ins, defined)
-			let line = TextLine{offset: offset, encoded: encoded, padding: buf_new(mem), relocs: zero(Vec[Relocation])}
-			lines.data[index] = line
-			offset = offset + encoded.code.len
+			lines.data[index] = TextLine{offset: 0, encoded: encoded, padding: buf_new(mem), relocs: zero(Vec[Relocation])}
+			sizes.data[index] = encoded.code.len
+			if op == VM_JMP || jcc_code(op) >= 0:
+				inline vec_push_isize(&jumps, index)
 		index = index + 1
+	let size = layout_jumps(mem, machine, lines, &labels, &sizes, &jumps, &targets)
+	# The labels' lines become their offsets.
+	let l: isize = 0
+	while l < labels.count:
+		let at = ptrcast(*isize, offset(labels.vals, l * labels.valsize))
+		*at = lines.data[*at].offset
+		l = l + 1
 	let k: isize = 0
 	while k < lines.len:
 		let lk = &lines.data[k]
 		if lk.encoded != null:
 			lk.relocs = encoder_resolve(mem, lk.encoded, lk.offset, &labels)
 		k = k + 1
-	fragment_text(keep, f, &labels, offset)
+	fragment_text(keep, f, &labels, size)
 	fragment_targets(f, defined)
 	table_free(&labels)
 	ret
+
+# layout_jumps chooses the form of each of the jumps and sets the lines' offsets and paddings; it returns the size of
+# the text. Every jump to a label of labels (the line it stands at) starts short, and one whose distance does not fit
+# becomes long, which moves what follows, until all fit: a jump never becomes short again.
+pub F layout_jumps(mem: *Arena, machine: *Vec[Instruction], lines: *Vec[TextLine], labels: *Table, sizes: *Vec[isize], jumps: *Vec[isize],
+		targets: *Vec[isize]) -> isize:
+	let long: Vec[isize] = vec_new(mem, cvt(isize, sizeof(isize)))
+	let j: isize = 0
+	while j < jumps.len:
+		let at = jumps.data[j]
+		let e = lines.data[at].encoded
+		let target: isize = -1
+		if e.fields.len == 1:
+			let found = table_get_str(labels, e.fields.data[0].target)
+			if found != null:
+				target = *ptrcast(*isize, found)
+		inline vec_push_isize(targets, target)
+		inline vec_push_isize(&long, sizes.data[at])
+		if target >= 0:
+			sizes.data[at] = 2
+		j = j + 1
+	let end: isize = 0
+	let again = true
+	while again:
+		again = false
+		end = 0
+		let i: isize = 0
+		while i < machine.len:
+			let line = &lines.data[i]
+			line.offset = end
+			if machine.data[i].opcode == VM_ALIGN:
+				end = inline alignTo(end, sizes.data[i])
+			else:
+				end = end + sizes.data[i]
+			i = i + 1
+		j = 0
+		while j < jumps.len:
+			let at = jumps.data[j]
+			if targets.data[j] >= 0 && sizes.data[at] == 2:
+				let distance = lines.data[targets.data[j]].offset - (lines.data[at].offset + 2)
+				if distance < -128 || distance > 127:
+					sizes.data[at] = long.data[j]
+					again = true
+			j = j + 1
+	j = 0
+	while j < jumps.len:
+		let at = jumps.data[j]
+		if targets.data[j] >= 0 && sizes.data[at] == 2:
+			let e = lines.data[at].encoded
+			let distance = lines.data[targets.data[j]].offset - (lines.data[at].offset + 2)
+			let code: isize = 235
+			if machine.data[at].opcode != VM_JMP:
+				code = jcc_code(machine.data[at].opcode) - 16
+			*e.code.data = cvt(u8, code)
+			*offset(e.code.data, 1) = cvt(u8, cvt(i8, distance))
+			e.code.len = 2
+			e.fields.len = 0
+		j = j + 1
+	let i: isize = 0
+	while i < machine.len:
+		if machine.data[i].opcode == VM_ALIGN:
+			let line = &lines.data[i]
+			nop_bytes(inline alignTo(line.offset, sizes.data[i]) - line.offset, &line.padding)
+			line.offset = 0
+		i = i + 1
+	ret end
 
 # fragment_text gives the laid-out fragment f what the merge joins, in mem, its names and strings copied
 # there: its bytes (size of them), the fields still open (at: from the fragment's start), the labels another

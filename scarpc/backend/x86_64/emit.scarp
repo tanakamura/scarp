@@ -13,6 +13,42 @@ pub R Emitter:
 	save_off: Vec[isize]
 	frameless: bool
 
+# em_sink_exits lays the blocks of each loop together: a block between them that is not in the loop (where a return or
+# a break goes) follows the loop's last. A header comes before the headers inside its loop, so the outer loops go first.
+pub F em_sink_exits(e: *Emitter, order: *Vec[*LBlock]):
+	let l: isize = 0
+	while l < e.lf.loops.len:
+		let loop = &e.lf.loops.data[l]
+		l = l + 1
+		let first: isize = -1
+		let last: isize = -1
+		let i: isize = 0
+		while i < order.len:
+			if inline bits_has(&loop.body, (order.data[i]).id):
+				if first < 0:
+					first = i
+				last = i
+			i = i + 1
+		if first < 0 || last - first + 1 == loop.size:
+			continue
+		let out: Vec[*LBlock] = vec_new(e.lf.arena, cvt(isize, sizeof(*LBlock)))
+		let at = first
+		i = first
+		while i <= last:
+			let b = order.data[i]
+			i = i + 1
+			if inline bits_has(&loop.body, b.id):
+				order.data[at] = b
+				at = at + 1
+			else:
+				vec_push(&out, &b)
+		i = 0
+		while i < out.len:
+			order.data[at] = out.data[i]
+			at = at + 1
+			i = i + 1
+	ret
+
 # em_rotate_loops lays a loop's test after its body. A head that ends in a conditional jump and a jump goes right
 # after the last block of order that jumps back to it with a jump of its own (not after a conditional one): that
 # jump is then left out, and the head's test is the jump back. One branch a turn instead of two, for one jump into
@@ -75,16 +111,28 @@ pub F em_loop_headers(e: *Emitter, order: *Vec[*LBlock]) -> Vec[bool]:
 	ret marks
 
 # em_forward is where a jump to b goes on to: past the blocks that only jump (an edge's block with no copies), which
-# are not laid out. A ring of such blocks (an empty endless loop) stays.
+# are not laid out. A ring of such blocks (an empty endless loop) stays. The marks for the debugger before the jump
+# (LP_DEBUG) go with it: they told what held at no other instruction.
 pub F em_forward(e: *Emitter, b: *LBlock) -> *LBlock:
 	let at = b
 	let steps: isize = 0
-	while at.insts.len == 1 && (at.insts.data[0]).op == VM_JMP && (at.insts.data[0]).a.k == LO_BLOCK:
-		at = (at.insts.data[0]).a.blk
+	while em_only_jumps(at):
+		at = (at.insts.data[at.insts.len - 1]).a.blk
 		steps = steps + 1
 		if steps > e.lf.blocks.len:
 			ret b
 	ret at
+
+pub F em_only_jumps(b: *LBlock) -> bool:
+	let n = b.insts.len
+	if n == 0 || (b.insts.data[n - 1]).op != VM_JMP || (b.insts.data[n - 1]).a.k != LO_BLOCK:
+		ret false
+	let i: isize = 0
+	while i < n - 1:
+		if (b.insts.data[i]).op != LP_DEBUG:
+			ret false
+		i = i + 1
+	ret true
 
 pub F em_operand(mem: *Arena, e: *Emitter, o: *LOp) -> *Operand:
 	if o.k == LO_REG:
@@ -175,7 +223,10 @@ pub F em_layout(e: *Emitter, function: *VFunction):
 			k = k + 1
 			em_note_reg(&used, inst.a)
 			em_note_reg(&used, inst.b)
-	let off: isize = 8
+	# A frame aligned to more than 16 keeps the caller's rsp at rbp-8.
+	let off: isize = 0
+	if lf.ir.frame_align > 16:
+		off = 8
 	let candidates: Vec[isize] = vec_new(e.lf.arena, cvt(isize, sizeof(isize)))
 	inline vec_push_isize(&candidates, VM_REG_RBX)
 	inline vec_push_isize(&candidates, VM_REG_R12)
@@ -224,6 +275,13 @@ pub F em_layout(e: *Emitter, function: *VFunction):
 			local.slot = 0
 		l = l + 1
 	ret
+
+# em_falls reports a block whose code may go on to the one laid out after it.
+pub F em_falls(b: *LBlock) -> bool:
+	if b.insts.len == 0:
+		ret true
+	let last = b.insts.data[b.insts.len - 1]
+	ret last.op != LP_RET && last.op != VM_UD2 && (last.op != VM_JMP || last.a.k != LO_TRAP)
 
 pub F em_inverse(op: isize) -> isize:
 	if op == VM_JE:
@@ -290,9 +348,13 @@ pub F em_prologue(e: *Emitter, function: *VFunction):
 	if function.frame_alignment <= 16:
 		vm_emit(w, VM_MOV, vm_reg(w.lasting, VM_REG_RBP, 8), vm_reg(w.lasting, VM_REG_RSP, 8))
 		vm_frame_effect(w, plain_body_frame())
-		if function.stack_size > 0:
-			vm_emit(w, VM_SUB, vm_reg(w.lasting, VM_REG_RSP, 8), vm_imm(w.lasting, cvt(u64, function.stack_size)))
-		em_save_registers(e)
+		let sv: isize = 0
+		while sv < e.saved.len:
+			vm_emit(w, VM_PUSH, vm_reg(w.lasting, e.saved.data[sv], 8), null)
+			sv = sv + 1
+		let rest = function.stack_size - 8 * e.saved.len
+		if rest > 0:
+			vm_emit(w, VM_SUB, vm_reg(w.lasting, VM_REG_RSP, 8), vm_imm(w.lasting, cvt(u64, rest)))
 		vorigin_leave(w, prologue_saved)
 		ret
 	vm_emit(w, VM_MOV, vm_reg(w.lasting, VM_REG_R11, 8), vm_reg(w.lasting, VM_REG_RSP, 8))
@@ -306,7 +368,32 @@ pub F em_prologue(e: *Emitter, function: *VFunction):
 	vorigin_leave(w, prologue_saved)
 	ret
 
-# em_save_registers stores the callee-saved registers the body uses in their slots of the frame.
+# em_epilogue restores the registers em_prologue saved, takes the frame down and returns.
+pub F em_epilogue(e: *Emitter, function: *VFunction):
+	let w = e.w
+	if e.frameless:
+		vm_emit(w, VM_RET, null, null)
+		ret
+	let r = e.saved.len - 1
+	if function.frame_alignment > 16:
+		while r >= 0:
+			vm_emit(w, VM_MOV, vm_reg(w.lasting, e.saved.data[r], 8), vm_frame(w.lasting, e.save_off.data[r], 0, 8))
+			r = r - 1
+		vm_emit(w, VM_MOV, vm_reg(w.lasting, VM_REG_RSP, 8), vm_frame(w.lasting, 8, 0, 8))
+	else:
+		let rest = function.stack_size - 8 * e.saved.len
+		if rest > 0:
+			vm_emit(w, VM_ADD, vm_reg(w.lasting, VM_REG_RSP, 8), vm_imm(w.lasting, cvt(u64, rest)))
+		while r >= 0:
+			vm_emit(w, VM_POP, vm_reg(w.lasting, e.saved.data[r], 8), null)
+			r = r - 1
+	vm_frame_effect(w, FrameRule{base: VM_REG_RSP, indirect: false, deref: 0, offset: 16, saved_rbp: true})
+	vm_emit(w, VM_POP, vm_reg(w.lasting, VM_REG_RBP, 8), null)
+	vm_frame_effect(w, entry_frame())
+	vm_emit(w, VM_RET, null, null)
+	ret
+
+# em_save_registers stores the callee-saved registers the body uses in their slots of a frame aligned to more than 16.
 pub F em_save_registers(e: *Emitter):
 	let w = e.w
 	let sv: isize = 0
@@ -372,6 +459,7 @@ pub F em_function(w: *VProgram, function: *VFunction, lf: *LFunc):
 	vm_emit(w, VM_FUNCTION_NAME, vm_symbol(w.lasting, function.label), vm_symbol(w.lasting, str_cat3(w.lasting, vmodule_path(w.lasting, function.owner), "::", function.name)))
 	if !e.frameless:
 		em_prologue(&e, function)
+	em_sink_exits(&e, &order)
 	em_rotate_loops(&e, &order)
 	let headers = em_loop_headers(&e, &order)
 	let oi: isize = 0
@@ -383,8 +471,9 @@ pub F em_function(w: *VProgram, function: *VFunction, lf: *LFunc):
 		# Where the block's code starts: its label, or the prologue for the entry (which only the entry follows).
 		let block_start = x86_of(w).machine.len
 		if oi > 0:
-			if headers.data[oi]:
-				# A loop's head starts a 16-byte line, as the instructions fetch them.
+			if headers.data[oi] && ((order.data[oi - 1]).depth < b.depth || !em_falls(order.data[oi - 1])):
+				# A loop's head starts a 16-byte line, as the instructions fetch them; not where a turn of the loop
+				# would run through the padding.
 				vm_emit(w, VM_ALIGN, vm_imm(w.lasting, 4), null)
 			vm_emit(w, VM_LABEL, vm_label(w.lasting, VM_LABEL_LOCAL, cvt(u64, e.labels.data[b.id]), 0), null)
 		else:
@@ -416,14 +505,7 @@ pub F em_function(w: *VProgram, function: *VFunction, lf: *LFunc):
 				continue
 			if inst.op == LP_RET:
 				let ret_saved = vorigin_enter(w, Origin{node: inst.node, function: null, role: ORIGIN_EPILOGUE, context: 0})
-				let r: isize = 0
-				while r < e.saved.len:
-					vm_emit(w, VM_MOV, vm_reg(w.lasting, e.saved.data[r], 8), vm_frame(w.lasting, e.save_off.data[r], 0, 8))
-					r = r + 1
-				if e.frameless:
-					vm_emit(w, VM_RET, null, null)
-				else:
-					vaepilogue(w)
+				em_epilogue(&e, function)
 				vorigin_leave(w, ret_saved)
 				continue
 			let a: *Operand = null
@@ -462,21 +544,4 @@ pub F em_function(w: *VProgram, function: *VFunction, lf: *LFunc):
 		c = c + 1
 		if !flag_get_of(&seen, &node) && tab_get_of(&w.fates, &node) == null:
 			vfate(w, node, fate_folded())
-	ret
-
-# vaepilogue emits the frame teardown and the return.
-pub F vaepilogue(context: *VProgram):
-	let origin = Origin{node: null, function: null, role: ORIGIN_EPILOGUE, context: 0}
-	if x86_of(context).origin != null:
-		origin.node = x86_of(context).origin.node
-	let saved = vorigin_enter(context, origin)
-	if context.current_function.frame_alignment <= 16:
-		vm_emit(context, VM_MOV, vm_reg(context.lasting, VM_REG_RSP, 8), vm_reg(context.lasting, VM_REG_RBP, 8))
-	else:
-		vm_emit(context, VM_MOV, vm_reg(context.lasting, VM_REG_RSP, 8), vm_frame(context.lasting, 8, 0, 8))
-	vm_frame_effect(context, FrameRule{base: VM_REG_RSP, indirect: false, deref: 0, offset: 16, saved_rbp: true})
-	vm_emit(context, VM_POP, vm_reg(context.lasting, VM_REG_RBP, 8), null)
-	vm_frame_effect(context, entry_frame())
-	vm_emit(context, VM_RET, null, null)
-	x86_of(context).origin = saved
 	ret

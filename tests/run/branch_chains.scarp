@@ -1,0 +1,70 @@
+# Chains of tests of one value, which the compiler makes searches, sets of bits and ranges, and values kept in
+# registers past stores through pointers that may be the same.
+unit branch_chains
+
+F printf(format: *const char, ...) -> i32 extern "printf"
+
+# The constant -1 is the last of the unsigned images; 2 is tested twice, and the first test holds.
+F signs(x: i64) -> i64:
+	if x == -1 || x == -3 || x == -5 || x == 2:
+		ret 1
+	elif x == 0 || x == 2 || x == 4 || x == 9:
+		ret 2
+	elif x == 63:
+		ret 3
+	elif x == 64:
+		ret 4
+	elif x == -64:
+		ret 5
+	ret 0
+
+F narrow(x: i8) -> i64:
+	let r: i64 = 7
+	if x == -128 || x == -126 || x == -1 || x == 127:
+		r = 1
+	elif x == -127:
+		r = 2
+	elif x == 5 || x == 7 || x == 9:
+		r = r + 3
+	elif x == 6:
+		r = 4
+	ret r * 10 + 1
+
+F letters(c: u8) -> i64:
+	if (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95:
+		ret 1
+	if !(c < 48 || c > 57):
+		ret 2
+	ret 0
+
+F around(x: i32) -> i64:
+	if x >= -2 && x <= 3:
+		ret 1
+	if x > 2147483640 && x <= 2147483647:
+		ret 2
+	ret 0
+
+F same(p: *i64, q: *i64) -> i64:
+	let a = p[0]
+	q[0] = a + 1
+	p[1] = q[0] + p[0]
+	q[1] = q[1] * 2
+	ret p[0] * 100 + p[1]
+
+F main() -> i32 export "main":
+	let h: u64 = 1
+	let i: i64 = -300
+	while i < 300:
+		h = (h * 31 + cvt(u64, signs(i))) & 268435455
+		h = (h * 31 + cvt(u64, narrow(cvt(i8, i)))) & 268435455
+		h = (h * 31 + cvt(u64, letters(cvt(u8, i)))) & 268435455
+		h = (h * 31 + cvt(u64, around(cvt(i32, i)))) & 268435455
+		i = i + 1
+	printf("%llu\n\0".data, h)
+	printf("%lld %lld %lld %lld\n\0".data, signs(-1), signs(2), signs(-64), signs(4294967295))
+	printf("%lld %lld %lld\n\0".data, around(2147483647), around(2147483640), around(-2147483647))
+	let a = zero([2]i64)
+	let b = zero([2]i64)
+	printf("%lld\n\0".data, same(&a[0], &b[0]))
+	printf("%lld\n\0".data, same(&a[0], &a[0]))
+	ret 0

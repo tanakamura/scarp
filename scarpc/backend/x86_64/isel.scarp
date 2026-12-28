@@ -142,7 +142,8 @@ pub F isel_fconst(s: *ISel, bits: u64) -> *Operand:
 	ret label
 
 # isel_addr is the memory operand of width w at p + off.
-pub F isel_addr(s: *ISel, p: *IrValue, off: i64, w: isize) -> *LOp:
+pub F isel_addr(s: *ISel, p: *IrValue, off0: i64, w: isize) -> *LOp:
+	let off = off0
 	if p.op == IR_SLOT_ADDR:
 		let m = lmem(s.lf.arena, VM_REG_RBP, off, w)
 		m.slot = p.slot
@@ -158,11 +159,20 @@ pub F isel_addr(s: *ISel, p: *IrValue, off: i64, w: isize) -> *LOp:
 		let y = inline ir_arg(p, 1)
 		let index: isize = -1
 		let scale: isize = 1
-		if s.folded.data[y.id]:
-			index = isel_reg(s, inline ir_arg(y, 0))
+		let more: i64 = 0
+		if y.op == IR_SHL && s.folded.data[y.id]:
 			scale = cvt(isize, cvt(u64, 1) << cvt(u64, inline ir_arg(y, 1).aux))
-		else:
-			index = isel_reg(s, y)
+			y = inline ir_arg(y, 0)
+		if y.op == IR_ADD && s.folded.data[y.id]:
+			# (x + c) * scale: x is the index.
+			more = inline ir_arg(y, 1).aux * cvt(i64, scale)
+			y = inline ir_arg(y, 0)
+		index = isel_reg(s, y)
+		if !ir_fits32(off + more):
+			let whole = isel_new_reg(s)
+			isel_emit(s, VM_LEA, lreg(s.lf.arena, whole, 8), isel_addr(s, p, 0, 0))
+			ret lmem(s.lf.arena, whole, off, w)
+		off = off + more
 		let m = isel_addr(s, inline ir_arg(p, 0), off, w)
 		if m.base < 0 || m.index >= 0:
 			m = lmem(s.lf.arena, isel_reg(s, inline ir_arg(p, 0)), off, w)
@@ -171,9 +181,13 @@ pub F isel_addr(s: *ISel, p: *IrValue, off: i64, w: isize) -> *LOp:
 		ret m
 	ret lmem(s.lf.arena, isel_reg(s, p), off, w)
 
-# isel_fold_addresses marks the pointer sums whose only use is an address (of a load, a store or an offset): they
-# become the base and index of the memory operands, with a shift by 0 to 3 of their own as the scale.
+# isel_fold_addresses marks what becomes part of another instruction: a pointer sum used only as an address (of loads,
+# stores and offsets, a few), which becomes the base and index of their memory operands; a shift by 0 to 3 used only
+# by such sums, their scale, or by one 64-bit sum (lea); the mask by 63 of a shift's count.
 pub F isel_fold_addresses(s: *ISel):
+	# How many of a value's uses are addresses.
+	let addresses: Vec[isize] = vec_make_zero(s.lf.arena, cvt(isize, sizeof(isize)), s.uses.len)
+	let sums: Vec[*IrValue] = vec_new(s.lf.arena, cvt(isize, sizeof(*IrValue)))
 	let k: isize = 0
 	while k < s.f.blocks.len:
 		let b = s.f.blocks.data[k]
@@ -184,15 +198,59 @@ pub F isel_fold_addresses(s: *ISel):
 			i = i + 1
 			if (v.op == IR_LOAD || v.op == IR_STORE || v.op == IR_OFF_PTR) && v.args.len > 0:
 				let p = inline ir_arg(v, 0)
-				if p.op == IR_ADD && p.kind == IK_PTR && s.uses.data[p.id] == 1:
-					if isel_scaled(s, inline ir_arg(p, 0)) && !isel_scaled(s, inline ir_arg(p, 1)):
-						let t = inline ir_arg(p, 0)
-						p.args.data[0] = inline ir_arg(p, 1)
-						p.args.data[1] = t
-					s.folded.data[p.id] = true
-					let y = inline ir_arg(p, 1)
-					if isel_scaled(s, y):
-						s.folded.data[y.id] = true
+				addresses.data[p.id] = addresses.data[p.id] + 1
+				if p.op == IR_ADD && p.kind == IK_PTR && addresses.data[p.id] == 1:
+					vec_push(&sums, &p)
+			elif v.op == IR_SHL || v.op == IR_SHR || v.op == IR_SAR:
+				let count = inline ir_arg(v, 1)
+				if count.op == IR_AND && s.uses.data[count.id] == 1 && inline ir_arg(count, 1).op == IR_CONST && inline ir_arg(count, 1).aux == 63:
+					s.folded.data[count.id] = true
+	# The uses of each shift by the sums that fold.
+	let scales: Vec[isize] = vec_make_zero(s.lf.arena, cvt(isize, sizeof(isize)), s.uses.len)
+	k = 0
+	while k < sums.len:
+		let p = sums.data[k]
+		k = k + 1
+		if s.uses.data[p.id] != addresses.data[p.id] || s.uses.data[p.id] > 3:
+			continue
+		if isel_scale(inline ir_arg(p, 0)) && !isel_scale(inline ir_arg(p, 1)):
+			let t = inline ir_arg(p, 0)
+			p.args.data[0] = inline ir_arg(p, 1)
+			p.args.data[1] = t
+		s.folded.data[p.id] = true
+		let y = inline ir_arg(p, 1)
+		if isel_scale(y):
+			scales.data[y.id] = scales.data[y.id] + 1
+	k = 0
+	while k < sums.len:
+		let p = sums.data[k]
+		k = k + 1
+		let y = inline ir_arg(p, 1)
+		if s.folded.data[p.id] && isel_scale(y) && scales.data[y.id] == s.uses.data[y.id]:
+			s.folded.data[y.id] = true
+			y = inline ir_arg(y, 0)
+		elif s.uses.data[p.id] != 1:
+			continue
+		# A small constant added to the index, for it alone, joins the offset.
+		if (s.folded.data[p.id] && y.op == IR_ADD && ik_width(y.kind) == 8 && s.uses.data[y.id] == 1 &&
+				inline ir_arg(y, 1).op == IR_CONST && inline ir_arg(y, 1).aux >= -65536 && inline ir_arg(y, 1).aux <= 65536):
+			s.folded.data[y.id] = true
+	k = 0
+	while k < s.f.blocks.len:
+		let b = s.f.blocks.data[k]
+		k = k + 1
+		let i: isize = 0
+		while i < b.values.len:
+			let v = b.values.data[i]
+			i = i + 1
+			if v.op != IR_ADD || ik_float(v.kind) || ik_width(v.kind) != 8 || s.folded.data[v.id]:
+				continue
+			if isel_scaled(s, inline ir_arg(v, 0)) && !isel_scaled(s, inline ir_arg(v, 1)) && !isel_remat(inline ir_arg(v, 1)):
+				let t = inline ir_arg(v, 0)
+				v.args.data[0] = inline ir_arg(v, 1)
+				v.args.data[1] = t
+			if isel_scaled(s, inline ir_arg(v, 1)):
+				s.folded.data[inline ir_arg(v, 1).id] = true
 	ret
 
 # isel_div_partner is the other of the integer / and % of v's operands in v's block, not made yet: one idiv or div
@@ -210,17 +268,34 @@ pub F isel_div_partner(s: *ISel, v: *IrValue) -> *IrValue:
 			ret w
 	ret null
 
-# isel_reg_unless_folded is v's register, or -1 for a load folded into its user.
-pub F isel_reg_unless_folded(s: *ISel, v: *IrValue) -> isize:
+# isel_operand is v as the right operand of an operation: the memory of a load folded into it (isel_fold_loads) or
+# of a float constant, an immediate that fits, else a register.
+pub F isel_operand(s: *ISel, v: *IrValue) -> *LOp:
 	if v.op == IR_LOAD && s.folded.data[v.id]:
-		ret -1
-	ret isel_reg(s, v)
+		ret isel_addr(s, inline ir_arg(v, 0), v.aux, ik_width(v.kind))
+	if v.op == IR_CONST && ik_float(v.kind) && v.aux != 0:
+		let m = lmem(s.lf.arena, -1, 0, ik_width(v.kind))
+		m.sym = isel_fconst(s, cvt(u64, v.aux))
+		ret m
+	if ik_float(v.kind):
+		ret lreg(s.lf.arena, isel_reg(s, v), 8)
+	ret isel_src(s, v)
 
-# isel_fold_loads folds a float load into the float add, subtract, multiply or divide that is its only use, as
-# the right operand (the left one of an add or a multiply is swapped there): the operation reads the memory
-# itself. The load must be in the operation's block with nothing between them that writes memory, since it now
-# reads where the operation stands.
+# isel_reads_memory reports an operation whose right operand may be memory: a float add, subtract, multiply or
+# divide, and the 64-bit integer ones (a narrower load widens as it reads).
+pub F isel_reads_memory(v: *IrValue) -> bool:
+	if ik_float(v.kind):
+		ret v.op == IR_ADD || v.op == IR_SUB || v.op == IR_MUL || v.op == IR_DIV
+	if ik_width(v.kind) != 8:
+		ret false
+	ret v.op == IR_ADD || v.op == IR_SUB || v.op == IR_MUL || v.op == IR_AND || v.op == IR_OR || v.op == IR_XOR
+
+# isel_fold_loads folds a load into the operation that is its only use, as the right operand (the left one of an
+# operation that commutes is swapped there): the operation reads the memory itself. The load must be in the
+# operation's block with nothing between them that writes memory, since it now reads where the operation stands. A
+# load folded into a comparison reads where the trap or the branch that tests it stands.
 pub F isel_fold_loads(s: *ISel):
+	isel_fold_updates(s)
 	let k: isize = 0
 	while k < s.f.blocks.len:
 		let b = s.f.blocks.data[k]
@@ -229,9 +304,13 @@ pub F isel_fold_loads(s: *ISel):
 		while i < b.values.len:
 			let v = b.values.data[i]
 			i = i + 1
-			if !ik_float(v.kind) || (v.op != IR_ADD && v.op != IR_SUB && v.op != IR_MUL && v.op != IR_DIV):
+			if v.op == IR_CMP && !ik_float(v.aux2):
+				isel_fold_compared(s, b, v, i - 1)
 				continue
-			if (!isel_foldable_load(s, b, v, inline ir_arg(v, 1), i - 1) && (v.op == IR_ADD || v.op == IR_MUL) &&
+			if !isel_reads_memory(v) || s.folded.data[v.id]:
+				continue
+			if (!isel_foldable_load(s, b, v, inline ir_arg(v, 1), i - 1) && v.op != IR_SUB && v.op != IR_DIV &&
+					!isel_remat(inline ir_arg(v, 1)) && !s.folded.data[inline ir_arg(v, 1).id] &&
 					inline ir_arg(v, 0) != inline ir_arg(v, 1) && isel_foldable_load(s, b, v, inline ir_arg(v, 0), i - 1)):
 				let t = inline ir_arg(v, 0)
 				v.args.data[0] = inline ir_arg(v, 1)
@@ -240,10 +319,100 @@ pub F isel_fold_loads(s: *ISel):
 				s.folded.data[inline ir_arg(v, 1).id] = true
 	ret
 
+# isel_updates reports an operation that memory takes in place: add [m], x.
+pub F isel_updates(op: isize) -> bool:
+	ret op == IR_ADD || op == IR_SUB || op == IR_AND || op == IR_OR || op == IR_XOR
+
+# isel_fold_updates folds the load and the operation of m = m + x into the store, when nothing else uses them and
+# nothing between the load and the store writes memory.
+pub F isel_fold_updates(s: *ISel):
+	let k: isize = 0
+	while k < s.f.blocks.len:
+		let b = s.f.blocks.data[k]
+		k = k + 1
+		let i: isize = 0
+		while i < b.values.len:
+			let v = b.values.data[i]
+			i = i + 1
+			if v.op != IR_STORE:
+				continue
+			let x = inline ir_arg(v, 1)
+			if !isel_updates(x.op) || ik_float(x.kind) || x.kind == IK_PTR || x.block != b || s.uses.data[x.id] != 1 || s.folded.data[x.id]:
+				continue
+			if x.op != IR_SUB && !isel_updated(s, b, v, x, i - 1) && !isel_remat(inline ir_arg(x, 1)):
+				let t = inline ir_arg(x, 0)
+				x.args.data[0] = inline ir_arg(x, 1)
+				x.args.data[1] = t
+			if isel_updated(s, b, v, x, i - 1):
+				s.folded.data[x.id] = true
+				s.folded.data[inline ir_arg(x, 0).id] = true
+	ret
+
+# isel_updated reports the left operand of x a load, for x alone, of the bytes the store v (at index at) writes.
+pub F isel_updated(s: *ISel, b: *IrBlock, v: *IrValue, x: *IrValue, at: isize) -> bool:
+	let y = inline ir_arg(x, 0)
+	if y.op != IR_LOAD || y.aux != v.aux || ik_width(y.kind) != v.aux2 || !opt_same_place(inline ir_arg(y, 0), inline ir_arg(v, 0)):
+		ret false
+	ret !s.folded.data[inline ir_arg(x, 1).id] && isel_foldable_load(s, b, x, y, at)
+
+# isel_fold_compared folds a load into the integer comparison v at index k of block b, on either side: cmp reads its
+# memory at the load's width, so both sides must be of the load's kind, and an order of its signedness.
+pub F isel_fold_compared(s: *ISel, b: *IrBlock, v: *IrValue, k: isize):
+	let at = k
+	if s.fused.data[v.id]:
+		# It is made at its use, which must be one, in this block.
+		if s.uses.data[v.id] != 1:
+			ret
+		at = k + 1
+		while at < b.values.len && ((b.values.data[at]).op != IR_TRAP_IF || inline ir_arg(b.values.data[at], 0) != v):
+			at = at + 1
+		if at == b.values.len && b.control != v:
+			ret
+	if isel_tests_bit(s, v):
+		let test = inline ir_arg(v, 0)
+		s.folded.data[test.id] = true
+		s.folded.data[inline ir_arg(test, 0).id] = true
+		ret
+	let side: isize = 0
+	while side < 2:
+		let y = inline ir_arg(v, side)
+		let other = inline ir_arg(v, 1 - side)
+		side = side + 1
+		if y.op != IR_LOAD:
+			continue
+		if other.op == IR_CONST && (side == 2 || !ir_fits32(other.aux)):
+			continue
+		if other.kind != y.kind && ik_width(y.kind) != 8:
+			continue
+		let cc = cvt(isize, v.aux)
+		let signed = cc == CC_LT || cc == CC_LE || cc == CC_GT || cc == CC_GE
+		if ik_width(y.kind) != 8 && cc != CC_EQ && cc != CC_NE && signed != ik_signed(y.kind):
+			continue
+		# [rip+label] with an immediate after it: the constant goes to a register instead, so nothing is won.
+		if other.op == IR_CONST && isel_rip(inline ir_arg(y, 0)):
+			continue
+		if isel_foldable_load(s, b, v, y, at):
+			s.folded.data[y.id] = true
+			ret
+	ret
+
+# isel_tests_bit reports the comparison v of (x >> n) & 1 with 0, its operands for it alone.
+pub F isel_tests_bit(s: *ISel, v: *IrValue) -> bool:
+	let x = inline ir_arg(v, 0)
+	if (x.op != IR_AND || s.uses.data[x.id] != 1 || s.folded.data[x.id] || (v.aux != CC_NE && v.aux != CC_EQ) || inline ir_arg(v, 1).op != IR_CONST ||
+			inline ir_arg(v, 1).aux != 0 || inline ir_arg(x, 1).op != IR_CONST || inline ir_arg(x, 1).aux != 1):
+		ret false
+	let shift = inline ir_arg(x, 0)
+	ret shift.op == IR_SHR && ik_width(shift.kind) == 8 && s.uses.data[shift.id] == 1 && inline ir_arg(shift, 1).op != IR_CONST && !s.folded.data[inline ir_arg(shift, 1).id]
+
+# isel_rip reports an address that is a symbol's, with no register in it.
+pub F isel_rip(p: *IrValue) -> bool:
+	ret p.op == IR_SYM_ADDR || (p.op == IR_OFF_PTR && isel_rip(inline ir_arg(p, 0)))
+
 # isel_foldable_load reports y a load of v's kind in block b, used only by v (at index at), with no value between
 # them that writes memory.
 pub F isel_foldable_load(s: *ISel, b: *IrBlock, v: *IrValue, y: *IrValue, at: isize) -> bool:
-	if y.op != IR_LOAD || y.kind != v.kind || y.block != b || s.uses.data[y.id] != 1 || (inline ir_arg(v, 0) == y && inline ir_arg(v, 1) == y):
+	if y.op != IR_LOAD || (v.op != IR_CMP && y.kind != v.kind) || s.folded.data[y.id] || y.block != b || s.uses.data[y.id] != 1 || (inline ir_arg(v, 0) == y && inline ir_arg(v, 1) == y):
 		ret false
 	let j = at - 1
 	while j >= 0:
@@ -256,9 +425,13 @@ pub F isel_foldable_load(s: *ISel, b: *IrBlock, v: *IrValue, y: *IrValue, at: is
 		j = j - 1
 	ret false
 
-# isel_scaled reports a shift by 0 to 3 used only once: a scale of an index.
+# isel_scaled reports a scale of an index used only once.
 pub F isel_scaled(s: *ISel, y: *IrValue) -> bool:
-	if y.op != IR_SHL || s.uses.data[y.id] != 1:
+	ret isel_scale(y) && s.uses.data[y.id] == 1
+
+# isel_scale reports a 64-bit shift by 0 to 3: a scale of an index.
+pub F isel_scale(y: *IrValue) -> bool:
+	if y.op != IR_SHL || ik_width(y.kind) != 8:
 		ret false
 	let c = inline ir_arg(y, 1)
 	ret c.op == IR_CONST && c.aux >= 0 && c.aux <= 3
@@ -342,8 +515,8 @@ pub F isel_fcompare(s: *ISel, c: *IrValue) -> isize:
 	let ucomi = VM_UCOMISD
 	if c.aux2 == IK_F32:
 		ucomi = VM_UCOMISS
-	let a = isel_reg(s, inline ir_arg(c, 0))
-	let b = isel_reg(s, inline ir_arg(c, 1))
+	let a = inline ir_arg(c, 0)
+	let b = inline ir_arg(c, 1)
 	let cc = cvt(isize, c.aux)
 	let result = cc
 	if cc == CC_LT || cc == CC_LE:
@@ -354,12 +527,36 @@ pub F isel_fcompare(s: *ISel, c: *IrValue) -> isize:
 		result = CC_A
 	elif cc == CC_LE || cc == CC_GE:
 		result = CC_AE
-	isel_emit(s, ucomi, lreg(s.lf.arena, a, 8), lreg(s.lf.arena, b, 8))
+	let left = lreg(s.lf.arena, isel_reg(s, a), 8)
+	isel_emit(s, ucomi, left, isel_operand(s, b))
 	ret result
 
 # isel_compare emits the comparison of a CMP value and returns its condition.
 pub F isel_compare(s: *ISel, c: *IrValue) -> isize:
-	isel_emit(s, VM_CMP, lreg(s.lf.arena, isel_reg(s, inline ir_arg(c, 0)), 8), isel_src(s, inline ir_arg(c, 1)))
+	let x = inline ir_arg(c, 0)
+	let y = inline ir_arg(c, 1)
+	if s.folded.data[x.id] && x.op == IR_AND:
+		# (bits >> n) & 1 != 0: bt puts the bit in the carry.
+		let shift = inline ir_arg(x, 0)
+		let bits = isel_reg(s, inline ir_arg(shift, 0))
+		isel_emit(s, VM_BT, lreg(s.lf.arena, bits, 8), lreg(s.lf.arena, isel_reg(s, inline ir_arg(shift, 1)), 8))
+		if c.aux == CC_NE:
+			ret CC_B
+		ret CC_AE
+	if x.op == IR_LOAD && s.folded.data[x.id]:
+		let w = ik_width(x.kind)
+		let m = isel_addr(s, inline ir_arg(x, 0), x.aux, w)
+		let right = isel_src(s, y)
+		right.w = w
+		if right.k == LO_IMM && w < 8:
+			right.imm = right.imm & ((cvt(u64, 1) << cvt(u64, w * 8)) - 1)
+		isel_emit(s, VM_CMP, m, right)
+		ret cvt(isize, c.aux)
+	let left = lreg(s.lf.arena, isel_reg(s, x), 8)
+	let right = isel_operand(s, y)
+	if right.k == LO_MEM:
+		left.w = right.w
+	isel_emit(s, VM_CMP, left, right)
 	ret cvt(isize, c.aux)
 
 pub F isel_def(s: *ISel, v: *IrValue) -> isize:
@@ -427,12 +624,7 @@ pub F isel_value(s: *ISel, v: *IrValue):
 	if ik_float(v.kind) && (op == IR_ADD || op == IR_SUB || op == IR_MUL || op == IR_DIV):
 		let d = isel_def(s, v)
 		isel_move(s, d, isel_reg(s, inline ir_arg(v, 0)))
-		let y = inline ir_arg(v, 1)
-		let right = lreg(s.lf.arena, isel_reg_unless_folded(s, y), 8)
-		if s.folded.data[y.id]:
-			# The load folded into the operation (isel_fold_loads).
-			right = isel_addr(s, inline ir_arg(y, 0), y.aux, ik_width(y.kind))
-		isel_emit(s, isel_sse(op, v.kind), lreg(s.lf.arena, d, 8), right)
+		isel_emit(s, isel_sse(op, v.kind), lreg(s.lf.arena, d, 8), isel_operand(s, inline ir_arg(v, 1)))
 		ret
 	if ik_float(v.kind) && op == IR_NEG:
 		# The sign bit flips (vaoperation): xorps with the sign bit, read from .rodata.
@@ -504,15 +696,43 @@ pub F isel_value(s: *ISel, v: *IrValue):
 	if op == IR_ADD || op == IR_SUB || op == IR_MUL || op == IR_AND || op == IR_OR || op == IR_XOR:
 		let x = inline ir_arg(v, 0)
 		let y = inline ir_arg(v, 1)
+		if op == IR_ADD && s.folded.data[y.id] && y.op == IR_SHL:
+			# x + y * scale: lea.
+			let index = isel_reg(s, inline ir_arg(y, 0))
+			let m = lmem(s.lf.arena, isel_reg(s, x), 0, 0)
+			m.index = index
+			m.scale = cvt(isize, cvt(u64, 1) << cvt(u64, inline ir_arg(y, 1).aux))
+			let sum = isel_def(s, v)
+			isel_emit(s, VM_LEA, lreg(s.lf.arena, sum, 8), m)
+			ret
+		if op == IR_MUL && ik_width(v.kind) == 8 && y.op == IR_CONST && (y.aux == 3 || y.aux == 5 || y.aux == 9):
+			# x + x * 2, 4 or 8.
+			let m = lmem(s.lf.arena, isel_reg(s, x), 0, 0)
+			m.index = m.base
+			m.scale = cvt(isize, y.aux - 1)
+			let product = isel_def(s, v)
+			isel_emit(s, VM_LEA, lreg(s.lf.arena, product, 8), m)
+			ret
 		# The two-operand form writes its left operand: when only the right one ends here, it takes the result.
-		if op != IR_SUB && !isel_remat(x) && !isel_remat(y) && s.uses.data[x.id] > 1 && s.uses.data[y.id] == 1:
+		if op != IR_SUB && !isel_remat(x) && !isel_remat(y) && !s.folded.data[x.id] && !s.folded.data[y.id] && s.uses.data[x.id] > 1 && s.uses.data[y.id] == 1:
 			let t = x
 			x = y
 			y = t
 		let d = isel_def(s, v)
+		if v.kind == IK_U32 && op != IR_AND && op != IR_OR && op != IR_XOR:
+			# In 32 bits, which clear the upper half: the result is canonical.
+			isel_move(s, d, isel_reg(s, x))
+			let right: *LOp = null
+			if y.op == IR_CONST:
+				right = limm(s.lf.arena, cvt(u64, y.aux) & 4294967295)
+			else:
+				right = lreg(s.lf.arena, isel_reg(s, y), 4)
+			isel_emit(s, isel_alu(op), lreg(s.lf.arena, d, 4), right)
+			ret
 		isel_move(s, d, isel_reg(s, x))
-		isel_emit(s, isel_alu(op), lreg(s.lf.arena, d, 8), isel_src(s, y))
-		isel_canon(s, d, v.kind)
+		isel_emit(s, isel_alu(op), lreg(s.lf.arena, d, 8), isel_operand(s, y))
+		if (op != IR_AND && op != IR_OR && op != IR_XOR) || !opt_ext_same(x.kind, v.kind) || !opt_ext_same(y.kind, v.kind):
+			isel_canon(s, d, v.kind)
 		ret
 	if op == IR_SHL || op == IR_SHR || op == IR_SAR:
 		let shift = VM_SHL
@@ -524,9 +744,16 @@ pub F isel_value(s: *ISel, v: *IrValue):
 		if amount.op == IR_CONST && amount.aux >= 0 && amount.aux < 64:
 			let dc = isel_def(s, v)
 			isel_move(s, dc, isel_reg(s, inline ir_arg(v, 0)))
+			if op == IR_SHL && v.kind == IK_U32 && amount.aux < 32:
+				isel_emit(s, shift, lreg(s.lf.arena, dc, 4), limm(s.lf.arena, cvt(u64, amount.aux)))
+				ret
 			isel_emit(s, shift, lreg(s.lf.arena, dc, 8), limm(s.lf.arena, cvt(u64, amount.aux)))
-			isel_canon(s, dc, v.kind)
+			if op == IR_SHL || !opt_ext_same(inline ir_arg(v, 0).kind, v.kind):
+				isel_canon(s, dc, v.kind)
 			ret
+		if s.folded.data[amount.id]:
+			# shl, shr and sar take the count mod 64 themselves.
+			amount = inline ir_arg(amount, 0)
 		let count = isel_reg(s, amount)
 		let d = isel_def(s, v)
 		isel_move(s, d, isel_reg(s, inline ir_arg(v, 0)))
@@ -616,6 +843,17 @@ pub F isel_value(s: *ISel, v: *IrValue):
 		let value = inline ir_arg(v, 1)
 		let source: *LOp = null
 		let destination = isel_addr(s, inline ir_arg(v, 0), v.aux, w)
+		if s.folded.data[value.id] && isel_updates(value.op) && value.kind != IK_PTR:
+			let change = inline ir_arg(value, 1)
+			if change.op == IR_CONST && ir_fits32(change.aux) && destination.base >= 0:
+				let bits = cvt(u64, change.aux)
+				if w < 8:
+					bits = bits & ((cvt(u64, 1) << cvt(u64, w * 8)) - 1)
+				source = limm(s.lf.arena, bits)
+			else:
+				source = lreg(s.lf.arena, isel_reg(s, change), w)
+			isel_emit(s, isel_alu(value.op), destination, source)
+			ret
 		# An immediate to [rip+label] would have no size in the spelling: it goes through a register.
 		if value.op == IR_CONST && ir_fits32(value.aux) && destination.base >= 0:
 			let bits = cvt(u64, value.aux)
@@ -841,19 +1079,30 @@ pub F isel_mark_results(s: *ISel, v: *IrValue):
 		k = k - 1
 	ret
 
-# isel_mark_fused marks the comparisons used only by the trap or the branch that follows them.
-pub F isel_mark_fused(s: *ISel, b: *IrBlock):
-	let k: isize = 0
-	while k < b.values.len:
-		let v = b.values.data[k]
-		if v.op == IR_CMP && s.uses.data[v.id] == 1:
-			if k + 1 < b.values.len:
-				let next = b.values.data[k + 1]
-				if next.op == IR_TRAP_IF && inline ir_arg(next, 0) == v && !ik_float(v.aux2):
-					s.fused.data[v.id] = true
-			elif b.kind == BK_IF && b.control == v:
-				s.fused.data[v.id] = true
-		k = k + 1
+# isel_mark_fused marks the comparisons used only by traps and branches: each makes the comparison where it stands.
+pub F isel_mark_fused(s: *ISel):
+	let tests: Vec[isize] = vec_make_zero(s.lf.arena, cvt(isize, sizeof(isize)), s.uses.len)
+	let bi: isize = 0
+	while bi < s.f.blocks.len:
+		let b = s.f.blocks.data[bi]
+		bi = bi + 1
+		let k: isize = 0
+		while k < b.values.len:
+			let v = b.values.data[k]
+			k = k + 1
+			if v.op == IR_TRAP_IF:
+				isel_note_test(s, &tests, inline ir_arg(v, 0), true)
+		if b.kind == BK_IF:
+			isel_note_test(s, &tests, b.control, false)
+	ret
+
+# isel_note_test counts one test of c in tests; the last of its uses marks it. A trap tests no float comparison.
+pub F isel_note_test(s: *ISel, tests: *Vec[isize], c: *IrValue, trap: bool):
+	if c.op != IR_CMP || (trap && ik_float(c.aux2)):
+		ret
+	tests.data[c.id] = tests.data[c.id] + 1
+	if tests.data[c.id] == s.uses.data[c.id]:
+		s.fused.data[c.id] = true
 	ret
 
 pub F isel_count_uses(s: *ISel):
@@ -977,6 +1226,7 @@ pub F isel_function(f: *IrFunc) -> *LFunc:
 	isel_strings(f)
 	isel_count_uses(&s)
 	isel_fold_addresses(&s)
+	isel_mark_fused(&s)
 	isel_fold_loads(&s)
 	# The phis' registers, before any block ends with copies to them.
 	k = 0
@@ -992,7 +1242,6 @@ pub F isel_function(f: *IrFunc) -> *LFunc:
 		let b = f.blocks.data[k]
 		s.cur = s.blocks.data[k]
 		k = k + 1
-		isel_mark_fused(&s, b)
 		let i: isize = 0
 		while i < b.values.len:
 			let v = b.values.data[i]

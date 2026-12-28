@@ -1,0 +1,32 @@
+# A conversion of an unsigned integer to a signed one of the same size changes the sign of its image: a branch on
+# the result against a negative constant is not decided by the bounds of the source.
+unit narrow_branches
+
+F printf(format: *const char, ...) -> i32 extern "printf"
+
+F word(x: u32) -> i32:
+	if cvt(i32, x) == -4:
+		ret 1
+	if cvt(i32, x) < 0:
+		ret 2
+	ret 3
+
+F half(x: u16) -> i32:
+	if cvt(i16, x) == -4:
+		ret 1
+	if cvt(i16, x) < 0:
+		ret 2
+	ret 3
+
+F byte(x: u8) -> i32:
+	if cvt(i8, x) == -4:
+		ret 1
+	if cvt(i8, x) < 0:
+		ret 2
+	ret 3
+
+F main() -> i32 export "main":
+	printf("%d %d %d\n\0".data, word(4294967292), word(2147483648), word(7))
+	printf("%d %d %d\n\0".data, half(65532), half(32768), half(7))
+	printf("%d %d %d\n\0".data, byte(252), byte(128), byte(7))
+	ret 0

@@ -18,7 +18,8 @@ pub C ARCH_WASM: isize = 2
 # Target is one target. name is how --target spells it, and what the compile cache keys its records with.
 # pointer_size is the bytes of a pointer, of usize and of isize; max_object the largest size of a type (isize's
 # maximum). mul_high: the machine has the high half of a 64-bit product (opt_divide). induction: a pointer stepped
-# along a loop is cheaper than its address computed from the index (opt_ivopt). leaf_copies: a small aggregate is
+# along a loop is cheaper than its address computed from the index (opt_ivopt). wide_images: a register holds the
+# 64-bit image of a value of any integer type, so an extension that keeps the image is no operation. leaf_copies: a small aggregate is
 # copied field by field rather than in the widest pieces, which lets its fields become values. float_modes: a call may
 # change the rounding mode, so float arithmetic stays in place (SPEC-float-rounding). returns_twice: a call may return
 # more than once (SPEC-attribute-returns-twice). debug_view: the backend makes the debug view (--verify-debug, and the
@@ -31,6 +32,7 @@ pub R Target:
 	mul_high: bool
 	induction: bool
 	leaf_copies: bool
+	wide_images: bool
 	float_modes: bool
 	returns_twice: bool
 	debug_view: bool
@@ -45,15 +47,15 @@ pub F target_find(mem: *Arena, name: Str) -> *Target:
 	let t = ptrcast(*Target, arena_alloc(mem, sizeof(Target)))
 	if str_eq(name, "x86_64-linux"):
 		*t = Target{name: "x86_64-linux", arch: ARCH_X86_64, pointer_size: 8, max_object: 9223372036854775807,
-			mul_high: true, induction: true, leaf_copies: false, float_modes: true, returns_twice: true, debug_view: true, links: true}
+			mul_high: true, induction: true, wide_images: true, leaf_copies: false, float_modes: true, returns_twice: true, debug_view: true, links: true}
 		ret t
 	if str_eq(name, "wasm32"):
 		*t = Target{name: "wasm32", arch: ARCH_WASM, pointer_size: 4, max_object: 2147483647,
-			mul_high: false, induction: false, leaf_copies: true, float_modes: false, returns_twice: false, debug_view: false, links: false}
+			mul_high: false, induction: false, wide_images: false, leaf_copies: true, float_modes: false, returns_twice: false, debug_view: false, links: false}
 		ret t
 	if str_eq(name, "wasm64"):
 		*t = Target{name: "wasm64", arch: ARCH_WASM, pointer_size: 8, max_object: 9223372036854775807,
-			mul_high: false, induction: false, leaf_copies: true, float_modes: false, returns_twice: false, debug_view: false, links: false}
+			mul_high: false, induction: false, wide_images: false, leaf_copies: true, float_modes: false, returns_twice: false, debug_view: false, links: false}
 		ret t
 	ret null
 

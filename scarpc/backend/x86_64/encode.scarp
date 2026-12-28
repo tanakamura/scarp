@@ -355,6 +355,8 @@ pub F encode_instruction(mem: *Arena, ins: *Instruction, defined: *Table) -> *En
 		encode_arith(mem, e, 48, 6, left, right)
 	elif op == VM_CMP:
 		encode_arith(mem, e, 56, 7, left, right)
+	elif op == VM_BT:
+		enc_op(mem, e, size_prefix(left.width), left.width == 8, bytes_pair(mem, 15, 163), right.reg, false, left)
 	elif op == VM_TEST:
 		encode_test(mem, e, left, right)
 	elif op == VM_MOV:
@@ -524,7 +526,7 @@ pub F bytes_pair(mem: *Arena, a: isize, b: isize) -> Str:
 	let two = []const char{len: 2, data: ptrcast(*const char, out)}
 	ret two
 
-# encode_branch writes a jump or call opcode and its rel32 field. An undefined symbol target of call
+# encode_branch writes a jump or call opcode and its rel32 field (layout_jumps shortens the near ones). An undefined symbol target of call
 # or jmp is a PLT32 relocation.
 pub F encode_branch(mem: *Arena, e: *Encoder, opcode: Str, target: *Operand, defined: *Table, call_or_jump: bool):
 	enc_bytes(e, opcode)

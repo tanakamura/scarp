@@ -104,77 +104,14 @@ pub F opt_divide(f: *IrFunc) -> bool:
 		b.values = out
 	ret changed
 
-# opt_forward_memory reads, within a block, what is known to be in memory instead of reading it again: a load at the
-# address and offset a store wrote, of the kind of the value stored and its width, is that value; a second load of
-# one place and kind is the first. A store anywhere may write any place another pointer reaches, so it leaves known
-# only what it wrote; a call, a copy or clear of memory, or a fence leaves nothing known.
-pub F opt_forward_memory(f: *IrFunc) -> bool:
-	let changed = false
-	let places: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
-	let offsets: Vec[i64] = vec_new(f.arena, cvt(isize, sizeof(i64)))
-	let values: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
-	let k: isize = 0
-	while k < f.blocks.len:
-		let b = f.blocks.data[k]
-		k = k + 1
-		places.len = 0
-		offsets.len = 0
-		values.len = 0
-		let i: isize = 0
-		while i < b.values.len:
-			let v = b.values.data[i]
-			i = i + 1
-			let op = v.op
-			if op == IR_LOAD:
-				let p = ssa_resolve(inline ir_arg(v, 0))
-				let found: *IrValue = null
-				let j: isize = 0
-				while j < places.len && found == null:
-					let w = values.data[j]
-					if offsets.data[j] == v.aux && w.kind == v.kind && opt_same_place(places.data[j], p):
-						found = w
-					j = j + 1
-				if found != null:
-					opt_copy(v, found)
-					changed = true
-				else:
-					vec_push(&places, &p)
-					vec_push(&offsets, &v.aux)
-					vec_push(&values, &v)
-			elif op == IR_STORE:
-				places.len = 0
-				offsets.len = 0
-				values.len = 0
-				let stored = ssa_resolve(inline ir_arg(v, 1))
-				if stored.kind != IK_VOID && ik_width(stored.kind) == v.aux2:
-					let p = ssa_resolve(inline ir_arg(v, 0))
-					vec_push(&places, &p)
-					vec_push(&offsets, &v.aux)
-					vec_push(&values, &stored)
-			elif op == IR_CALL || op == IR_CALL_RESULT || op == IR_MEMCPY || op == IR_MEMZERO || op == IR_FENCE || op == IR_FCONV:
-				places.len = 0
-				offsets.len = 0
-				values.len = 0
-	if changed:
-		ssa_copy_prop(f)
-	ret changed
-
 # opt_same_place reports two addresses known to be one: the same value, the same slot or symbol, or the same base
 # at the same constant offset.
 pub F opt_same_place(x0: *IrValue, y0: *IrValue) -> bool:
 	let x = ssa_resolve(x0)
 	let y = ssa_resolve(y0)
-	if x == y:
+	if mem_same_origin(x, y):
 		ret true
-	if x.op != y.op:
-		ret false
-	if x.op == IR_SLOT_ADDR:
-		ret x.slot == y.slot
-	if x.op == IR_SYM_ADDR:
-		ret x.sym == y.sym
-	if x.op == IR_OFF_PTR:
-		ret x.aux == y.aux && opt_same_place(inline ir_arg(x, 0), inline ir_arg(y, 0))
-	ret false
+	ret x.op == IR_OFF_PTR && y.op == IR_OFF_PTR && x.aux == y.aux && opt_same_place(inline ir_arg(x, 0), inline ir_arg(y, 0))
 
 # Magic is how a division by a constant d is a multiplication (Hacker's Delight, 10): x / d is the high half of
 # x * m shifted right by s; add marks an unsigned m of 65 bits, whose top bit the code adds back.
@@ -367,6 +304,10 @@ pub F opt_fold(f: *IrFunc, v: *IrValue) -> bool:
 		if opt_ext_same(x.kind, v.kind):
 			opt_copy(v, x)
 			ret true
+		if !ik_float(x.kind) && !ik_float(v.kind) && (f.target.wide_images || ik_width(x.kind) <= 4) && opt_upper(x, 0) <= opt_kind_top(v.kind):
+			# The value is one of the kind's own already.
+			opt_copy(v, x)
+			ret true
 		ret false
 	if ik_float(v.kind) || v.args.len == 0:
 		ret false
@@ -391,6 +332,22 @@ pub F opt_fold(f: *IrFunc, v: *IrValue) -> bool:
 			if opt_cond(cvt(isize, v.aux), opt_bits(a), opt_bits(b)):
 				r = 1
 			opt_set_const(v, r)
+			ret true
+		if opt_const(a):
+			# The constant to the right, where the instructions take it.
+			v.args.data[0] = b
+			v.args.data[1] = a
+			v.aux = cvt(i64, opt_mirror_cc(cvt(isize, v.aux)))
+			ret true
+		if opt_const(b) && a.kind == IK_BOOL && v.kind == IK_BOOL && (v.aux == CC_NE || v.aux == CC_EQ) && opt_bits(b) <= 1:
+			# A bool against true or false is the bool, or its negation.
+			if (v.aux == CC_NE) == (opt_bits(b) == 0):
+				opt_copy(v, a)
+			else:
+				v.op = IR_XOR
+				v.aux = 0
+				v.aux2 = 0
+				v.args.data[1] = ir_const_like(f, a, 1)
 			ret true
 		ret false
 	if opt_const(a) && opt_const(b):
@@ -543,6 +500,13 @@ pub F opt_simplify(f: *IrFunc) -> bool:
 				let rv = &b.rets.data[r]
 				*rv = ssa_resolve(*rv)
 				r = r + 1
+			if b.kind == BK_IF && b.control.op == IR_XOR && b.control.kind == IK_BOOL && opt_const(inline ir_arg(b.control, 1)) && inline ir_arg(b.control, 1).aux == 1:
+				# A branch on !x is the branch on x with its sides exchanged.
+				b.control = ssa_resolve(inline ir_arg(b.control, 0))
+				let side = b.succs.data[0]
+				b.succs.data[0] = b.succs.data[1]
+				b.succs.data[1] = side
+				again = true
 			if b.kind == BK_IF && opt_const(b.control):
 				# A branch on a constant is a jump; the other edge goes.
 				let taken: isize = 0
@@ -643,6 +607,7 @@ pub R Facts:
 	cmps: Vec[*IrValue]
 	ccs: Vec[isize]
 	passed: Vec[*IrValue]
+	held: Vec[*IrValue]
 	changed: bool
 
 # opt_checks drops the checks that cannot fail where they stand: a trap on a comparison whose negation a dominating
@@ -650,16 +615,22 @@ pub R Facts:
 pub F opt_checks(f: *IrFunc) -> bool:
 	ssa_dominators(f)
 	let c = Facts{f: f, cmps: vec_new(f.arena, cvt(isize, sizeof(*IrValue))), ccs: vec_new(f.arena, cvt(isize, sizeof(isize))),
-		passed: vec_new(f.arena, cvt(isize, sizeof(*IrValue))), changed: false}
+		passed: vec_new(f.arena, cvt(isize, sizeof(*IrValue))), held: vec_new(f.arena, cvt(isize, sizeof(*IrValue))), changed: false}
 	opt_checks_block(&c, f.entry)
 	ret c.changed
 
 pub F opt_checks_block(c: *Facts, b: *IrBlock):
 	let mark = c.cmps.len
 	let passed_mark = c.passed.len
+	let held_mark = c.held.len
 	if b.preds.len == 1:
 		let p = b.preds.data[0]
 		let control = ssa_resolve(p.control)
+		if p.kind == BK_IF && control != null && p.succs.data[0] != p.succs.data[1]:
+			if p.succs.data[0] == b:
+				vec_push(&c.held, &control)
+			else:
+				vec_push(&c.passed, &control)
 		if (p.kind == BK_IF && control != null && control.op == IR_CMP && !ik_float(control.aux2) &&
 				p.succs.data[0] != p.succs.data[1]):
 			let cc = cvt(isize, control.aux)
@@ -712,16 +683,18 @@ pub F opt_checks_block(c: *Facts, b: *IrBlock):
 				vec_push(&c.cmps, &t)
 				inline vec_push_isize(&c.ccs, holds)
 	let control = ssa_resolve(b.control)
+	if b.kind == BK_IF && control != null && !opt_const(control):
+		# A branch on what a dominating one decided.
+		let known = opt_facts_decide(c, control)
+		if known >= 0:
+			opt_decide_branch(c.f, b, known)
+			control = b.control
+			c.changed = true
 	if b.kind == BK_IF && control != null && control.op == IR_CMP && !ik_float(control.aux2) && opt_const(ssa_resolve(inline ir_arg(control, 1))):
 		# A branch the bounds of its operand decide (the sign of x % d before a conversion of x to a float).
 		let known = opt_range_decide(cvt(isize, control.aux), opt_upper(inline ir_arg(control, 0), 0), opt_bits(ssa_resolve(inline ir_arg(control, 1))))
 		if known >= 0:
-			let value = ir_value_new(c.f, IR_CONST, IK_BOOL)
-			value.aux = cvt(i64, known)
-			value.block = b
-			value.node = control.node
-			value.ctx = control.ctx
-			b.control = value
+			opt_decide_branch(c.f, b, known)
 			c.changed = true
 	let d: isize = 0
 	while d < b.kids.len:
@@ -730,7 +703,61 @@ pub F opt_checks_block(c: *Facts, b: *IrBlock):
 	c.cmps.len = mark
 	c.ccs.len = mark
 	c.passed.len = passed_mark
+	c.held.len = held_mark
 	ret
+
+# opt_decide_branch makes the condition b branches on the constant known.
+pub F opt_decide_branch(f: *IrFunc, b: *IrBlock, known: isize):
+	let value = ir_value_new(f, IR_CONST, IK_BOOL)
+	value.aux = cvt(i64, known)
+	value.block = b
+	value.node = b.control.node
+	value.ctx = b.control.ctx
+	b.control = value
+	ret
+
+# opt_facts_decide is what the facts say of the condition t: 1 it holds, 0 it does not, -1 nothing.
+pub F opt_facts_decide(c: *Facts, t: *IrValue) -> isize:
+	let k: isize = 0
+	while k < c.held.len:
+		if c.held.data[k] == t:
+			ret 1
+		k = k + 1
+	k = 0
+	while k < c.passed.len:
+		if c.passed.data[k] == t:
+			ret 0
+		k = k + 1
+	if t.op != IR_CMP || ik_float(t.aux2):
+		ret -1
+	let x = inline ir_arg(t, 0)
+	let y = ssa_resolve(inline ir_arg(t, 1))
+	let cc = cvt(isize, t.aux)
+	let not = opt_negate_cc(cc)
+	k = 0
+	while k < c.cmps.len:
+		let known = c.cmps.data[k]
+		let kc = c.ccs.data[k]
+		k = k + 1
+		if known.aux2 != t.aux2 || !opt_same_operand(inline ir_arg(known, 0), x):
+			continue
+		let z = ssa_resolve(inline ir_arg(known, 1))
+		if opt_same_operand(z, y):
+			if kc == cc:
+				ret 1
+			if kc == not:
+				ret 0
+		if !opt_const(z) || !opt_const(y):
+			continue
+		if kc == CC_EQ:
+			if opt_cond(cc, opt_bits(z), opt_bits(y)):
+				ret 1
+			ret 0
+		if opt_implies(kc, opt_bits(z), cc, opt_bits(y)):
+			ret 1
+		if opt_implies(kc, opt_bits(z), not, opt_bits(y)):
+			ret 0
+	ret -1
 
 # opt_implies reports that x cc1 k1 makes x cc2 k2 hold: both bound x from the same side, in the same order (signed
 # or unsigned), and the first bound is within the second. A bound is inclusive: x < k is x <= k - 1.
@@ -796,13 +823,35 @@ pub F opt_upper(x0: *IrValue, depth: isize) -> u64:
 		if opt_const(a):
 			ret opt_min(opt_bits(a), opt_upper(b, depth + 1))
 		ret opt_min(opt_upper(a, depth + 1), opt_upper(b, depth + 1))
+	if x.op == IR_OR || x.op == IR_XOR:
+		# No bit above the highest one either side may have.
+		let bits = opt_upper(inline ir_arg(x, 0), depth + 1) | opt_upper(inline ir_arg(x, 1), depth + 1)
+		let shift: u64 = 1
+		while shift < 64:
+			bits = bits | bits >> shift
+			shift = shift * 2
+		ret opt_min(kind_max, bits)
 	if x.op == IR_REM && !ik_signed(x.kind) && opt_const(ssa_resolve(inline ir_arg(x, 1))) && opt_bits(ssa_resolve(inline ir_arg(x, 1))) != 0:
 		ret opt_min(opt_bits(ssa_resolve(inline ir_arg(x, 1))) - 1, opt_upper(inline ir_arg(x, 0), depth + 1))
 	if x.op == IR_SHR && opt_const(ssa_resolve(inline ir_arg(x, 1))) && opt_bits(ssa_resolve(inline ir_arg(x, 1))) < 64:
 		ret opt_upper(inline ir_arg(x, 0), depth + 1) >> opt_bits(ssa_resolve(inline ir_arg(x, 1)))
 	if x.op == IR_EXT && !ik_signed(ssa_resolve(inline ir_arg(x, 0)).kind):
-		ret opt_min(kind_max, opt_upper(inline ir_arg(x, 0), depth + 1))
+		let from = opt_upper(inline ir_arg(x, 0), depth + 1)
+		if from > opt_kind_top(x.kind) && ik_signed(x.kind):
+			# It may be negative: its image is above every value of the source.
+			ret all
+		ret opt_min(kind_max, from)
 	ret kind_max
+
+# opt_kind_top is the largest value of the integer kind k, read unsigned; the values from 0 to it are images of k.
+pub F opt_kind_top(k: isize) -> u64:
+	if k == IK_BOOL:
+		ret 1
+	if ik_signed(k):
+		ret (cvt(u64, 1) << cvt(u64, 8 * ik_width(k) - 1)) - 1
+	if ik_width(k) == 8:
+		ret 18446744073709551615
+	ret (cvt(u64, 1) << cvt(u64, 8 * ik_width(k))) - 1
 
 pub F opt_min(a: u64, b: u64) -> u64:
 	if a < b:
@@ -863,6 +912,26 @@ pub F opt_range_decide(cc: isize, upper: u64, k: u64) -> isize:
 		if sk <= 0:
 			ret 1
 	ret -1
+
+# opt_mirror_cc is the condition of y cc' x that x cc y holds with.
+pub F opt_mirror_cc(cc: isize) -> isize:
+	if cc == CC_LT:
+		ret CC_GT
+	if cc == CC_GT:
+		ret CC_LT
+	if cc == CC_LE:
+		ret CC_GE
+	if cc == CC_GE:
+		ret CC_LE
+	if cc == CC_B:
+		ret CC_A
+	if cc == CC_A:
+		ret CC_B
+	if cc == CC_BE:
+		ret CC_AE
+	if cc == CC_AE:
+		ret CC_BE
+	ret cc
 
 pub F opt_negate_cc(cc: isize) -> isize:
 	if cc == CC_EQ:

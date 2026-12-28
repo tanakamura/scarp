@@ -7,6 +7,9 @@ source abi
 source irgen
 source ssa
 source opt
+source memory
+source thread
+source switch
 source ivopt
 
 use super::base::Arena
@@ -24,6 +27,7 @@ use super::base::str_cat3
 use super::base::tab_get_of
 use super::base::tab_put_of
 use super::base::table_new
+use super::base::vec_make_zero
 use super::base::vec_new
 use super::base::vec_push
 use super::base::vec_push_isize

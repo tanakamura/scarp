@@ -60,12 +60,20 @@ pub R LInst:
 	result_regs: Vec[isize]
 	begins: Vec[*Node]
 
+# LBlock is a block; depth is the number of loops around it (lfunc_loops).
 pub R LBlock:
 	id: isize
 	insts: Vec[*LInst]
 	succs: Vec[*LBlock]
 	live_in: Vec[u64]
 	live_out: Vec[u64]
+	depth: isize
+
+# LLoop is a natural loop: the block of its header and the set of its blocks, by id.
+pub R LLoop:
+	header: isize
+	body: Vec[u64]
+	size: isize
 
 # LTrap is one check's trap: the ud2 its jump reaches, after the body.
 pub R LTrap:
@@ -81,6 +89,7 @@ pub R LFunc:
 	spill_slots: Table
 	split_slots: Table
 	live_valid: bool
+	loops: Vec[LLoop]
 	traps: Vec[LTrap]
 	outgoing: isize
 	arena: *Arena
@@ -302,6 +311,56 @@ pub F bits_equal(a: *Vec[u64], b: *Vec[u64]) -> bool:
 			ret false
 		k = k + 1
 	ret true
+
+# lfunc_loops finds the loops: those of the back edges, the edges to a block not after its source, one for each
+# header. Its body is the blocks that reach a source without passing the header.
+pub F lfunc_loops(lf: *LFunc):
+	let n = lf.blocks.len
+	lf.loops = vec_new(lf.arena, cvt(isize, sizeof(LLoop)))
+	let preds: Vec[Vec[isize]] = vec_new(lf.arena, cvt(isize, sizeof(Vec[isize])))
+	let i: isize = 0
+	while i < n:
+		(lf.blocks.data[i]).depth = 0
+		let p: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+		vec_push(&preds, &p)
+		i = i + 1
+	i = 0
+	while i < n:
+		let b = lf.blocks.data[i]
+		let j: isize = 0
+		while j < b.succs.len:
+			inline vec_push_isize(&preds.data[(b.succs.data[j]).id], i)
+			j = j + 1
+		i = i + 1
+	let work: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	let h: isize = 0
+	while h < n:
+		work.len = 0
+		let q: isize = 0
+		while q < preds.data[h].len:
+			let from = preds.data[h].data[q]
+			q = q + 1
+			if from >= h:
+				inline vec_push_isize(&work, from)
+		if work.len > 0:
+			let l = LLoop{header: h, body: bits_new(lf.arena, n), size: 1}
+			inline bits_set(&l.body, h)
+			(lf.blocks.data[h]).depth = (lf.blocks.data[h]).depth + 1
+			while work.len > 0:
+				let x = work.data[work.len - 1]
+				work.len = work.len - 1
+				if inline bits_has(&l.body, x):
+					continue
+				inline bits_set(&l.body, x)
+				l.size = l.size + 1
+				(lf.blocks.data[x]).depth = (lf.blocks.data[x]).depth + 1
+				q = 0
+				while q < preds.data[x].len:
+					inline vec_push_isize(&work, preds.data[x].data[q])
+					q = q + 1
+			vec_push(&lf.loops, &l)
+		h = h + 1
+	ret
 
 # lfunc_liveness computes the registers live into and out of each block.
 # lfunc_live computes the blocks' live sets unless they are those of the instructions as they stand: a change to

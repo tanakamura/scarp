@@ -1,0 +1,344 @@
+unit
+
+# Jump threading: a block that only branches on what it joins (the value of a && b, a || b or !a, tested by an if)
+# is skipped by the predecessors that decide the branch.
+
+# opt_thread sends each such predecessor straight to the successor its values choose.
+pub F opt_thread(f: *IrFunc) -> bool:
+	let changed = th_known_conditions(f)
+	let candidate = false
+	let k: isize = 0
+	while k < f.blocks.len && !candidate:
+		candidate = th_shape(f, f.blocks.data[k])
+		k = k + 1
+	if !candidate:
+		ret changed
+	ssa_rpo(f)
+	ssa_dominators(f)
+	th_mark_outside_uses(f)
+	k = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		if !th_shape(f, b) || !th_alone(b):
+			continue
+		let p: isize = 0
+		while p < b.preds.len:
+			let taken = th_decide(b, b.control, p, 0)
+			if taken < 0 || !th_passes(b, p, b.succs.data[1 - cvt(isize, taken)]):
+				p = p + 1
+				continue
+			th_redirect(b, p, b.succs.data[1 - cvt(isize, taken)])
+			changed = true
+	if changed:
+		ssa_reachable(f)
+		ssa_rpo(f)
+		opt_simplify(f)
+		opt_merge(f)
+	ret changed
+
+# th_known_conditions gives a phi that takes the condition its predecessor branched on what the edge tells of it.
+pub F th_known_conditions(f: *IrFunc) -> bool:
+	let changed = false
+	let k: isize = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		let i: isize = 0
+		while i < b.values.len:
+			let v = b.values.data[i]
+			i = i + 1
+			let p: isize = 0
+			while v.op == IR_PHI && p < v.args.len:
+				let from = b.preds.data[p]
+				let x = ssa_resolve(inline ir_arg(v, p))
+				if from.kind == BK_IF && x.kind == IK_BOOL && !opt_const(x) && ssa_resolve(from.control) == x && from.succs.data[0] != from.succs.data[1]:
+					let bits: u64 = 0
+					if from.succs.data[0] == b:
+						bits = 1
+					v.args.data[p] = th_const(f, x, IK_BOOL, bits)
+					changed = true
+				p = p + 1
+	ret changed
+
+# th_shape reports a block that branches after nothing but phis, copies and pure values, on one of its own.
+pub F th_shape(f: *IrFunc, b: *IrBlock) -> bool:
+	if b.kind != BK_IF || b.preds.len < 2 || b.succs.data[0] == b.succs.data[1] || b.values.len > 12:
+		ret false
+	if (b.values.len == 0 || (b.values.data[0]).op != IR_PHI):
+		ret false
+	let i: isize = 0
+	while i < b.values.len:
+		let v = b.values.data[i]
+		i = i + 1
+		if v.op != IR_PHI && v.op != IR_COPY && !opt_location(v) && !opt_pure(f, v):
+			ret false
+	ret ssa_resolve(b.control).block == b
+
+# th_mark_outside_uses sets live on the values used in another block than their own; the arguments a phi takes from
+# the value's own block are no such use.
+pub F th_mark_outside_uses(f: *IrFunc):
+	let k: isize = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		let i: isize = 0
+		while i < b.values.len:
+			(b.values.data[i]).live = false
+			i = i + 1
+	k = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		let i: isize = 0
+		while i < b.values.len:
+			let v = b.values.data[i]
+			i = i + 1
+			let a: isize = 0
+			while a < v.args.len:
+				let x = ssa_resolve(inline ir_arg(v, a))
+				if x.block != b && (v.op != IR_PHI || x.block != b.preds.data[a]):
+					x.live = true
+				a = a + 1
+		if b.control != null:
+			let c = ssa_resolve(b.control)
+			if c.block != b:
+				c.live = true
+		let r: isize = 0
+		while r < b.rets.len:
+			let x = ssa_resolve(b.rets.data[r])
+			if x.block != b:
+				x.live = true
+			r = r + 1
+	ret
+
+# th_alone reports a block whose values only it and the phis after it use, and which heads no loop.
+pub F th_alone(b: *IrBlock) -> bool:
+	let i: isize = 0
+	while i < b.values.len:
+		if (b.values.data[i]).live && !opt_location(b.values.data[i]):
+			ret false
+		i = i + 1
+	i = 0
+	while i < b.preds.len:
+		if ssa_dominates(b, b.preds.data[i]):
+			ret false
+		i = i + 1
+	ret true
+
+# th_decide is the value of v, one of block b or a constant, when control comes from b's predecessor p: 0, 1, or -1
+# for one not known there or of another range.
+pub F th_decide(b: *IrBlock, v0: *IrValue, p: isize, depth: isize) -> i64:
+	let v = ssa_resolve(v0)
+	if opt_const(v):
+		if !ik_float(v.kind) && (v.aux == 0 || v.aux == 1):
+			ret v.aux
+		ret -1
+	if v.block != b || depth > 6:
+		ret -1
+	if v.op == IR_PHI:
+		let x = ssa_resolve(inline ir_arg(v, p))
+		if opt_const(x) && !ik_float(x.kind) && (x.aux == 0 || x.aux == 1):
+			ret x.aux
+		ret -1
+	if v.op == IR_EXT:
+		ret th_decide(b, inline ir_arg(v, 0), p, depth + 1)
+	if v.op == IR_XOR || (v.op == IR_CMP && !ik_float(v.aux2)):
+		let x = th_decide(b, inline ir_arg(v, 0), p, depth + 1)
+		let y = th_decide(b, inline ir_arg(v, 1), p, depth + 1)
+		if x < 0 || y < 0:
+			ret -1
+		if v.op == IR_XOR:
+			ret x ^ y
+		if opt_cond(cvt(isize, v.aux), cvt(u64, x), cvt(u64, y)):
+			ret 1
+		ret 0
+	ret -1
+
+# th_passes reports that the edge from b's predecessor p can go to to: what the phis of to take from b is a phi of b,
+# or a value from before b, and the predecessor has no other edge to b or to (one of two would be told by its place).
+pub F th_passes(b: *IrBlock, p: isize, to: *IrBlock) -> bool:
+	let from = b.preds.data[p]
+	let edges: isize = 0
+	let s: isize = 0
+	while s < from.succs.len:
+		if from.succs.data[s] == b || from.succs.data[s] == to:
+			edges = edges + 1
+		s = s + 1
+	if edges != 1:
+		ret false
+	let at = ssa_pred_index(to, b)
+	let i: isize = 0
+	while i < to.values.len:
+		let v = to.values.data[i]
+		i = i + 1
+		if v.op != IR_PHI:
+			continue
+		let x = ssa_resolve(inline ir_arg(v, at))
+		if x.block == b && x.op != IR_PHI && !opt_const(x):
+			ret false
+	ret true
+
+# th_redirect moves the edge from b's predecessor p, which goes on to to, past b.
+pub F th_redirect(b: *IrBlock, p: isize, to: *IrBlock):
+	let from = b.preds.data[p]
+	let at = ssa_pred_index(to, b)
+	let i: isize = 0
+	while i < to.values.len:
+		let v = to.values.data[i]
+		i = i + 1
+		if v.op != IR_PHI:
+			continue
+		let x = ssa_resolve(inline ir_arg(v, at))
+		if x.block == b && x.op == IR_PHI:
+			x = ssa_resolve(inline ir_arg(x, p))
+			if x.block != from:
+				# It is used outside its block now (th_mark_outside_uses).
+				x.live = true
+		vec_push(&v.args, &x)
+	vec_push(&to.preds, &from)
+	i = 0
+	while i < from.succs.len && from.succs.data[i] != b:
+		i = i + 1
+	from.succs.data[i] = to
+	# The edge p goes from b.
+	i = 0
+	while i < b.values.len:
+		let v = b.values.data[i]
+		i = i + 1
+		if v.op != IR_PHI:
+			continue
+		let a = p
+		while a + 1 < v.args.len:
+			v.args.data[a] = v.args.data[a + 1]
+			a = a + 1
+		v.args.len = v.args.len - 1
+	while p + 1 < b.preds.len:
+		b.preds.data[p] = b.preds.data[p + 1]
+		p = p + 1
+	b.preds.len = b.preds.len - 1
+	ret
+
+# opt_ranges joins two tests that keep one value between constants (c >= 97 && c <= 122) into one: the distance from
+# the lower one, unsigned, is at most that of the upper one.
+pub F opt_ranges(f: *IrFunc) -> bool:
+	let changed = false
+	let k: isize = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		if b.kind == BK_IF && b.preds.len == 1 && th_only_tests(b) && th_range(f, b.preds.data[0], b):
+			changed = true
+	ret changed
+
+# th_only_tests reports a block of nothing but the comparison it branches on (and copies for the debugger).
+pub F th_only_tests(b: *IrBlock) -> bool:
+	let c = ssa_resolve(b.control)
+	let i: isize = 0
+	while i < b.values.len:
+		let v = b.values.data[i]
+		i = i + 1
+		if v != c && v.op != IR_COPY && !opt_location(v):
+			ret false
+	ret c.op == IR_CMP && !ik_float(c.aux2) && opt_const(ssa_resolve(inline ir_arg(c, 1)))
+
+# ThBound is one side of a range: whether it is the lower one, its constant (inside the range) and the order it is in.
+pub R ThBound:
+	lower: bool
+	signed: bool
+	at: i64
+
+# th_bound reads x cc k as a bound of x; false when it is none.
+pub F th_bound(cc: isize, k: i64, out: *ThBound) -> bool:
+	out.signed = cc == CC_LT || cc == CC_LE || cc == CC_GT || cc == CC_GE
+	out.lower = cc == CC_GT || cc == CC_GE || cc == CC_A || cc == CC_AE
+	out.at = k
+	if cc == CC_EQ || cc == CC_NE || k < -4294967296 || k > 4294967296 || (!out.signed && k < 0):
+		ret false
+	if cc == CC_GT || cc == CC_A:
+		out.at = k + 1
+	if cc == CC_LT || cc == CC_B:
+		out.at = k - 1
+	ret out.signed || out.at >= 0
+
+# th_range makes the test of a, which goes on to b or to a block b goes to as well, that of both.
+pub F th_range(f: *IrFunc, a: *IrBlock, b: *IrBlock) -> bool:
+	let c = ssa_resolve(a.control)
+	let d = ssa_resolve(b.control)
+	if (a.kind != BK_IF || a == b || c.op != IR_CMP || c.aux2 != d.aux2 || !opt_const(ssa_resolve(inline ir_arg(c, 1))) ||
+			ssa_resolve(inline ir_arg(c, 0)) != ssa_resolve(inline ir_arg(d, 0))):
+		ret false
+	let out = a.succs.data[0]
+	let ca = cvt(isize, c.aux)
+	if out == b:
+		out = a.succs.data[1]
+	else:
+		ca = opt_negate_cc(ca)
+	let to = b.succs.data[0]
+	let cb = cvt(isize, d.aux)
+	if to == out:
+		to = b.succs.data[1]
+		cb = opt_negate_cc(cb)
+	elif b.succs.data[1] != out:
+		ret false
+	if to == out || out == b || to == b:
+		ret false
+	let p = ThBound{lower: false, signed: false, at: 0}
+	let q = ThBound{lower: false, signed: false, at: 0}
+	if !th_bound(ca, ssa_resolve(inline ir_arg(c, 1)).aux, &p) || !th_bound(cb, ssa_resolve(inline ir_arg(d, 1)).aux, &q):
+		ret false
+	if p.signed != q.signed || p.lower == q.lower:
+		ret false
+	let low = p.at
+	let high = q.at
+	if q.lower:
+		low = q.at
+		high = p.at
+	if low > high || high - low > 2147483647:
+		ret false
+	# The phis of out take the same from both.
+	let ia = ssa_pred_index(out, a)
+	let ib = ssa_pred_index(out, b)
+	let i: isize = 0
+	while i < out.values.len:
+		let v = out.values.data[i]
+		i = i + 1
+		if v.op == IR_PHI && !opt_same_operand(inline ir_arg(v, ia), inline ir_arg(v, ib)):
+			ret false
+	let x = ssa_resolve(inline ir_arg(c, 0))
+	let kind = IK_U32
+	if ik_width(x.kind) == 8:
+		kind = IK_U64
+	let distance = th_value(f, a, c, IR_SUB, kind, x, th_const(f, c, kind, cvt(u64, low)))
+	let test = th_value(f, a, c, IR_CMP, IK_BOOL, distance, th_const(f, c, kind, cvt(u64, high - low)))
+	test.aux = cvt(i64, CC_BE)
+	test.aux2 = kind
+	a.control = test
+	a.succs.data[0] = b
+	a.succs.data[1] = out
+	b.kind = BK_PLAIN
+	b.control = null
+	b.succs.len = 0
+	vec_push(&b.succs, &to)
+	ssa_remove_pred(out, b)
+	ret true
+
+pub F th_const(f: *IrFunc, model: *IrValue, kind: isize, bits: u64) -> *IrValue:
+	let k = ir_value_new(f, IR_CONST, kind)
+	k.aux = cvt(i64, ig_canon(kind, bits))
+	k.block = model.block
+	k.node = model.node
+	k.ctx = model.ctx
+	ret k
+
+# th_value is a new value of block a, at its end, made from model's node.
+pub F th_value(f: *IrFunc, a: *IrBlock, model: *IrValue, op: isize, kind: isize, x: *IrValue, y: *IrValue) -> *IrValue:
+	let v = ir_value_new(f, op, kind)
+	v.block = a
+	v.node = model.node
+	v.role = model.role
+	v.ctx = model.ctx
+	vec_push(&v.args, &x)
+	vec_push(&v.args, &y)
+	vec_push(&a.values, &v)
+	ret v

@@ -64,6 +64,8 @@ pub F x86_function(w: *VProgram, function: *VFunction, ir: *IrFunc, out: *CodeFr
 	t = span_mark(w, "isel", t)
 	lfunc_allocate(lf)
 	t = span_mark(w, "regalloc", t)
+	peephole(lf)
+	t = span_mark(w, "peephole", t)
 	# Without the text view the instructions and their lines go once the fragment is laid out: they are made in
 	# the function's arena too, and only what the merge joins goes to the lasting one (fragment_text).
 	let lasting = w.lasting
