@@ -71,6 +71,11 @@ pub R Scheduler:
 	seed: u64
 	workers: Vec[*Worker]
 	start: u64
+	threads_lock: Mutex
+	threads: [64]u64
+	started: isize
+	few: isize
+	red: isize
 
 # sched_new makes a scheduler of jobs threads. A seed other than 0 takes the ready tasks in an order it
 # draws (--schedule-seed); 0 takes the one with the largest estimate, the earliest made among equals.
@@ -81,8 +86,10 @@ pub F sched_new(mem: *Arena, jobs: isize, seed: u64) -> *Scheduler:
 	s.ready = vec_new(s.arena, cvt(isize, sizeof(isize)))
 	s.finished = 0
 	mutex_init(&s.lock)
+	mutex_init(&s.threads_lock)
 	pthread_cond_init(ptrcast(*void, &s.wake), null)
 	s.jobs = jobs
+	s.few = jobs
 	s.seed = seed
 	s.workers = vec_new(s.arena, cvt(isize, sizeof(*Worker)))
 	s.start = clock_ns()
@@ -281,8 +288,41 @@ pub F worker_main(arg: *void) -> *void:
 	worker_loop(ptrcast(*Worker, arg))
 	ret null
 
-# sched_run runs the tasks made so far, and those they make, on s.jobs threads; the calling thread is
-# worker 0. Joining the threads orders what they wrote before what follows (SPEC-memory-sharing).
+# FEW_WORKERS is how many workers a build begins with when the compile cache may answer most of it (BuildJob.cache_dir):
+# its tasks are then so short that more threads end later, each on a processor that has not left its low clock.
+pub C FEW_WORKERS: isize = 8
+
+# sched_threads starts the workers up to to. A task may call it (sched_red) while sched_run still starts the first ones.
+pub F sched_threads(s: *Scheduler, to: isize):
+	# A worker's stack is as large as the main thread's (RLIMIT_STACK, which main raises): the parse and
+	# the check recurse as deep as the program nests.
+	let attr = zero([8]u64)
+	pthread_attr_init(ptrcast(*void, &attr))
+	let lim = zero([2]u64)
+	if getrlimit(3, &lim[0]) == 0 && lim[0] != 18446744073709551615 && lim[0] > 8388608:
+		pthread_attr_setstacksize(ptrcast(*void, &attr), cvt(usize, lim[0]))
+	mutex_lock(&s.threads_lock)
+	while s.started < to:
+		if pthread_create(&s.threads[cvt(usize, s.started)], ptrcast(*void, &attr), &worker_main, ptrcast(*void, s.workers.data[s.started])) != 0:
+			break
+		s.started = s.started + 1
+	mutex_unlock(&s.threads_lock)
+	ret
+
+# sched_red counts a function the cache does not answer. When there are more of them than workers, the build has code to
+# make: the other workers start.
+pub F sched_red(s: *Scheduler, count: isize):
+	mutex_lock(&s.lock)
+	let before = s.red
+	s.red = before + count
+	let more = before < s.few && s.red >= s.few
+	mutex_unlock(&s.lock)
+	if more:
+		sched_threads(s, s.jobs)
+	ret
+
+# sched_run runs the tasks made so far, and those they make, on s.jobs threads, or on s.few until sched_red starts the
+# others; the calling thread is worker 0. Joining the threads orders what they wrote before what follows (SPEC-memory-sharing).
 pub F sched_run(s: *Scheduler):
 	let k: isize = 0
 	while k < s.jobs:
@@ -294,23 +334,13 @@ pub F sched_run(s: *Scheduler):
 		w.current = -1
 		vec_push(&s.workers, &w)
 		k = k + 1
-	# A worker's stack is as large as the main thread's (RLIMIT_STACK, which main raises): the parse and
-	# the check recurse as deep as the program nests.
-	let attr = zero([8]u64)
-	pthread_attr_init(ptrcast(*void, &attr))
-	let lim = zero([2]u64)
-	if getrlimit(3, &lim[0]) == 0 && lim[0] != 18446744073709551615 && lim[0] > 8388608:
-		pthread_attr_setstacksize(ptrcast(*void, &attr), cvt(usize, lim[0]))
-	let threads = zero([64]u64)
-	let started: isize = 1
-	while started < s.jobs && started <= 64:
-		if pthread_create(&threads[cvt(usize, started - 1)], ptrcast(*void, &attr), &worker_main, ptrcast(*void, s.workers.data[started])) != 0:
-			break
-		started = started + 1
+	s.started = 1
+	sched_threads(s, imin(s.few, s.jobs))
 	worker_loop(s.workers.data[0])
+	# A task that started workers has ended, so their number does not change any more.
 	let t: isize = 1
-	while t < started:
-		pthread_join(threads[cvt(usize, t - 1)], null)
+	while t < s.started:
+		pthread_join(s.threads[cvt(usize, t)], null)
 		t = t + 1
 	ret
 
@@ -450,6 +480,7 @@ pub R BuildJob:
 	sources_changed: bool
 	signatures: *SigJob
 	signature_count: isize
+	compiler_fp: Fp
 	graph_path: Str
 	graph: Table
 
@@ -728,8 +759,11 @@ pub F graph_task(w: *Worker, job: *BuildJob):
 	let dir = job.cache_dir
 	cache_mkdir(w.lasting, path_join(w.lasting, dir, "objects"))
 	cache_mkdir(w.lasting, path_join(w.lasting, dir, "graphs"))
-	job.graph_path = cache_graph_path(w.lasting, dir, job.program.target.name, job.entry)
+	job.compiler_fp = cache_compiler_fp()
+	job.graph_path = cache_graph_path(w.lasting, dir, job.compiler_fp, job.program.target.name, job.entry)
 	job.graph = cache_read_graph(w.lasting, job.graph_path)
+	if job.graph.count == 0:
+		sched_red(job.scheduler, FEW_WORKERS)
 	ret
 
 # save_task writes the cache's graph once every Body has ended, unless the build failed.
@@ -773,7 +807,7 @@ pub F cache_open(job: *BuildJob) -> *CacheState:
 	let c = ptrcast(*CacheState, arena_alloc(job.program.lasting, sizeof(CacheState)))
 	c.dir = job.cache_dir
 	c.graph_path = job.graph_path
-	c.types_fp = cache_types_fp(p)
+	c.types_fp = cache_types_fp(p, job.compiler_fp)
 	c.functions = table_new(job.program.lasting, 1, 16, 8)
 	let i: isize = 0
 	while i < p.functions.len:
@@ -845,6 +879,7 @@ pub F body_task(w: *Worker, job: *BodyJob):
 	# What the Body reads, for the cache: its function, the types, and what the check records.
 	if build.cache != null && !job.cached:
 		w.node.note = "red"
+		sched_red(build.scheduler, 1)
 	if build.cache != null:
 		job.reads = table_new(w.lasting, 1, 16, cvt(isize, sizeof(Fp)))
 		p.reads = &job.reads
@@ -1064,6 +1099,9 @@ pub F frontend_build(p: *VProgram, entry: Str, jobs: isize, seed: u64, check_onl
 		p.parsed_dir = path_join(p.lasting, job.cache_dir, "parsed")
 		cache_mkdir(p.lasting, job.cache_dir)
 		cache_mkdir(p.lasting, p.parsed_dir)
+		# --verify-cache makes every function's code, and a seed is there for the most different orders.
+		if !verify_cache && seed == 0:
+			s.few = imin(s.jobs, FEW_WORKERS)
 	# The object is the caller's, which gives it back (buf_free).
 	job.object = heap_buf_new()
 	job.assembly = str_empty()

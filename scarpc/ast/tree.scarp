@@ -115,6 +115,7 @@ pub R Func:
 	source: *VSource
 	body_start: isize
 	body_next: isize
+	body_last: isize
 
 # variadic is set when the parameters end with ... (SPEC-call-variadic).
 pub R ExternFunc:

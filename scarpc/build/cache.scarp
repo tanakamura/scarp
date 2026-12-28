@@ -16,17 +16,22 @@ unit
 # functions red. Files are written to a temporary name and renamed, so a reader never sees half of one.
 
 F mkdir_c(path: *const u8, mode: u32) -> i32 extern "mkdir"
-# cache_types_fp is the fingerprint of every declared type: what it is made of and its layout.
-# The compiler's own bytes go in too: every record depends on the types, so a compiler that makes other code (or
-# writes its records otherwise) reuses none of another's.
-pub F cache_types_fp(p: *VProgram) -> Fp:
-	let b = buf_new(p.lasting)
+# cache_compiler_fp is the fingerprint of the compiler's own bytes.
+pub F cache_compiler_fp() -> Fp:
 	let image = str_empty()
 	let scratch = arena_new(MEM_TASK)
 	if err_is(read_file(scratch, "/proc/self/exe", &image)):
 		fatal("cache: the compiler cannot read its own executable (/proc/self/exe)")
-	buf_str(&b, fp_hex(p.lasting, fp_of(image)))
+	let fp = fp_of(image)
 	arena_free(scratch)
+	ret fp
+
+# cache_types_fp is the fingerprint of every declared type: what it is made of and its layout.
+# The compiler's own bytes go in too: every record depends on the types, so a compiler that makes other code (or
+# writes its records otherwise) reuses none of another's.
+pub F cache_types_fp(p: *VProgram, compiler: Fp) -> Fp:
+	let b = buf_new(p.lasting)
+	buf_str(&b, fp_hex(p.lasting, compiler))
 	buf_str(&b, p.target.name)
 	let i: isize = 0
 	while i < p.types.len:
@@ -72,8 +77,9 @@ pub F function_body_fp(mem: *Arena, f: *VFunction) -> Fp:
 	buf_str(&b, function_text(mem, f))
 	let d = f.decl
 	if d != null:
-		let last: isize = 0
-		body_extent(d.source.data, d.body_start, &last)
+		let last = d.body_last
+		if last == 0:
+			body_extent(d.source.data, d.body_start, &last)
 		buf_str(&b, "\n")
 		buf_str(&b, str_sub(d.source.data, d.token.offset, last))
 	ret fp_of(buf_text(&b))
@@ -163,6 +169,16 @@ pub F cache_mkdir(mem: *Arena, path: Str):
 	mkdir_c(cstr(mem, path), 493)
 	ret
 
+# cache_mkdirs makes path and the directories above it.
+pub F cache_mkdirs(mem: *Arena, path: Str):
+	let i: isize = 1
+	while i < slen(path):
+		if path[cvt(usize, i)] == 47:
+			cache_mkdir(mem, str_sub(path, 0, i))
+		i = i + 1
+	cache_mkdir(mem, path)
+	ret
+
 pub F cache_blob_path(mem: *Arena, dir: Str, name: Str) -> Str:
 	ret path_join(mem, path_join(mem, path_join(mem, dir, "objects"), str_sub(name, 0, 2)), name)
 
@@ -184,13 +200,11 @@ pub F cache_get_blob(mem: *Arena, dir: Str, name: Str) -> Str:
 	ret bytes
 
 # cache_graph_path names the graph of the program whose entry is entry, for this compiler and target.
-pub F cache_graph_path(mem: *Arena, dir: Str, target: Str, entry: Str) -> Str:
-	let exe = str_empty()
-	read_file(mem, "/proc/self/exe", &exe)
+pub F cache_graph_path(mem: *Arena, dir: Str, compiler: Fp, target: Str, entry: Str) -> Str:
 	let canonical = entry
 	realpath(mem, entry, &canonical)
 	let b = buf_new(mem)
-	buf_str(&b, fp_hex(mem, fp_of(exe)))
+	buf_str(&b, fp_hex(mem, compiler))
 	buf_str(&b, " ")
 	buf_str(&b, target)
 	buf_str(&b, " ")

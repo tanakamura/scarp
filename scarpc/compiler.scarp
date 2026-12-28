@@ -406,13 +406,15 @@ R Options:
 	link_map: Str
 	link: LinkOptions
 
-# default_cache_dir is --cache-dir, else $XDG_CACHE_HOME/scarpc, else $HOME/.cache/scarpc; empty (no
+# default_cache_dir is --cache-dir (made here, with what is above it), else $XDG_CACHE_HOME/scarpc, else $HOME/.cache/scarpc; empty (no
 # cache) when none of them is set.
 F default_cache_dir(mem: *Arena, given: Str) -> Str:
 	if slen(given) > 0:
+		build::cache_mkdirs(mem, given)
 		ret given
 	let xdg = base::getenv_c("XDG_CACHE_HOME\0".data)
 	if xdg != null && *xdg != 0:
+		build::cache_mkdirs(mem, base::from_cstr(xdg))
 		ret check::path_join(mem, base::from_cstr(xdg), "scarpc")
 	let home = base::getenv_c("HOME\0".data)
 	if home != null && *home != 0:

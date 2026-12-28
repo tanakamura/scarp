@@ -1217,6 +1217,7 @@ pub F parse_function(p: *Parser, start: isize) -> AstDecl:
 		p_next(p)
 		let body = p_next(p)
 		f.body_next = body.end
+		f.body_last = body.aux
 		p.last_end = body.aux
 	else:
 		f.body = parse_block(p, head)

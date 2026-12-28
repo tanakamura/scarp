@@ -5,6 +5,7 @@ edit of a small program, a build that takes from the cache gives the object of a
 Body runs (red, in --task-log) are those the edit reaches. Only scarpc v1 has the cache (make test)."""
 import argparse
 from pathlib import Path
+import os
 import re
 import subprocess
 import tempfile
@@ -96,6 +97,13 @@ def main():
             assert linked.returncode == 0, linked.stderr.decode()
             ran = subprocess.run([work/'program'])
             assert ran.returncode == code, (what, ran.returncode, code)
+        # A cache directory that does not exist yet is made, with what is above it.
+        for name, extra, env in (('given', ['--cache-dir', work/'given/deep/cache'], {}), ('xdg', [], {'XDG_CACHE_HOME': str(work/'xdg/deep')})):
+            for color in ('red', 'green'):
+                p = subprocess.run([args.compiler, entry, '-o', work/'made.o', '--task-log', work/'log.txt', *extra], capture_output=True, env={**os.environ, **env})
+                assert p.returncode == 0, p.stderr.decode()
+                colors = set(re.findall(r' body \S+ .* (red|green) ', (work/'log.txt').read_text()))
+                assert colors == {color}, (name, colors)
     print(f'compile cache: {len(EDITS)} edits rebuild what they reach and give the object of --no-cache')
 
 

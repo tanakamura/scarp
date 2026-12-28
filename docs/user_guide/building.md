@@ -52,7 +52,7 @@ clang --target=wasm32 -nostdlib -Wl,--no-entry -Wl,--export=f prog.o -o prog.was
 | option | 意味 |
 |---|---|
 | `--target NAME` | コードを作る対象（[target](#target)） |
-| `--jobs N` | 使う thread の数。既定は CPU の数 |
+| `--jobs N` | 使う thread の数。既定は CPU の数。cache があるときは 8 本までで始め、作り直す関数が多ければ残りも使う |
 | `--cache-dir DIR` | compile cache の置き場所。既定は `$XDG_CACHE_HOME/scarpc`、なければ `~/.cache/scarpc` |
 | `--no-cache` | cache を読まず、書かない |
 | `--verify-cache` | cache から取る関数も作り直し、保存した結果と違えば誤りにする（cache の不具合を探す） |
