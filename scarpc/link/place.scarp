@@ -270,6 +270,8 @@ pub F link_provided(l: *Linker):
 		s.value = l.base
 		if s.provided == PROVIDE_IMAGE_END:
 			s.value = l.image_end
+		elif s.provided == PROVIDE_THREADS:
+			s.value = l.tls_start
 		elif s.provided == PROVIDE_DATA_END:
 			s.value = l.base + l.file_end
 		elif s.provided == PROVIDE_TEXT_END:

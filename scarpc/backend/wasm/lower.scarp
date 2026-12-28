@@ -883,7 +883,8 @@ pub F w_values(s: *Lower, b: *IrBlock):
 		let uses = s.uses.data[v.id]
 		if uses == 0 && !w_effect(v) && !w_reads(v):
 			continue
-		if v.op == IR_ARG && (ik_width(v.kind) >= 4 || slen(s.f.function.export_symbol) == 0):
+		# A narrower argument is made canonical (w_compute): C may call any function, by its name or by its address.
+		if v.op == IR_ARG && ik_width(v.kind) >= 4:
 			s.reg.data[v.id] = cvt(isize, v.aux) - 1
 			s.state.data[v.id] = VALUE_LOCAL
 			continue

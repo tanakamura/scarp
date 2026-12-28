@@ -51,7 +51,8 @@ F readdir(dir: *void) -> *u8 extern "readdir"
 F closedir(dir: *void) -> i32 extern "closedir"
 
 # Driver is what the command line asks for and the command being made. dirs are where -l looks: the -L of the user,
-# then the compiler's and the system's own.
+# then the compiler's and the system's own. as_needed
+# and in_group are the state the command is in so far (put).
 R Driver:
 	mem: *Arena
 	out: Vec[Str]
@@ -62,6 +63,8 @@ R Driver:
 	scarpc: Str
 	no_libc: bool
 	static_libc: bool
+	as_needed: bool
+	in_group: bool
 	static_only: bool
 	verbose: bool
 	dry_run: bool
@@ -93,6 +96,10 @@ F stop(mem: *Arena, message: Str) attr(noreturn):
 	exit(1)
 
 F put(d: *Driver, arg: Str):
+	if str_eq(arg, "--as-needed") || str_eq(arg, "--no-as-needed"):
+		d.as_needed = str_eq(arg, "--as-needed")
+	elif str_eq(arg, "--start-group") || str_eq(arg, "--end-group"):
+		d.in_group = str_eq(arg, "--start-group")
 	vec_push(&d.out, &arg)
 	ret
 
@@ -327,8 +334,9 @@ F put_file(d: *Driver, path: Str, depth: isize):
 			break
 		if str_eq(word, ";"):
 			continue
-		let group = str_eq(word, "GROUP")
-		if group || str_eq(word, "INPUT"):
+		if str_eq(word, "GROUP") || str_eq(word, "INPUT"):
+			# A group within a group is searched with it.
+			let group = str_eq(word, "GROUP") && !d.in_group
 			if group:
 				put(d, "--start-group")
 			script_files(d, path, text, &at, depth)
@@ -384,9 +392,11 @@ F script_files(d: *Driver, path: Str, text: Str, at: *usize, depth: isize):
 		if str_eq(word, ")"):
 			ret
 		if str_eq(word, "AS_NEEDED"):
+			let before = d.as_needed
 			put(d, "--as-needed")
 			script_files(d, path, text, at, depth)
-			put(d, "--no-as-needed")
+			if !before:
+				put(d, "--no-as-needed")
 			continue
 		let file = word
 		if str_has_prefix(word, "-l"):
@@ -408,7 +418,12 @@ F script_files(d: *Driver, path: Str, text: Str, at: *usize, depth: isize):
 F gcc_dir(d: *Driver) -> Str:
 	let best = str_empty()
 	let newest = str_empty()
-	let top = str_cat(d.mem, d.sysroot, "/usr/lib/gcc")
+	newest_gcc(d, str_cat(d.mem, d.sysroot, "/usr/lib/gcc"), &best, &newest)
+	newest_gcc(d, str_cat(d.mem, d.sysroot, "/usr/lib64/gcc"), &best, &newest)
+	ret best
+
+# newest_gcc looks for a GCC newer than newest in top/<machine>/<version>.
+F newest_gcc(d: *Driver, top: Str, best: *Str, newest: *Str):
 	let machines = list_dir(d, top)
 	let i: isize = 0
 	while i < machines.len:
@@ -422,10 +437,10 @@ F gcc_dir(d: *Driver) -> Str:
 			let version = versions.data[k]
 			k = k + 1
 			let dir = join(d, join(d, top, machine), version)
-			if exists(d, join(d, dir, "crtbeginS.o")) && exists(d, join(d, dir, "libgcc.a")) && newer(version, newest):
-				newest = version
-				best = dir
-	ret best
+			if exists(d, join(d, dir, "crtbeginS.o")) && exists(d, join(d, dir, "libgcc.a")) && newer(version, *newest):
+				*newest = version
+				*best = dir
+	ret
 
 F list_dir(d: *Driver, path: Str) -> Vec[Str]:
 	let names: Vec[Str] = vec_new(d.mem, cvt(isize, sizeof(Str)))

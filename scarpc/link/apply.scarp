@@ -118,9 +118,10 @@ pub F write_tls_call(l: *Linker, p: *LinkPiece, r: *Rela, at: *u8, size: isize):
 	memcpy(offset(start, size - 9), "\x64\x48\x8b\x04\x25\x00\x00\x00\x00".data, 9)
 	ret
 
-# tls_offset is the offset of s, and addend, from the thread pointer; 0 for a weak name nobody defines.
+# tls_offset is the offset of s, and addend, from the thread pointer; 0 for a weak name nobody defines, and
+# for the start of the data (PROVIDE_THREADS), since what is added to that has the whole offset.
 pub F tls_offset(l: *Linker, s: *Sym, addend: u64) -> u64:
-	if s.state != SYM_DEFINED:
+	if s.state != SYM_DEFINED || s.provided == PROVIDE_THREADS:
 		ret 0
 	ret thread_offset(l, sym_address(l, s) + addend)
 

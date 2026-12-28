@@ -97,10 +97,11 @@ pub F w_jump(s: *Lower, b: *IrBlock, to: *IrBlock):
 	w_tree(s, to)
 	ret
 
-# w_through is where control goes from a branch to b: past the blocks that only jump on.
+# w_through is where control goes from a branch to b: past the blocks that only jump on, up to a loop, which may
+# be one of nothing but such blocks.
 pub F w_through(s: *Lower, b0: *IrBlock) -> *IrBlock:
 	let b = b0
-	while b.kind == BK_PLAIN && w_depth(s, b) < 0:
+	while b.kind == BK_PLAIN && w_depth(s, b) < 0 && !w_heads(b):
 		let i: isize = 0
 		while i < b.values.len:
 			let v = b.values.data[i]

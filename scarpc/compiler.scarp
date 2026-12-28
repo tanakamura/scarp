@@ -687,12 +687,9 @@ F run_program(mem: *Arena, program: *VProgram, options: *Options, start: u64, ob
 		let eg = ensure_not_input_alias(program, opt.trace)
 		if err_is(eg):
 			ret eg
-		let same = false
-		let eh = same_path(mem, opt.trace, opt.output, &same)
+		let eh = side_output(mem, options, opt.trace, opt.output)
 		if err_is(eh):
 			ret eh
-		if same:
-			ret "OutputPathCollision"
 	if program.for_link:
 		let ek = link_output(mem, program, options, object)
 		if err_is(ek):
@@ -712,19 +709,39 @@ F run_program(mem: *Arena, program: *VProgram, options: *Options, start: u64, ob
 		write_stats(mem, start)
 	ret err_none()
 
-# link_output links the program (null: none) and the files into the executable and writes it.
-F link_output(mem: *Arena, program: *VProgram, opt: *Options, out: *Buf) -> Err:
-	if slen(opt.output) == 0:
-		ret "MissingOutput"
+# side_output refuses to write path when it is a file to link, or the other output.
+F side_output(mem: *Arena, opt: *Options, path: Str, other: Str) -> Err:
+	let same = false
+	if slen(other) > 0:
+		let e = same_path(mem, path, other, &same)
+		if err_is(e):
+			ret e
+	if same:
+		ret "OutputPathCollision"
 	let i: isize = 0
 	while i < opt.link.inputs.len:
 		let input = &opt.link.inputs.data[i]
 		i = i + 1
-		let same = false
 		if input.kind == INPUT_FILE:
-			same_path(mem, input.path, opt.output, &same)
+			same_path(mem, input.path, path, &same)
 		if same:
 			ret "OutputAliasesInput"
+	ret err_none()
+
+# link_output links the program (null: none) and the files into the executable and writes it.
+F link_output(mem: *Arena, program: *VProgram, opt: *Options, out: *Buf) -> Err:
+	if slen(opt.output) == 0:
+		ret "MissingOutput"
+	let e0 = side_output(mem, opt, opt.output, str_empty())
+	if !err_is(e0) && opt.link.map:
+		if program != null:
+			e0 = ensure_not_input_alias(program, opt.link_map)
+		if !err_is(e0):
+			e0 = side_output(mem, opt, opt.link_map, opt.output)
+		if !err_is(e0):
+			e0 = side_output(mem, opt, opt.link_map, opt.trace)
+	if err_is(e0):
+		ret e0
 	let map = buf_new(mem)
 	let e = backend_link(mem, program, &opt.link, opt.builtin_start, out, &map)
 	if err_is(e):

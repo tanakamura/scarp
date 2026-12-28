@@ -591,6 +591,98 @@ def link_map(t):
     assert re.search(r'^[0-9a-f]{16} [0-9a-f]+ one \./libone\.a\(one\.o\)', text, re.M) and 'needs libc.so.6' in text, text
 
 
+# ---- found in a review
+
+@case
+def driver_modes(t):
+    """A linker script inside a group of the user's, and after --as-needed."""
+    (t.work/'libscript.so').write_text('GROUP ( libreal.so AS_NEEDED ( libreal.so ) )')
+    t.run('cc', '-shared', '-fPIC', '-x', 'c', '-', '-o', 'libreal.so', data=b'int real(void){return 4;}')
+    t.run('cc', '-shared', '-fPIC', '-x', 'c', '-', '-o', 'libunused.so', data=b'int unused(void){return 4;}')
+    main = t.cc('main.c', text='int real(void); int main(void){return real();}')
+    t.driver(main, '-L.', '--rpath', t.work, '--start-group', '-lscript', '-lm', '--end-group', '-o', 'a')
+    t.run('./a', status=4)
+    t.driver(main, '-L.', '--rpath', t.work, '--as-needed', '-lscript', '-lunused', '-o', 'b')
+    assert 'libunused' not in well_formed(t, t.work/'b')
+
+
+@case
+def outputs_kept_apart(t):
+    source = t.work/'main.scarp'
+    source.write_text('unit main\n\nF main() -> i32 export "main":\n\tret 0\n')
+    o = t.cc('extra.c', text='int extra;')
+    before = source.read_bytes(), o.read_bytes()
+    for option in ('--link-map', '--trace'):
+        for victim in (source, o, 'p'):
+            t.driver(source, o, f'{option}={victim}', '-o', 'p', status=2)
+    t.driver(o, source, '--link-map=m', '--trace=m', '-o', 'p', status=2)
+    assert before == (source.read_bytes(), o.read_bytes()) and not (t.work/'p').exists()
+
+
+@case
+def tls_module_base(t):
+    """One descriptor for several thread-local variables of a file; and a thread-local section with a name of its own."""
+    o = t.cc('a.c', '-O2', '-fPIC', '-mtls-dialect=gnu2', text='''#include <stdio.h>
+static __thread int a=7, z; __thread int k __attribute__((section(".mytls"))) = 9; int f(void){ return ++a + ++z; }
+int main(void){ int v=f(); printf("%d %d %d\\n", v, f(), k); return 0; }''')
+    assert b'_TLS_MODULE_BASE_' in t.run('nm', o).stdout
+    same(t, [o])
+    static_libc()
+    static(t, [o])
+
+
+@case
+def main_in_archive(t):
+    o = t.cc('main.c', '-fno-stack-protector', text='int main(void){return 6;}')
+    t.run('ar', 'rcs', 'libapp.a', o)
+    t.driver('--no-libc', 'libapp.a', '-o', 'p')
+    t.run('./p', status=6)
+    # Inputs that begin by themselves need no main.
+    own = t.cc('own.c', '-O2', '-fno-stack-protector', text='''long scarp_syscall(long,long,long,long,long,long,long);
+void _start(void){ scarp_syscall(231,8,0,0,0,0,0); }''')
+    t.driver('--no-libc', own, '-o', 'q')
+    t.run('./q', status=8)
+
+
+@case
+def names_of_the_linker(t):
+    """_end is the program's though a library has one too."""
+    t.run('cc', '-shared', '-fPIC', '-x', 'c', '-', '-o', 'libe.so', data=b'int e; char _end_[1]; int __bss_start_; __asm__(".globl _end\\n.set _end, _end_\\n"); int f(void){return e;}')
+    main = t.cc('main.c', text='extern char _end[], __executable_start[]; int f(void); static int b; int main(void){ return f() || !((char*)&b >= __executable_start && (char*)&b < _end && _end - __executable_start < 100000); }')
+    t.driver(main, '-L.', '-le', '--rpath', t.work, '-o', 'p')
+    t.run('./p')
+
+
+@case
+def executable_stack(t):
+    o = t.cc('nested.c', '-O0', text='int call(int(*f)(void)){return f();} int main(int c,char**v){ int g(void){return c;} return call(g); }')
+    t.fails('a stack that can be run', args=[o])
+
+
+@case
+def versions_and_copies(t):
+    """A copy asked for by a versioned name, and libraries whose only table is the old DT_HASH."""
+    main = t.cc('main.c', '-fPIE', '-O1', text='''#include <stdlib.h>
+#include <stdio.h>
+extern char **env; __asm__(".symver env, environ@GLIBC_2.2.5");
+int main(void){ char **p; __asm__("lea env(%%rip), %0":"=r"(p)); __asm__("mov env(%%rip), %0":"=r"(p)); clearenv();
+ __asm__("mov env(%%rip), %0":"=r"(p)); setenv("A","b",1); __asm__("mov env(%%rip), %0":"=r"(p)); return p && p[0] ? p[0][2]==98 ? 3 : 1 : 2; }''')
+    t.driver(main, '-o', 'p')
+    t.run('./p', status=3)
+    (t.work/'v.map').write_text('V1 { global: f; one; two; same; local: *; }; V2 { global: f; } V1;')
+    t.run('cc', '-shared', '-fPIC', '-x', 'c', '-', '-o', 'libold.so', '-Wl,--hash-style=sysv,--version-script=v.map', data=b'''
+int f2(void){return 20;} int f1(void){return 10;} __asm__(".symver f2, f@@V2"); __asm__(".symver f1, f@V1");
+int one=5; extern int two __attribute__((alias("one"))); int same(void){ return one==two && two==6; }''')
+    user = t.cc('user.c', '-fPIE', text='int f(void), same(void); extern int one; int main(void){ __asm__("addl $1, one(%rip)"); return f()+same(); }')
+    t.driver(user, '-L.', '-lold', '--rpath', t.work, '-o', 'q')
+    t.run('./q', status=21)
+    (t.work/'w.map').write_text('W1 { global: only; get; };')
+    t.run('cc', '-shared', '-fPIC', '-x', 'c', '-', '-o', 'libw.so', '-Wl,--version-script=w.map', data=b'int only=5; int get(void){return only;}')
+    user = t.cc('w.c', '-fPIE', text='int get(void); __asm__(".symver mine, only@W1"); int main(void){ __asm__("movl $9, mine(%rip)"); return get(); }')
+    t.driver(user, '-L.', '-lw', '--rpath', t.work, '-o', 'r')
+    t.run('./r', status=9)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--compiler', type=Path, default=BOOTSTRAP)

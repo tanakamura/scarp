@@ -42,6 +42,8 @@ use super::base::exit
 use super::base::fatal
 use super::base::fatal4
 use super::base::file_size
+use super::base::flag_get_str
+use super::base::flag_set_str
 use super::base::fp_hex
 use super::base::fp_of
 use super::base::hex

@@ -47,6 +47,13 @@ pub F shared_matches(s: *Shared, index: isize, name: Str, version: Str) -> bool:
 
 # shared_find is the index of the definition of name in s, or 0. hash is gnu_hash of name.
 pub F shared_find(s: *Shared, name: Str, version: Str, hash: u64) -> isize:
+	if s.hash == null && slen(version) > 0:
+		let k: isize = 1
+		while k < s.count:
+			if shared_matches(s, k, name, version):
+				ret k
+			k = k + 1
+		ret 0
 	if s.hash == null:
 		let found = table_get_str(&s.by_name, name)
 		if found == null:
@@ -67,15 +74,19 @@ pub F shared_find(s: *Shared, name: Str, version: Str, hash: u64) -> isize:
 		index = index + 1
 	ret 0
 
+# sym_plain_name is the name of s without the version it was asked for with.
+pub F sym_plain_name(s: *Sym) -> Str:
+	if slen(s.want_version) > 0 && s.provided == 0:
+		ret str_sub(s.name, 0, str_index_byte(s.name, 64))
+	ret s.name
+
 # shared_defines gives the undefined symbol s the definition of the first shared library that has one.
 pub F shared_defines(l: *Linker, s: *Sym) -> bool:
 	if s.state == SYM_SHARED:
 		ret true
 	if s.state != SYM_UNDEFINED || s.hidden || s.looked == l.shared.len:
 		ret false
-	let name = s.name
-	if slen(s.want_version) > 0:
-		name = str_sub(name, 0, str_index_byte(name, 64))
+	let name = sym_plain_name(s)
 	let hash = gnu_hash(name)
 	while s.looked < l.shared.len:
 		let lib = l.shared.data[s.looked]

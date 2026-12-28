@@ -38,12 +38,18 @@ pub R StartCode:
 # what goes wrong is the result. map is the text of --link-map.
 pub F link_executable(mem: *Arena, own: *OwnCode, o: *LinkOptions, out: *Buf, map: *Buf) -> Err:
 	let l = linker_new(mem, o.pie)
+	let first: *File = null
+	if o.start != null:
+		# The start calls main, which an archive may have.
+		first = file_new(l, "the built-in start")
+		sym_refer(sym_get(l, "main"), first, false, false)
 	let e = link_read(l, own, o)
 	if err_is(e):
 		ret e
 	if o.start != null:
-		link_start(l, o.start)
+		link_start(l, o.start, first)
 	if l.failures == 0:
+		link_provide_all(l)
 		link_libraries(l)
 		link_unresolved(l)
 		l.entry = sym_get(l, "_start")
@@ -138,8 +144,7 @@ pub F link_read(l: *Linker, own: *OwnCode, o: *LinkOptions) -> Err:
 	ret err_none()
 
 # link_start adds the start without a C library: the names the inputs do not define, and scarp_syscall when used.
-pub F link_start(l: *Linker, start: *StartCode):
-	let file = file_new(l, "the built-in start")
+pub F link_start(l: *Linker, start: *StartCode, file: *File):
 	let i: isize = 0
 	while i < start.names.len:
 		let name = start.names.data[i]
@@ -147,6 +152,9 @@ pub F link_start(l: *Linker, start: *StartCode):
 		i = i + 1
 		let s = sym_get(l, name)
 		if s.state != SYM_UNDEFINED || (!s.referred && !str_eq(name, "_start")):
+			if str_eq(name, "_start") && !link_names(l, sym_get(l, "main"), file):
+				# The inputs begin by themselves, without a main.
+				sym_get(l, "main").wanted = false
 			continue
 		let p = piece_new(l, file, ".text", 1, SHF_ALLOC | SHF_EXECINSTR, 16, code.len)
 		p.bytes = code.data
@@ -160,7 +168,6 @@ pub F link_start(l: *Linker, start: *StartCode):
 		if str_eq(name, "_start"):
 			# Its call of main.
 			let main = sym_get(l, "main")
-			sym_refer(main, file, false, false)
 			vec_push(&file.symbols, &main)
 			let entry = ptrcast(*u64, arena_alloc(l.mem, 24))
 			*entry = cvt(u64, start.call_at)
@@ -169,6 +176,19 @@ pub F link_start(l: *Linker, start: *StartCode):
 			p.relas = ptrcast(*const u8, entry)
 			p.rela_count = 1
 	ret
+
+# link_names tells whether a file other than but has a symbol s.
+pub F link_names(l: *Linker, s: *Sym, but: *File) -> bool:
+	let i: isize = 0
+	while i < l.files.len:
+		let file = l.files.data[i]
+		i = i + 1
+		let k: isize = 0
+		while file != but && k < file.symbols.len:
+			if file.symbols.data[k] == s:
+				ret true
+			k = k + 1
+	ret false
 
 # link_libraries looks up in the shared libraries what is still undefined, and settles which of them are needed: a
 # library asked for only as needed is, when a reference that is not weak takes a symbol of it.
@@ -269,9 +289,12 @@ pub F segments_of(l: *Linker, headers: u64) -> Vec[Segment]:
 			tls = true
 	if tls:
 		let held: u64 = 0
-		let data = section_find(l, ".tdata")
-		if data != null:
-			held = data.address + data.size - l.tls_start
+		i = 0
+		while i < l.sections.len:
+			let s = l.sections.data[i]
+			i = i + 1
+			if (s.flags & SHF_TLS) != 0 && s.kind != 8:
+				held = s.address + s.size - l.tls_start
 		segment_add(&v, PT_TLS, 4, l.tls_start, held, l.tls_end - l.tls_start, l.tls_align)
 	segment_add(&v, PT_GNU_STACK, 6, 0, 0, 0, 16)
 	ret v

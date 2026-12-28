@@ -102,7 +102,7 @@ pub F dynamic_plan(l: *Linker, interp: Str, runpath: Str) -> *Dynamic:
 	let order: Vec[AddressPair] = vec_new(mem, cvt(isize, sizeof(AddressPair)))
 	i = 0
 	while i < inside.len:
-		let pair = AddressPair{address: gnu_hash(inside.data[i].name) % d.buckets, record: cvt(u64, i)}
+		let pair = AddressPair{address: gnu_hash(sym_plain_name(inside.data[i])) % d.buckets, record: cvt(u64, i)}
 		vec_push(&order, &pair)
 		i = i + 1
 	pairs_sort(mem, &order)
@@ -115,10 +115,7 @@ pub F dynamic_plan(l: *Linker, interp: Str, runpath: Str) -> *Dynamic:
 		let s = d.symbols.data[i]
 		i = i + 1
 		s.dynamic = i + 1
-		let name = s.name
-		if slen(s.want_version) > 0 && s.provided == 0:
-			name = str_sub(name, 0, str_index_byte(name, 64))
-		let at = dynamic_string(d, name)
+		let at = dynamic_string(d, sym_plain_name(s))
 		vec_push(&d.names, &at)
 		dynamic_version(d, s)
 	let count = cvt(u64, d.symbols.len) + 1
@@ -281,13 +278,13 @@ pub F dynamic_write_hash(d: *Dynamic):
 	let chains = offset(buckets, cvt(isize, d.buckets * 4))
 	let i = d.exported - 1
 	while i < d.symbols.len:
-		let h = gnu_hash(d.symbols.data[i].name)
+		let h = gnu_hash(sym_plain_name(d.symbols.data[i]))
 		let word = ptrcast(*u64, offset(to, cvt(isize, 16 + (h / 64 & (words - 1)) * 8)))
 		*word = *word | (cvt(u64, 1) << (h & 63)) | (cvt(u64, 1) << (h >> 26 & 63))
 		let bucket = offset(buckets, cvt(isize, h % d.buckets * 4))
 		if read_u32(bucket, 0) == 0:
 			put_u32(bucket, cvt(u32, i + 1))
-		let last = i + 1 == d.symbols.len || gnu_hash(d.symbols.data[i + 1].name) % d.buckets != h % d.buckets
+		let last = i + 1 == d.symbols.len || gnu_hash(sym_plain_name(d.symbols.data[i + 1])) % d.buckets != h % d.buckets
 		let link = h & ~cvt(u64, 1)
 		if last:
 			link = link | 1

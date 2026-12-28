@@ -1573,3 +1573,15 @@ pub F vec_push_isize(v: *Vec[isize], value: isize) attr(inline):
 pub F fwrite_c(data: *const u8, size: usize, count: usize, file: *void) -> usize extern "fwrite"
 
 pub F rename_c(old: *const u8, new: *const u8) -> i32 extern "rename"
+
+# A table of flags by name (values of 1 byte): one not set is false.
+pub F flag_get_str(t: *Table, key: Str) -> bool:
+	let p = table_get_str(t, key)
+	if p == null:
+		ret false
+	ret *ptrcast(*bool, p)
+
+pub F flag_set_str(t: *Table, key: Str, value: bool):
+	let v = value
+	table_put_str(t, key, ptrcast(*u8, &v))
+	ret

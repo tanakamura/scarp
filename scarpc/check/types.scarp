@@ -993,7 +993,13 @@ pub F vlayout_enum(context: *VProgram, ty: *Type) -> Err:
 			data.typ = variant.typ
 			data.offset = offset
 			vec_push(&ty.record_fields, &data)
-	ty.size = inline alignTo(offset + size, alignment)
+	let end: isize = 0
+	if cvt(u64, offset) + cvt(u64, size) > context.target.max_object:
+		ret vf_fail(context, ty.token, 205, "enum size exceeds usize [SPEC-types-layout]")
+	let e3 = vlayout_align(context, offset + size, alignment, ty.token, &end)
+	if err_is(e3):
+		ret e3
+	ty.size = end
 	ty.alignment = alignment
 	ret err_none()
 

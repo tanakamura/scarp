@@ -361,6 +361,48 @@ def determinism(t):
                 raise Failure(f'{target}: the output from the cache differs')
 
 
+def reviewed(t):
+    """Found in a review: a loop of nothing after a branch, 32 bits that wrap before they are widened, and a narrow
+    argument from C, whose upper bits mean nothing, to a function called by its address."""
+    (t.work/'reviewed.scarp').write_text('''unit reviewed
+
+F call_dirty(f: *fn(u8) -> i32, value: u32) -> i32 extern "call_dirty"
+
+F halt(failed: bool):
+	if failed:
+		while true:
+			continue
+	ret
+
+F low(x: u8) -> i32:
+	if x > 255:
+		ret 1
+	ret cvt(i32, cvt(u32, x) / 2)
+
+F wrap(x: u32) -> u64 export "wrap":
+	let y: u32 = cvt(u32, x + 1)
+	ret cvt(u64, y) + 1
+
+F main() -> i32 export "main":
+	halt(false)
+	if wrap(4294967295) != 1:
+		ret 2
+	if call_dirty(&low, 511) != 127:
+		ret 3
+	ret 0
+''')
+    (t.work/'dirty.c').write_text('int call_dirty(int (*f)(int), unsigned v) { return f((int)v); }\n')
+    module = t.link('reviewed.wasm', t.scarp(t.work/'reviewed.scarp', 'reviewed.o'), t.c(t.work/'dirty.c', 'dirty.o'))
+    p = wasmtime(module)
+    if p.returncode:
+        raise Failure(f'exit {p.returncode} {p.stderr.decode()}')
+    if t.name == 'wasm32':
+        (t.work/'large.scarp').write_text('unit large\n\nE Large:\n\tNONE\n\tSOME([2147483645]u8)\n\nF size(p: *Large) -> usize export "size":\n\tret sizeof(Large)\n')
+        p = run(t.compiler, 'check', t.work/'large.scarp', '--target', t.name, status=1)
+        if b'exceeds usize' not in p.stderr:
+            raise Failure(p.stderr.decode())
+
+
 def rejected(t):
     source = t.work/'twice.scarp'
     source.write_text('unit twice\n\nF setjmp(buffer: *u8) -> i32 attr(returns_twice) extern "setjmp"\n\n'
@@ -390,6 +432,7 @@ def main():
             t = Target(name, args.compiler.resolve(), Path(td))
             cases += [(f'{name} conversions', lambda t=t: conversions(t)), (f'{name} abi', lambda t=t: abi(t)),
                       (f'{name} determinism', lambda t=t: determinism(t)), (f'{name} rejected', lambda t=t: rejected(t)),
+                      (f'{name} reviewed', lambda t=t: reviewed(t)),
                       (f'{name} valid aobench', lambda t=t: valid(t, 'examples/aobench/main.scarp'))]
             cases += [*fixtures(t), *programs(t), *spec(t)]
         cases = [c for c in cases if args.only in c[0]]

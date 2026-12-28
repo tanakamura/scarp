@@ -10,17 +10,6 @@ pub R Pair:
 	a: isize
 	b: isize
 
-pub F flag_get_str(t: *Table, key: Str) -> bool:
-	let p = table_get_str(t, key)
-	if p == null:
-		ret false
-	ret *ptrcast(*bool, p)
-
-pub F flag_set_str(t: *Table, key: Str, value: bool):
-	let v = value
-	table_put_str(t, key, ptrcast(*u8, &v))
-	ret
-
 pub F flag_get_of[K](t: *Table, key: *K) -> bool:
 	let p = tab_get_of(t, key)
 	if p == null:

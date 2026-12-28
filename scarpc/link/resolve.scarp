@@ -10,6 +10,8 @@ pub C PROVIDE_IMAGE: isize = 3
 pub C PROVIDE_TEXT_END: isize = 4
 pub C PROVIDE_DATA_END: isize = 5
 pub C PROVIDE_IMAGE_END: isize = 6
+# The start of the thread-local data, from which GCC (-mtls-dialect=gnu2) counts the variables of a file.
+pub C PROVIDE_THREADS: isize = 7
 
 # link_provide defines s if it is a name of the linker's.
 pub F link_provide(l: *Linker, s: *Sym) -> bool:
@@ -20,6 +22,8 @@ pub F link_provide(l: *Linker, s: *Sym) -> bool:
 		kind = PROVIDE_IMAGE
 	elif str_eq(name, "_end") || str_eq(name, "end"):
 		kind = PROVIDE_IMAGE_END
+	elif str_eq(name, "_TLS_MODULE_BASE_"):
+		kind = PROVIDE_THREADS
 	elif str_eq(name, "_edata") || str_eq(name, "edata"):
 		kind = PROVIDE_DATA_END
 	elif str_eq(name, "_etext") || str_eq(name, "etext"):
@@ -85,8 +89,17 @@ pub F link_has_section(l: *Linker, name: Str) -> bool:
 				ret true
 	ret false
 
-# link_unresolved defines the linker's names and reports the names that nothing defines. The names a shared library
-# defines have been looked up before.
+# link_provide_all defines the linker's names, before the shared libraries are asked: one may have an _end of its own.
+pub F link_provide_all(l: *Linker):
+	let i: isize = 0
+	while i < l.symbols.len:
+		let s = l.symbols.data[i]
+		i = i + 1
+		if s.state == SYM_UNDEFINED && s.referred:
+			link_provide(l, s)
+	ret
+
+# link_unresolved reports the names that nothing defines.
 pub F link_unresolved(l: *Linker):
 	let i: isize = 0
 	while i < l.symbols.len:
@@ -94,7 +107,7 @@ pub F link_unresolved(l: *Linker):
 		i = i + 1
 		if s.state != SYM_UNDEFINED || !s.referred:
 			continue
-		if link_provide(l, s) || !s.wanted:
+		if !s.wanted:
 			continue
 		# A static C library may not have it: its calls are written anew (tls_call), and scan_rela finds any other.
 		if !l.pie && str_eq(s.name, "__tls_get_addr"):

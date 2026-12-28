@@ -132,7 +132,10 @@ pub F need_copy(l: *Linker, s: *Sym, place: Str):
 	vec_push(&l.fixes, &fix)
 	let value = s.value
 	copy_to(s, piece)
+	# Those before first have no definition; a library with the old table only says nothing about it.
 	let i = lib.first
+	if lib.hash == null:
+		i = 1
 	while i < lib.count:
 		let entry = shared_entry(lib, i)
 		let kind = cvt(isize, *offset(entry, 4) & 15)

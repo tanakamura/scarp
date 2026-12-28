@@ -127,6 +127,10 @@ pub F shared_tables(l: *Linker, s: *Shared) -> Str:
 		ret "it has no table of names"
 	if !in_range(data.len, table, cvt(u64, s.count), 24):
 		ret "its symbols are outside the file"
+	if version_of != 0:
+		if !place_in(data, version_of, cvt(u64, s.count) * 2, &at):
+			ret "its versions are outside the file"
+		s.version_of = bytes_at(data, at)
 	if s.hash == null:
 		s.by_name = table_new(l.mem, 1, 16, 8)
 		let k: isize = 1
@@ -136,10 +140,6 @@ pub F shared_tables(l: *Linker, s: *Shared) -> Str:
 			if elf_u16(offset(entry, 6)) != 0 && !shared_hidden(s, k):
 				table_put_str(&s.by_name, defined, ptrcast(*u8, &k))
 			k = k + 1
-	if version_of != 0:
-		if !place_in(data, version_of, cvt(u64, s.count) * 2, &at):
-			ret "its versions are outside the file"
-		s.version_of = bytes_at(data, at)
 	if verdef != 0:
 		if !place_in(data, verdef, 20, &at):
 			ret "its versions are outside the file"

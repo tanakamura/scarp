@@ -137,6 +137,8 @@ pub F read_sections(r: *Reader) -> Str:
 			ret str_empty()
 		if h.kind == SHT_REL:
 			ret "it has relocations without addends"
+		if str_eq(h.name, ".note.GNU-stack") && (h.flags & SHF_EXECINSTR) != 0:
+			link_error(l, r.file.name, "it needs a stack that can be run (GCC makes one for a nested function)", "")
 		let content = h.kind != 0 && h.kind != cvt(u64, SHT_SYMTAB) && h.kind != cvt(u64, SHT_STRTAB) && h.kind != cvt(u64, SHT_RELA) && h.kind != SHT_GROUP && h.kind != SHT_SYMTAB_SHNDX
 		if content && !section_ignored(h):
 			if (h.flags & SHF_COMPRESSED) != 0 && !read_compressed(r, h):

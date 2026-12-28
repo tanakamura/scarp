@@ -30,6 +30,8 @@ use super::base::buf_text
 use super::base::cstr
 use super::base::err_is
 use super::base::err_none
+use super::base::flag_get_str
+use super::base::flag_set_str
 use super::base::from_cstr
 use super::base::hex16
 use super::base::imax
@@ -60,8 +62,6 @@ use super::base::vec_new
 use super::base::vec_push
 use super::base::vec_push_isize
 use super::base::write
-use super::check::flag_get_str
-use super::check::flag_set_str
 use super::link::AddressPair
 use super::link::File
 use super::link::LinkPiece
@@ -112,6 +112,7 @@ use super::link::link_commons
 use super::link::link_error
 use super::link::link_frames
 use super::link::link_place
+use super::link::link_provide_all
 use super::link::link_scan
 use super::link::link_sections
 use super::link::link_unresolved
@@ -140,6 +141,7 @@ use super::link::sym_get
 use super::link::sym_is_chooser
 use super::link::sym_local
 use super::link::sym_missing
+use super::link::sym_plain_name
 use super::link::sym_refer
 use super::link::write_frames
 use super::link::write_own

@@ -418,8 +418,9 @@ pub F opt_fold(f: *IrFunc, v: *IrValue) -> bool:
 	if c == 1 && (op == IR_MUL || ((op == IR_DIV) && ssa_divisor_safe(v))):
 		opt_copy(v, a)
 		ret opt_copy_canonical(v, a)
-	if op == IR_ADD && a.op == IR_ADD && opt_const(inline ir_arg(a, 1)):
-		# (x + c1) + c2 is x + (c1 + c2): both wrap the same way at the kind's width.
+	if op == IR_ADD && a.op == IR_ADD && ik_width(a.kind) == ik_width(v.kind) && opt_const(inline ir_arg(a, 1)):
+		# (x + c1) + c2 is x + (c1 + c2): both wrap the same way at the kind's width. A narrower a (wasm32's 32 bits,
+		# widened by a copy) wraps before c2 is added.
 		v.args.data[0] = inline ir_arg(a, 0)
 		v.args.data[1] = ir_const_like(f, b, c + opt_bits(inline ir_arg(a, 1)))
 		ret true
