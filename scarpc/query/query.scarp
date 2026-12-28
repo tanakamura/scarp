@@ -1124,7 +1124,7 @@ pub F display_path(s: *Query, abs: Str) -> Str:
 # diagnostics. out_read is the program with the diagnostics.
 pub F parse_text(mem: *Arena, path: Str, text: Str, out_unit: **CompilationUnit, out_program: **VProgram) -> Err:
 	let program: *VProgram = null
-	let e = vcontext(mem, &program)
+	let e = vcontext(mem, target_find(mem, target_default()), &program)
 	if err_is(e):
 		*out_unit = null
 		*out_program = null
@@ -1201,7 +1201,7 @@ pub F discover(s: *Query) -> Err:
 		let rootp = s.roots.data[i]
 		i = i + 1
 		let program: *VProgram = null
-		let e = vcontext(s.arena, &program)
+		let e = vcontext(s.arena, target_find(s.arena, target_default()), &program)
 		if err_is(e):
 			ret e
 		let loader = Loader{context: program, load: &query_loader, data: ptrcast(*u8, s)}
@@ -1234,7 +1234,7 @@ pub F query_add(s: *Query, path: Str) -> Err:
 # query_check reads and checks the program of one rootp in a fresh program (check).
 pub F query_check(s: *Query, rootp: Str, out: **VProgram) -> Err:
 	let program: *VProgram = null
-	let e = vcontext(s.arena, &program)
+	let e = vcontext(s.arena, target_find(s.arena, target_default()), &program)
 	if err_is(e):
 		*out = null
 		ret e

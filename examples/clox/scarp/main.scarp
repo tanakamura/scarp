@@ -90,7 +90,7 @@ F main(argc: i32, argv: **u8) -> i32 export "main":
 	let stream: *void = fopen(ptrcast(*const char, *offset(argv, 1)), "rb\0".data)
 	if stream == null:
 		ret 74
-	let length: u64 = fread(ptrcast(*void, input), 1, 262143, stream)
+	let length = fread(ptrcast(*void, input), 1, 262143, stream)
 	fclose(stream)
 	if length == 262143:
 		ret 65

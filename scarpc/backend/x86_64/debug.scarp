@@ -5,8 +5,7 @@ unit
 # instruction carries its fate. Go's maps keyed by structs become vectors; Go's closures and their
 # restore functions become explicit enter/leave pairs carrying the saved state.
 
-pub C ORIGIN_CODE: isize = 1
-pub C ORIGIN_CHECK: isize = 2
+# The roles of an instruction: those of the IR (ORIGIN_CODE, ORIGIN_CHECK), and what the backend adds.
 pub C ORIGIN_PROLOGUE: isize = 3
 pub C ORIGIN_EPILOGUE: isize = 4
 pub C ORIGIN_TRAP: isize = 5
@@ -79,24 +78,24 @@ pub F frame_rule_string(mem: *Arena, r: FrameRule) -> Str:
 # vorigin makes origin the origin of the instructions emitted until vorigin_leave is called with the
 # returned value. It returns the origin in force before.
 pub F vorigin_enter(context: *VProgram, origin_in: Origin) -> *Origin:
-	let saved = context.origin
+	let saved = x86_of(context).origin
 	let origin = origin_in
 	if origin.function == null:
 		origin.function = context.current_function
 	let heap = ptrcast(*Origin, arena_alloc(context.lasting, sizeof(Origin)))
 	*heap = origin
-	context.origin = heap
+	x86_of(context).origin = heap
 	if origin.node != null && !context.no_debug_view:
 		flag_set_of(&context.visited, &origin.node, true)
 	ret saved
 
 pub F vorigin_leave(context: *VProgram, saved: *Origin):
-	context.origin = saved
+	x86_of(context).origin = saved
 	ret
 
 # vm_frame_effect records that the frame rule after the last emitted instruction is rule.
 pub F vm_frame_effect(context: *VProgram, rule: FrameRule):
-	let last = &context.machine.data[context.machine.len - 1]
+	let last = &x86_of(context).machine.data[x86_of(context).machine.len - 1]
 	let heap = ptrcast(*FrameRule, arena_alloc(context.lasting, sizeof(FrameRule)))
 	*heap = rule
 	last.frame = heap
@@ -159,8 +158,8 @@ pub F vdebug(p: *VProgram, lines: Vec[TextLine], out: **DebugInfo) -> Err:
 			inline vec_push_isize(ptrcast(*Vec[isize], slot), g)
 		g = g + 1
 	let index: isize = 0
-	while index < p.machine.len:
-		let i = &p.machine.data[index]
+	while index < x86_of(p).machine.len:
+		let i = &x86_of(p).machine.data[index]
 		if i.opcode == VM_LABEL && i.left.kind == VM_OPERAND_SYMBOL:
 			let matches = table_get_str(&by_label, i.left.name)
 			let m: isize = 0
@@ -219,7 +218,7 @@ pub F vdebug(p: *VProgram, lines: Vec[TextLine], out: **DebugInfo) -> Err:
 	while di < info.functions.len:
 		let df2 = info.functions.data[di]
 		di = di + 1
-		walk_frames(p.lasting, df2, &p.machine, &problems)
+		walk_frames(p.lasting, df2, &x86_of(p).machine, &problems)
 	if problems.len > 0:
 		let b = buf_new(p.lasting)
 		buf_str(&b, "debug information is inconsistent:\n  ")
@@ -369,7 +368,7 @@ pub F info_instruction_at(info: *DebugInfo, offset: isize) -> isize:
 # spelling is the assembly of instruction index.
 pub F info_spelling(mem: *Arena, info: *DebugInfo, index: isize) -> Str:
 	let out = buf_new(mem)
-	asm_instruction(mem, &out, info.program.machine.data[index], info.lines.data[index])
+	asm_instruction(mem, &out, x86_of(info.program).machine.data[index], info.lines.data[index])
 	let text = buf_text(&out)
 	let at = str_index(text, " # ")
 	if at >= 0:
@@ -379,8 +378,8 @@ pub F info_spelling(mem: *Arena, info: *DebugInfo, index: isize) -> Str:
 # codegen_debug generates p and returns its object bytes with the debug view.
 pub F codegen_debug(p: *VProgram, out_info: **DebugInfo, out_obj: *Buf) -> Err:
 	vagenerate(p)
-	let e = vdebug(p, p.image.lines, out_info)
-	*out_obj = object_file(p.lasting, p.image)
+	let e = vdebug(p, x86_of(p).lines, out_info)
+	*out_obj = object_file(p.lasting, x86_of(p).own)
 	ret e
 
 # Location is where a value can be: a register (0-15 general, 16-31 xmm) or Width bytes at rbp+Offset.

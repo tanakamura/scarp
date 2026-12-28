@@ -3,9 +3,12 @@ unit main
 # Port of bootstrap/go/main.go: a thin entry that runs the CLI (compiler.scarp) and exits with its status.
 
 mod base
+mod target
 mod syntax
 mod check
 mod ir
+mod link
+mod elf
 mod backend
 mod build
 mod query
@@ -54,17 +57,18 @@ use base::str_empty
 use base::str_eq
 use base::str_from
 use base::str_has_prefix
+use base::str_has_suffix
 use base::str_index_byte
 use base::str_last_index_byte
 use base::str_split
 use base::str_sub
 use base::str_trim_right
-use base::str_trim_suffix
-use base::vec_at
 use base::vec_new
 use base::vec_push
+use target::target_default
+use target::target_find
+use target::target_names
 use check::Diagnostic
-use check::Token
 use check::VProgram
 use check::VSource
 use check::is_diag
@@ -72,7 +76,16 @@ use check::path_clean
 use check::path_dir
 use check::type_arena_free
 use check::vcontext
-use check::width
+use elf::INPUT_FILE
+use elf::INPUT_GROUP
+use elf::INPUT_GROUP_END
+use elf::INPUT_PROGRAM
+use elf::LinkInput
+use elf::LinkOptions
+use elf::file_is_archive
+use elf::file_is_elf
+use elf::map_file
+use backend::backend_link
 use build::frontend_build
 use build::frontend_format
 use build::frontend_free
@@ -83,7 +96,6 @@ use build::vsources_unchanged
 use query::JArr
 use query::JObj
 use query::JVal
-use query::Query
 use query::jarr_new
 use query::jarr_val
 use query::jobj_get

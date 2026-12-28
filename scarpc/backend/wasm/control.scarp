@@ -1,0 +1,375 @@
+unit
+
+# The nesting of the blocks (N. Ramsey, Beyond Relooper: recursive translation of unstructured control flow to
+# structured control flow, 2022). Every block's code holds the code of the blocks it dominates. A block reached from
+# several places forward follows the end of a wasm block that its jumps leave; a loop's head opens a wasm loop, which a
+# jump back starts again; any other block stands where the only jump to it is.
+
+# Label is an open wasm block, loop or if: a jump to target is a branch to it (null: none is, as for an if).
+pub R Label:
+	target: *IrBlock
+	op: isize
+
+pub F w_open(s: *Lower, op: isize, target: *IrBlock):
+	let label = Label{target: target, op: op}
+	vec_push(&s.labels, &label)
+	w_op(s, op)
+	ret
+
+# w_close ends the innermost of the open. A branch to the end of a block that is about to be reached goes.
+pub F w_close(s: *Lower):
+	let op = s.labels.data[s.labels.len - 1].op
+	s.labels.len = s.labels.len - 1
+	if op == WI_BLOCK && w_last_is(s, WI_BR) && w_last(s).imm == 0:
+		s.insts.len = s.insts.len - 1
+	w_op(s, WI_END)
+	ret
+
+# w_depth is the number of the label a jump to b branches to, or -1 when b's code goes where the jump is.
+pub F w_depth(s: *Lower, b: *IrBlock) -> isize:
+	let i = s.labels.len - 1
+	while i >= 0:
+		if s.labels.data[i].target == b:
+			ret s.labels.len - 1 - i
+		i = i - 1
+	ret -1
+
+# w_merges reports a block that more than one jump reaches forward; w_heads one that a jump reaches backward.
+pub F w_merges(b: *IrBlock) -> bool:
+	let n: isize = 0
+	let i: isize = 0
+	while i < b.preds.len:
+		if b.preds.data[i].rpo < b.rpo:
+			n = n + 1
+		i = i + 1
+	ret n > 1
+
+pub F w_heads(b: *IrBlock) -> bool:
+	let found = false
+	let i: isize = 0
+	while i < b.preds.len:
+		if b.preds.data[i].rpo >= b.rpo:
+			if !ssa_dominates(b, b.preds.data[i]):
+				fatal("wasm: a loop with two entries")
+			found = true
+		i = i + 1
+	ret found
+
+# w_tree makes the code of b and of the blocks it dominates.
+pub F w_tree(s: *Lower, b: *IrBlock):
+	let loop = w_heads(b)
+	if loop:
+		w_open(s, WI_LOOP, b)
+	# The blocks of its own that several jumps reach, the last in the order of the code opened first.
+	let after: Vec[*IrBlock] = vec_new(s.f.arena, cvt(isize, sizeof(*IrBlock)))
+	let i: isize = 0
+	while i < b.kids.len:
+		let kid = b.kids.data[i]
+		i = i + 1
+		if !w_merges(kid):
+			continue
+		vec_push(&after, &kid)
+		let k = after.len - 1
+		while k > 0 && after.data[k - 1].rpo < kid.rpo:
+			after.data[k] = after.data[k - 1]
+			k = k - 1
+		after.data[k] = kid
+	i = 0
+	while i < after.len:
+		w_open(s, WI_BLOCK, after.data[i])
+		i = i + 1
+	w_values(s, b)
+	w_leave(s, b)
+	while i > 0:
+		i = i - 1
+		w_close(s)
+		w_tree(s, after.data[i])
+	if loop:
+		w_close(s)
+	ret
+
+# w_jump goes from the end of b to its successor to, after the copies to its phis.
+pub F w_jump(s: *Lower, b: *IrBlock, to: *IrBlock):
+	let depth = w_depth(s, to)
+	if depth >= 0:
+		w_put(s, WI_BR, cvt(i64, depth))
+		ret
+	w_tree(s, to)
+	ret
+
+# w_through is where control goes from a branch to b: past the blocks that only jump on.
+pub F w_through(s: *Lower, b0: *IrBlock) -> *IrBlock:
+	let b = b0
+	while b.kind == BK_PLAIN && w_depth(s, b) < 0:
+		let i: isize = 0
+		while i < b.values.len:
+			let v = b.values.data[i]
+			if !w_transparent(v) && v.op != IR_COPY:
+				ret b
+			i = i + 1
+		let next = b.succs.data[0]
+		if next.values.len > 0 && next.values.data[0].op == IR_PHI:
+			ret b
+		b = next
+	ret b
+
+pub F w_leave(s: *Lower, b: *IrBlock):
+	if b.kind == BK_PLAIN:
+		w_phi_copies(s, b, b.succs.data[0])
+		w_jump(s, b, b.succs.data[0])
+		ret
+	if b.kind == BK_IF:
+		let then_block = b.succs.data[0]
+		let else_block = b.succs.data[1]
+		if w_depth(s, w_through(s, then_block)) >= 0:
+			then_block = w_through(s, then_block)
+		if w_depth(s, w_through(s, else_block)) >= 0:
+			else_block = w_through(s, else_block)
+		let then_depth = w_depth(s, then_block)
+		let else_depth = w_depth(s, else_block)
+		if then_depth >= 0:
+			w_cond(s, b.control, false)
+			w_put(s, WI_BR_IF, cvt(i64, then_depth))
+			w_jump(s, b, else_block)
+			ret
+		if else_depth >= 0:
+			w_cond(s, b.control, true)
+			w_put(s, WI_BR_IF, cvt(i64, else_depth))
+			w_jump(s, b, then_block)
+			ret
+		w_cond(s, b.control, false)
+		w_open(s, WI_IF, null)
+		w_tree(s, then_block)
+		# No block goes on past its end: what follows the if is the other side.
+		w_close(s)
+		w_tree(s, else_block)
+		ret
+	if b.kind == BK_RET:
+		let results = &s.f.plan.results
+		if results.len > 0:
+			if b.rets.len == 0:
+				# The end of a function that always leaves before it.
+				w_op(s, WI_UNREACHABLE)
+				ret
+			w_push(s, b.rets.data[0], wt_of(results.data[0].kind))
+		if s.shared:
+			if s.saved >= 0:
+				w_put(s, WI_LOCAL_GET, cvt(i64, s.saved))
+			else:
+				w_put(s, WI_LOCAL_GET, cvt(i64, s.fp))
+				w_const(s, s.word, cvt(u64, s.frame))
+				w_int(s, WI_I32_ADD, s.word)
+			w_ref(s, WI_GLOBAL_SET, WR_GLOBAL, "__stack_pointer", 0)
+		w_op(s, WI_RETURN)
+		ret
+	if !w_last_is(s, WI_UNREACHABLE):
+		w_op(s, WI_UNREACHABLE)
+	ret
+
+# w_frame lays out the frame, the arguments of ... calls at its bottom and the slots above them, and makes the code
+# that enters it. A function that calls nothing uses the 128 bytes below the stack pointer without moving it.
+pub F w_frame(s: *Lower):
+	let f = s.f
+	let used: Vec[bool] = vec_make_zero(f.arena, 1, f.slots.len)
+	let size: isize = 0
+	let calls = false
+	let k: isize = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		let i: isize = 0
+		while i < b.values.len:
+			let v = b.values.data[i]
+			i = i + 1
+			if v.op == IR_SLOT_ADDR && s.uses.data[v.id] > 0:
+				used.data[v.slot.id] = true
+			if v.op == IR_CALL:
+				calls = true
+				size = inline imax(size, v.call.stack_bytes)
+	let i: isize = 0
+	while i < f.slots.len:
+		let slot = f.slots.data[i]
+		if used.data[i]:
+			size = inline alignTo(size, slot.align)
+			slot.offset = size
+			size = size + slot.size
+		i = i + 1
+	if size == 0:
+		ret
+	s.frame = inline alignTo(size, inline imax(16, f.frame_align))
+	s.shared = calls || s.frame > 128
+	s.fp = w_local(s, s.word)
+	w_ref(s, WI_GLOBAL_GET, WR_GLOBAL, "__stack_pointer", 0)
+	if f.frame_align > 16:
+		s.saved = w_local(s, s.word)
+		w_put(s, WI_LOCAL_TEE, cvt(i64, s.saved))
+		s.shared = true
+	w_const(s, s.word, cvt(u64, s.frame))
+	w_int(s, WI_I32_SUB, s.word)
+	if f.frame_align > 16:
+		w_const(s, s.word, cvt(u64, 0 - f.frame_align))
+		w_int(s, WI_I32_AND, s.word)
+	if s.shared:
+		w_put(s, WI_LOCAL_TEE, cvt(i64, s.fp))
+		w_ref(s, WI_GLOBAL_SET, WR_GLOBAL, "__stack_pointer", 0)
+	else:
+		w_put(s, WI_LOCAL_SET, cvt(i64, s.fp))
+	ret
+
+# w_number gives the locals the code uses their final numbers, those of one type together after the parameters, and
+# returns the types' counts in the order i32, i64, f32, f64.
+pub F w_number(s: *Lower) -> Vec[isize]:
+	let arena = s.f.arena
+	let numbers: Vec[isize] = vec_make_zero(arena, cvt(isize, sizeof(isize)), s.types.len)
+	let used: Vec[bool] = vec_make_zero(arena, 1, s.types.len)
+	let counts: Vec[isize] = vec_make_zero(arena, cvt(isize, sizeof(isize)), 4)
+	let i: isize = 0
+	while i < s.insts.len:
+		let inst = &s.insts.data[i]
+		i = i + 1
+		if inst.op == WI_LOCAL_GET || inst.op == WI_LOCAL_SET || inst.op == WI_LOCAL_TEE:
+			used.data[cvt(isize, inst.imm)] = true
+	let next: isize = 0
+	while next < s.params:
+		numbers.data[next] = next
+		next = next + 1
+	let t: isize = 0
+	while t < 4:
+		i = s.params
+		while i < s.types.len:
+			if used.data[i] && s.types.data[i] == WT_I32 - t:
+				numbers.data[i] = next
+				next = next + 1
+				counts.data[t] = counts.data[t] + 1
+			i = i + 1
+		t = t + 1
+	i = 0
+	while i < s.insts.len:
+		let inst = &s.insts.data[i]
+		i = i + 1
+		if inst.op == WI_LOCAL_GET || inst.op == WI_LOCAL_SET || inst.op == WI_LOCAL_TEE:
+			inst.imm = cvt(i64, numbers.data[cvt(isize, inst.imm)])
+	ret counts
+
+# wasm_function makes the fragment of a function: its body in the binary format, without the size before it, and,
+# for -S, its assembly text (the fragment's view, a *Buf).
+pub F wasm_function(w: *VProgram, function: *VFunction, f: *IrFunc, out: *CodeFragment):
+	let arena = f.arena
+	let mem = w.lasting
+	let word = wt_of(f.pointer)
+	let isizes = cvt(isize, sizeof(isize))
+	let s = Lower{f: f, mem: mem, insts: vec_new(arena, cvt(isize, sizeof(WInst))), types: vec_new(arena, isizes), params: 0,
+		uses: vec_make_zero(arena, isizes, f.next_id), user: vec_make_zero(arena, isizes, f.next_id),
+		reg: vec_make_zero(arena, isizes, f.next_id), state: vec_make_zero(arena, isizes, f.next_id),
+		pending: vec_new(arena, isizes), labels: vec_new(arena, cvt(isize, sizeof(Label))), word: word, fp: -1, saved: -1,
+		frame: 0, shared: false}
+	let t = clock_ns()
+	ssa_dominators(f)
+	let i: isize = 0
+	while i < f.next_id:
+		s.reg.data[i] = -1
+		i = i + 1
+	let signature = wasm_signature(mem, w.target, function.signature)
+	while str_at(signature, s.params) != SIG_RESULT:
+		w_local(&s, 0)
+		s.params = s.params + 1
+	w_count_uses(&s)
+	i = 0
+	while i < f.blocks.len:
+		let b = f.blocks.data[i]
+		i = i + 1
+		let k: isize = 0
+		while k < b.values.len && b.values.data[k].op == IR_PHI:
+			let phi = b.values.data[k]
+			s.reg.data[phi.id] = w_local(&s, wt_of(phi.kind))
+			s.state.data[phi.id] = VALUE_LOCAL
+			k = k + 1
+	w_frame(&s)
+	w_tree(&s, f.entry)
+	if w_last_is(&s, WI_RETURN):
+		# The end of the function returns.
+		s.insts.len = s.insts.len - 1
+	elif f.plan.results.len > 0 && !w_last_is(&s, WI_UNREACHABLE):
+		w_op(&s, WI_UNREACHABLE)
+	w_op(&s, WI_END)
+	t = span_mark(w, "isel", t)
+	let counts = w_number(&s)
+	fragment_lists(mem, out)
+	wasm_strings(&s, out)
+	let groups: u64 = 0
+	i = 0
+	while i < 4:
+		if counts.data[i] > 0:
+			groups = groups + 1
+		i = i + 1
+	leb_u(&out.code, groups)
+	i = 0
+	while i < 4:
+		if counts.data[i] > 0:
+			leb_u(&out.code, cvt(u64, counts.data[i]))
+			buf_byte(&out.code, cvt(u8, WT_I32 - i))
+		i = i + 1
+	i = 0
+	while i < s.insts.len:
+		wi_encode(out, &s.insts.data[i])
+		i = i + 1
+	if !w.no_text_view:
+		let text = ptrcast(*Buf, arena_alloc(mem, sizeof(Buf)))
+		*text = buf_new(mem)
+		wasm_function_text(text, &s, signature, &counts)
+		out.view = ptrcast(*void, text)
+	span_mark(w, "emit", t)
+	ret
+
+# wasm_strings adds the function's string literals to the fragment.
+pub F wasm_strings(s: *Lower, out: *CodeFragment):
+	let i: isize = 0
+	while i < s.f.strings.len:
+		let data = TextData{name: w_string_label(s, i), bytes: str_dup(s.mem, s.f.strings.data[i]), align: 1, at: 0}
+		vec_push(&out.strings, &data)
+		i = i + 1
+	ret
+
+pub F wasm_function_text(b: *Buf, s: *Lower, signature: Str, counts: *Vec[isize]):
+	let function = s.f.function
+	let name = wasm_name(s.mem, s.f.target, function)
+	buf_str(b, "\n# ")
+	buf_str(b, wasm_source_name(s.mem, function))
+	buf_str(b, "\n\t.section\t.text.")
+	buf_str(b, name)
+	buf_str(b, ",\"\",@\n")
+	if slen(function.export_symbol) > 0:
+		buf_str(b, "\t.globl\t")
+		buf_str(b, name)
+		buf_str(b, "\n")
+	buf_str(b, "\t.type\t")
+	buf_str(b, name)
+	buf_str(b, ",@function\n")
+	buf_str(b, name)
+	buf_str(b, ":\n\t.functype\t")
+	buf_str(b, name)
+	buf_str(b, " ")
+	signature_print(b, signature)
+	buf_str(b, "\n")
+	let comma = "\t.local\t"
+	let t: isize = 0
+	while t < 4:
+		let n = counts.data[t]
+		while n > 0:
+			buf_str(b, comma)
+			buf_str(b, wi_word("i32 i64 f32 f64", t))
+			comma = ", "
+			n = n - 1
+		t = t + 1
+	if str_eq(comma, ", "):
+		buf_str(b, "\n")
+	let ends: Vec[isize] = vec_new(s.f.arena, cvt(isize, sizeof(isize)))
+	let i: isize = 0
+	while i < s.insts.len:
+		wi_print(b, &s.insts.data[i], &ends)
+		i = i + 1
+	ret
+
+# wasm_source_name is the function's name with its module's path.
+pub F wasm_source_name(mem: *Arena, function: *VFunction) -> Str:
+	ret str_cat3(mem, vmodule_path(mem, function.owner), "::", function.name)

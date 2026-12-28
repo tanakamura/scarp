@@ -7,27 +7,24 @@ pub F frontend_error_diagnostic() -> Err:
 	ret errDiagnostic()
 
 # frontend_emit_assembly writes the assembly text of the generated program (vamerge_program).
-# With verify_debug it first checks the debug information of what was generated (debug.scarp); the
+# With verify_debug it first checks the debug information of what was generated (backend_verify_debug); the
 # check changes no output, so a normal compile skips it (--verify-debug, SCARPC_VERIFY_DEBUG=1).
 pub F frontend_emit_assembly(p: *VProgram, verify_debug: bool, out: *Buf) -> Err:
 	if verify_debug:
-		let info: *DebugInfo = null
-		let e = vdebug(p, p.image.lines, &info)
+		let e = backend_verify_debug(p)
 		if err_is(e):
 			ret e
-	vm_print(p)
-	*out = p.assembly
+	*out = backend_assembly(p)
 	ret err_none()
 
-# frontend_emit_object writes the ELF64 relocatable of the generated program, from the same placement
+# frontend_emit_object writes the object file of the generated program, from the same placement
 # that frontend_emit_assembly prints; verify_debug as there.
 pub F frontend_emit_object(p: *VProgram, verify_debug: bool, out: *Buf) -> Err:
 	if verify_debug:
-		let info: *DebugInfo = null
-		let e = vdebug(p, p.image.lines, &info)
+		let e = backend_verify_debug(p)
 		if err_is(e):
 			ret e
-	*out = object_file(p.lasting, p.image)
+	*out = backend_object(p)
 	ret err_none()
 
 # frontend_format reads one source and prints it back in the canonical layout (Format).

@@ -1,0 +1,444 @@
+unit
+
+# Instructions: their numbers, their bytes and their text.
+
+pub C CHAR_SPACE: u8 = 32
+pub C CHAR_QUOTE: u8 = 34
+pub C CHAR_PLUS: u8 = 43
+pub C CHAR_0: u8 = 48
+pub C CHAR_BACKSLASH: u8 = 92
+pub C CHAR_A: u8 = 97
+
+# The value types, as the binary format numbers them.
+pub C WT_I32: isize = 127
+pub C WT_I64: isize = 126
+pub C WT_F32: isize = 125
+pub C WT_F64: isize = 124
+
+pub F wt_of(kind: isize) -> isize:
+	if kind == IK_F32:
+		ret WT_F32
+	if kind == IK_F64:
+		ret WT_F64
+	if ik_width(kind) == 8:
+		ret WT_I64
+	ret WT_I32
+
+# The opcodes. An operation of i64, f32 or f64 is at a fixed distance from i32's or f32's (wi_int, wi_float). Those of
+# the 0xfc prefix have 256 added.
+pub C WI_UNREACHABLE: isize = 0
+pub C WI_BLOCK: isize = 2
+pub C WI_LOOP: isize = 3
+pub C WI_IF: isize = 4
+pub C WI_ELSE: isize = 5
+pub C WI_END: isize = 11
+pub C WI_BR: isize = 12
+pub C WI_BR_IF: isize = 13
+pub C WI_RETURN: isize = 15
+pub C WI_CALL: isize = 16
+pub C WI_CALL_INDIRECT: isize = 17
+pub C WI_DROP: isize = 26
+pub C WI_LOCAL_GET: isize = 32
+pub C WI_LOCAL_SET: isize = 33
+pub C WI_LOCAL_TEE: isize = 34
+pub C WI_GLOBAL_GET: isize = 35
+pub C WI_GLOBAL_SET: isize = 36
+pub C WI_I32_LOAD: isize = 40
+pub C WI_I64_LOAD: isize = 41
+pub C WI_F32_LOAD: isize = 42
+pub C WI_F64_LOAD: isize = 43
+pub C WI_I32_LOAD8_S: isize = 44
+pub C WI_I32_LOAD8_U: isize = 45
+pub C WI_I32_LOAD16_S: isize = 46
+pub C WI_I32_LOAD16_U: isize = 47
+pub C WI_I32_STORE: isize = 54
+pub C WI_I64_STORE: isize = 55
+pub C WI_F32_STORE: isize = 56
+pub C WI_F64_STORE: isize = 57
+pub C WI_I32_STORE8: isize = 58
+pub C WI_I32_STORE16: isize = 59
+pub C WI_I64_STORE8: isize = 60
+pub C WI_I64_STORE16: isize = 61
+pub C WI_I64_STORE32: isize = 62
+pub C WI_I32_CONST: isize = 65
+pub C WI_I64_CONST: isize = 66
+pub C WI_F32_CONST: isize = 67
+pub C WI_F64_CONST: isize = 68
+pub C WI_I32_EQZ: isize = 69
+pub C WI_I32_EQ: isize = 70
+pub C WI_I32_NE: isize = 71
+pub C WI_I32_LT_S: isize = 72
+pub C WI_I32_GT_S: isize = 74
+pub C WI_I32_LE_S: isize = 76
+pub C WI_I32_GE_S: isize = 78
+pub C WI_F32_EQ: isize = 91
+pub C WI_F32_NE: isize = 92
+pub C WI_F32_LT: isize = 93
+pub C WI_F32_GT: isize = 94
+pub C WI_F32_LE: isize = 95
+pub C WI_F32_GE: isize = 96
+pub C WI_I32_ADD: isize = 106
+pub C WI_I32_SUB: isize = 107
+pub C WI_I32_MUL: isize = 108
+pub C WI_I32_DIV_S: isize = 109
+pub C WI_I32_REM_S: isize = 111
+pub C WI_I32_AND: isize = 113
+pub C WI_I32_OR: isize = 114
+pub C WI_I32_XOR: isize = 115
+pub C WI_I32_SHL: isize = 116
+pub C WI_I32_SHR_S: isize = 117
+pub C WI_I32_SHR_U: isize = 118
+pub C WI_F32_ABS: isize = 139
+pub C WI_F32_NEG: isize = 140
+pub C WI_F32_CEIL: isize = 141
+pub C WI_F32_FLOOR: isize = 142
+pub C WI_F32_NEAREST: isize = 144
+pub C WI_F32_ADD: isize = 146
+pub C WI_F32_SUB: isize = 147
+pub C WI_F32_MUL: isize = 148
+pub C WI_F32_DIV: isize = 149
+pub C WI_I32_WRAP: isize = 167
+pub C WI_I32_TRUNC_F32_S: isize = 168
+pub C WI_I64_EXTEND_S: isize = 172
+pub C WI_I64_EXTEND_U: isize = 173
+pub C WI_I64_TRUNC_F32_S: isize = 174
+pub C WI_F32_CONVERT_I32_S: isize = 178
+pub C WI_F32_DEMOTE: isize = 182
+pub C WI_F64_CONVERT_I32_S: isize = 183
+pub C WI_F64_CONVERT_I32_U: isize = 184
+pub C WI_F64_PROMOTE: isize = 187
+pub C WI_I32_REINTERPRET: isize = 188
+pub C WI_I64_REINTERPRET: isize = 189
+pub C WI_F32_REINTERPRET: isize = 190
+pub C WI_F64_REINTERPRET: isize = 191
+pub C WI_I32_EXTEND8_S: isize = 192
+pub C WI_I32_EXTEND16_S: isize = 193
+pub C WI_MEMORY_COPY: isize = 266
+pub C WI_MEMORY_FILL: isize = 267
+
+# wi_int is the integer operation op of i32 (a comparison, arithmetic) for type wt; wi_float the float one of f32.
+pub F wi_int(op: isize, wt: isize) -> isize:
+	if wt != WT_I64:
+		ret op
+	if op <= 79:
+		ret op + 11
+	ret op + 18
+
+pub F wi_float(op: isize, wt: isize) -> isize:
+	if wt != WT_F64:
+		ret op
+	if op <= 96:
+		ret op + 6
+	ret op + 14
+
+# What the operand of an instruction names, which the linker fills: a function to call, a function's index in the
+# table (its address), a place in memory, a signature, a global.
+pub C WR_NONE: isize = 0
+pub C WR_FUNCTION: isize = 1
+pub C WR_TABLE: isize = 2
+pub C WR_MEMORY: isize = 3
+pub C WR_TYPE: isize = 4
+pub C WR_GLOBAL: isize = 5
+
+# WInst is one instruction: imm its operand (a constant's bits, a local, a label's depth, an offset), or what sym
+# names as rel says, plus imm.
+pub R WInst:
+	op: isize
+	imm: i64
+	rel: isize
+	sym: Str
+
+# The kinds of a relocation in the object (Relocation.kind).
+pub C R_FUNCTION_LEB: isize = 0
+pub C R_TABLE_SLEB: isize = 1
+pub C R_MEMORY_SLEB: isize = 4
+pub C R_TYPE_LEB: isize = 6
+pub C R_GLOBAL_LEB: isize = 7
+pub C R_MEMORY_SLEB64: isize = 15
+pub C R_TABLE_SLEB64: isize = 18
+pub C R_TABLE_NUMBER: isize = 20
+
+pub F leb_u(b: *Buf, value: u64):
+	let v = value
+	while v >= 128:
+		buf_byte(b, cvt(u8, (v & 127) | 128))
+		v = v >> 7
+	buf_byte(b, cvt(u8, v))
+	ret
+
+pub F leb_s(b: *Buf, value: i64):
+	let v = value
+	while v < -64 || v > 63:
+		buf_byte(b, cvt(u8, (cvt(u64, v) & 127) | 128))
+		v = v >> 7
+	buf_byte(b, cvt(u8, cvt(u64, v) & 127))
+	ret
+
+# leb_pad writes value in a field of size bytes, which a linker can fill with any other: signed as leb_s, or as leb_u.
+pub F leb_pad(at: *u8, value: i64, size: isize, signed: bool):
+	let v = value
+	let i: isize = 0
+	while i < size:
+		let byte = cvt(u64, v) & 127
+		if signed:
+			v = v >> 7
+		else:
+			v = cvt(i64, cvt(u64, v) >> 7)
+		if i + 1 < size:
+			byte = byte | 128
+		at[i] = cvt(u8, byte)
+		i = i + 1
+	ret
+
+pub F r_signed(kind: isize) -> bool:
+	ret kind == R_TABLE_SLEB || kind == R_MEMORY_SLEB || kind == R_MEMORY_SLEB64 || kind == R_TABLE_SLEB64
+
+pub F r_width(kind: isize) -> isize:
+	if kind == R_MEMORY_SLEB64 || kind == R_TABLE_SLEB64:
+		ret 10
+	ret 5
+
+# wi_open leaves the field of a relocation at the end of the code.
+pub F wi_open(out: *CodeFragment, kind: isize, sym: Str, addend: i64):
+	let reloc = Relocation{at: out.code.len, target: sym, kind: kind, distance: cvt(isize, addend), callee: 0, string: 0, rodata: 0}
+	vec_push(&out.relocs, &reloc)
+	let i: isize = 0
+	while i < r_width(kind):
+		buf_byte(&out.code, 0)
+		i = i + 1
+	ret
+
+pub F bytes_le(b: *Buf, bits: u64, size: isize):
+	let i: isize = 0
+	while i < size:
+		buf_byte(b, cvt(u8, (bits >> cvt(u64, 8 * i)) & 255))
+		i = i + 1
+	ret
+
+pub F wi_memory(op: isize) -> bool:
+	ret op >= WI_I32_LOAD && op <= WI_I64_STORE32
+
+# wi_align is the logarithm of the bytes a load or a store moves: its natural alignment, which is only a hint.
+pub F wi_align(op: isize) -> u64:
+	if op == WI_I64_LOAD || op == WI_F64_LOAD || op == WI_I64_STORE || op == WI_F64_STORE:
+		ret 3
+	if op == WI_I32_LOAD || op == WI_F32_LOAD || op == WI_I32_STORE || op == WI_F32_STORE || op == WI_I64_STORE32:
+		ret 2
+	if op == WI_I32_LOAD16_S || op == WI_I32_LOAD16_U || op == WI_I32_STORE16 || op == WI_I64_STORE16:
+		ret 1
+	ret 0
+
+# wi_encode appends the bytes of i to the fragment's code.
+pub F wi_encode(out: *CodeFragment, i: *WInst):
+	let b = &out.code
+	let op = i.op
+	if op >= 256:
+		buf_byte(b, 252)
+		buf_byte(b, cvt(u8, op - 256))
+		buf_byte(b, 0)
+		if op == WI_MEMORY_COPY:
+			buf_byte(b, 0)
+		ret
+	buf_byte(b, cvt(u8, op))
+	if op == WI_BLOCK || op == WI_LOOP || op == WI_IF:
+		# No result.
+		buf_byte(b, 64)
+	elif op == WI_CALL:
+		wi_open(out, R_FUNCTION_LEB, i.sym, 0)
+	elif op == WI_CALL_INDIRECT:
+		wi_open(out, R_TYPE_LEB, i.sym, 0)
+		wi_open(out, R_TABLE_NUMBER, "__indirect_function_table", 0)
+	elif op == WI_GLOBAL_GET || op == WI_GLOBAL_SET:
+		wi_open(out, R_GLOBAL_LEB, i.sym, 0)
+	elif op == WI_BR || op == WI_BR_IF || op == WI_LOCAL_GET || op == WI_LOCAL_SET || op == WI_LOCAL_TEE:
+		leb_u(b, cvt(u64, i.imm))
+	elif wi_memory(op):
+		leb_u(b, wi_align(op))
+		leb_u(b, cvt(u64, i.imm))
+	elif op == WI_I32_CONST && i.rel == WR_TABLE:
+		wi_open(out, R_TABLE_SLEB, i.sym, 0)
+	elif op == WI_I64_CONST && i.rel == WR_TABLE:
+		wi_open(out, R_TABLE_SLEB64, i.sym, 0)
+	elif op == WI_I32_CONST && i.rel == WR_MEMORY:
+		wi_open(out, R_MEMORY_SLEB, i.sym, i.imm)
+	elif op == WI_I64_CONST && i.rel == WR_MEMORY:
+		wi_open(out, R_MEMORY_SLEB64, i.sym, i.imm)
+	elif op == WI_I32_CONST || op == WI_I64_CONST:
+		leb_s(b, i.imm)
+	elif op == WI_F32_CONST:
+		bytes_le(b, cvt(u64, i.imm), 4)
+	elif op == WI_F64_CONST:
+		bytes_le(b, cvt(u64, i.imm), 8)
+	ret
+
+# wi_word is word number n (from 0) of a list of names.
+pub F wi_word(names: Str, n: isize) -> Str:
+	let at: isize = 0
+	let left = n
+	while left > 0:
+		if str_at(names, at) == CHAR_SPACE:
+			left = left - 1
+		at = at + 1
+	let end = at
+	while end < slen(names) && str_at(names, end) != CHAR_SPACE:
+		end = end + 1
+	ret str_sub(names, at, end)
+
+pub F wi_name(op: isize) -> Str:
+	if op == WI_UNREACHABLE:
+		ret "unreachable"
+	if op == WI_BLOCK:
+		ret "block"
+	if op == WI_LOOP:
+		ret "loop"
+	if op == WI_IF:
+		ret "if"
+	if op == WI_ELSE:
+		ret "else"
+	if op == WI_BR:
+		ret "br"
+	if op == WI_BR_IF:
+		ret "br_if"
+	if op == WI_RETURN:
+		ret "return"
+	if op == WI_CALL:
+		ret "call"
+	if op == WI_CALL_INDIRECT:
+		ret "call_indirect"
+	if op == WI_DROP:
+		ret "drop"
+	if op == WI_MEMORY_COPY:
+		ret "memory.copy"
+	if op == WI_MEMORY_FILL:
+		ret "memory.fill"
+	if op >= 32 && op <= 36:
+		ret wi_word("local.get local.set local.tee global.get global.set", op - 32)
+	if op >= 40 && op <= 62:
+		ret wi_word("i32.load i64.load f32.load f64.load i32.load8_s i32.load8_u i32.load16_s i32.load16_u i64.load8_s i64.load8_u i64.load16_s i64.load16_u i64.load32_s i64.load32_u i32.store i64.store f32.store f64.store i32.store8 i32.store16 i64.store8 i64.store16 i64.store32", op - 40)
+	if op >= 65 && op <= 90:
+		ret wi_word("i32.const i64.const f32.const f64.const i32.eqz i32.eq i32.ne i32.lt_s i32.lt_u i32.gt_s i32.gt_u i32.le_s i32.le_u i32.ge_s i32.ge_u i64.eqz i64.eq i64.ne i64.lt_s i64.lt_u i64.gt_s i64.gt_u i64.le_s i64.le_u i64.ge_s i64.ge_u", op - 65)
+	if op >= 91 && op <= 102:
+		ret wi_word("f32.eq f32.ne f32.lt f32.gt f32.le f32.ge f64.eq f64.ne f64.lt f64.gt f64.le f64.ge", op - 91)
+	if op >= 103 && op <= 138:
+		ret wi_word("i32.clz i32.ctz i32.popcnt i32.add i32.sub i32.mul i32.div_s i32.div_u i32.rem_s i32.rem_u i32.and i32.or i32.xor i32.shl i32.shr_s i32.shr_u i32.rotl i32.rotr i64.clz i64.ctz i64.popcnt i64.add i64.sub i64.mul i64.div_s i64.div_u i64.rem_s i64.rem_u i64.and i64.or i64.xor i64.shl i64.shr_s i64.shr_u i64.rotl i64.rotr", op - 103)
+	if op >= 139 && op <= 166:
+		ret wi_word("f32.abs f32.neg f32.ceil f32.floor f32.trunc f32.nearest f32.sqrt f32.add f32.sub f32.mul f32.div f32.min f32.max f32.copysign f64.abs f64.neg f64.ceil f64.floor f64.trunc f64.nearest f64.sqrt f64.add f64.sub f64.mul f64.div f64.min f64.max f64.copysign", op - 139)
+	if op >= 167 && op <= 196:
+		ret wi_word("i32.wrap_i64 i32.trunc_f32_s i32.trunc_f32_u i32.trunc_f64_s i32.trunc_f64_u i64.extend_i32_s i64.extend_i32_u i64.trunc_f32_s i64.trunc_f32_u i64.trunc_f64_s i64.trunc_f64_u f32.convert_i32_s f32.convert_i32_u f32.convert_i64_s f32.convert_i64_u f32.demote_f64 f64.convert_i32_s f64.convert_i32_u f64.convert_i64_s f64.convert_i64_u f64.promote_f32 i32.reinterpret_f32 i64.reinterpret_f64 f32.reinterpret_i32 f64.reinterpret_i64 i32.extend8_s i32.extend16_s i64.extend8_s i64.extend16_s i64.extend32_s", op - 167)
+	fatal("wasm: an instruction without a name")
+	ret str_empty()
+
+# wi_float_text writes the bits of a finite or infinite float as a hexadecimal number, which is exact.
+pub F wi_float_text(b: *Buf, bits: u64, fraction_bits: u64, exponent_bits: u64):
+	let exponent_max = (cvt(u64, 1) << exponent_bits) - 1
+	let bias = cvt(i64, exponent_max >> 1)
+	let fraction = bits & ((cvt(u64, 1) << fraction_bits) - 1)
+	let exponent = (bits >> fraction_bits) & exponent_max
+	if (bits >> (fraction_bits + exponent_bits)) & 1 != 0:
+		buf_str(b, "-")
+	if exponent == exponent_max:
+		buf_str(b, "infinity")
+		ret
+	if exponent == 0 && fraction == 0:
+		buf_str(b, "0x0p0")
+		ret
+	if exponent == 0:
+		buf_str(b, "0x0.")
+		exponent = 1
+	else:
+		buf_str(b, "0x1.")
+	# The fraction as whole hexadecimal digits.
+	let digits = (fraction_bits + 3) / 4
+	let aligned = fraction << (digits * 4 - fraction_bits)
+	while digits > 0:
+		digits = digits - 1
+		let digit = cvt(u8, (aligned >> (digits * 4)) & 15)
+		if digit < 10:
+			buf_byte(b, cvt(u8, CHAR_0 + digit))
+		else:
+			buf_byte(b, cvt(u8, CHAR_A + (digit - 10)))
+	buf_str(b, "p")
+	buf_int(b, cvt(i64, exponent) - bias)
+	ret
+
+# signature_print writes a signature as the assembler reads it: (i32, i64) -> (i32).
+pub F signature_print(b: *Buf, signature: Str):
+	buf_str(b, "(")
+	let i: isize = 0
+	while i < slen(signature):
+		let c = str_at(signature, i)
+		i = i + 1
+		if c == SIG_RESULT:
+			buf_str(b, ") -> (")
+			continue
+		if i > 1 && str_at(signature, i - 2) != SIG_RESULT:
+			buf_str(b, ", ")
+		if c == SIG_I32:
+			buf_str(b, "i32")
+		elif c == SIG_I64:
+			buf_str(b, "i64")
+		elif c == SIG_F32:
+			buf_str(b, "f32")
+		else:
+			buf_str(b, "f64")
+	buf_str(b, ")")
+	ret
+
+# extern_name is the name in a reference to a function of another object: "name signature" (lower.scarp).
+pub F extern_name(sym: Str) -> Str:
+	let space = str_index_byte(sym, CHAR_SPACE)
+	if space < 0:
+		ret sym
+	ret str_sub(sym, 0, space)
+
+# wi_print appends the line of i to text. ends says what the open blocks are, for the names of their ends.
+pub F wi_print(b: *Buf, i: *WInst, ends: *Vec[isize]):
+	let op = i.op
+	buf_str(b, "\t")
+	if op == WI_END:
+		if ends.len == 0:
+			buf_str(b, "end_function\n")
+			ret
+		let opened = ends.data[ends.len - 1]
+		ends.len = ends.len - 1
+		if opened == WI_BLOCK:
+			buf_str(b, "end_block\n")
+		elif opened == WI_LOOP:
+			buf_str(b, "end_loop\n")
+		else:
+			buf_str(b, "end_if\n")
+		ret
+	if op == WI_BLOCK || op == WI_LOOP || op == WI_IF:
+		inline vec_push_isize(ends, op)
+	buf_str(b, wi_name(op))
+	if op == WI_CALL || op == WI_GLOBAL_GET || op == WI_GLOBAL_SET:
+		buf_str(b, "\t")
+		buf_str(b, extern_name(i.sym))
+	elif op == WI_CALL_INDIRECT:
+		buf_str(b, "\t__indirect_function_table, ")
+		signature_print(b, i.sym)
+	elif op == WI_BR || op == WI_BR_IF || op == WI_LOCAL_GET || op == WI_LOCAL_SET || op == WI_LOCAL_TEE || wi_memory(op):
+		buf_str(b, "\t")
+		buf_int(b, i.imm)
+	elif op == WI_I32_CONST || op == WI_I64_CONST:
+		buf_str(b, "\t")
+		if i.rel == WR_NONE:
+			buf_int(b, i.imm)
+		else:
+			buf_str(b, extern_name(i.sym))
+			if i.imm > 0:
+				buf_str(b, "+")
+			if i.imm != 0:
+				buf_int(b, i.imm)
+	elif op == WI_F32_CONST:
+		buf_str(b, "\t")
+		wi_float_text(b, cvt(u64, i.imm), 23, 8)
+	elif op == WI_F64_CONST:
+		buf_str(b, "\t")
+		wi_float_text(b, cvt(u64, i.imm), 52, 11)
+	elif op == WI_MEMORY_COPY:
+		buf_str(b, "\t0, 0")
+	elif op == WI_MEMORY_FILL:
+		buf_str(b, "\t0")
+	buf_str(b, "\n")
+	ret

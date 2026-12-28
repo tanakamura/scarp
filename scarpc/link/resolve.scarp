@@ -1,0 +1,117 @@
+unit
+
+# What the names mean once every input is read: the names the linker itself defines, and the ones nobody does.
+
+# The names the linker defines when an input refers to them and none defines them: the start or the end of a section
+# of the output (its name in Provided), or an address of the whole image.
+pub C PROVIDE_START: isize = 1
+pub C PROVIDE_END: isize = 2
+pub C PROVIDE_IMAGE: isize = 3
+pub C PROVIDE_TEXT_END: isize = 4
+pub C PROVIDE_DATA_END: isize = 5
+pub C PROVIDE_IMAGE_END: isize = 6
+
+# link_provide defines s if it is a name of the linker's.
+pub F link_provide(l: *Linker, s: *Sym) -> bool:
+	let name = s.name
+	let kind: isize = 0
+	let section = str_empty()
+	if str_eq(name, "__dso_handle") || str_eq(name, "__executable_start") || str_eq(name, "__ehdr_start"):
+		kind = PROVIDE_IMAGE
+	elif str_eq(name, "_end") || str_eq(name, "end"):
+		kind = PROVIDE_IMAGE_END
+	elif str_eq(name, "_edata") || str_eq(name, "edata"):
+		kind = PROVIDE_DATA_END
+	elif str_eq(name, "_etext") || str_eq(name, "etext"):
+		kind = PROVIDE_TEXT_END
+	elif str_eq(name, "__bss_start"):
+		kind = PROVIDE_DATA_END
+	elif str_eq(name, "_GLOBAL_OFFSET_TABLE_"):
+		kind = PROVIDE_START
+		section = ".got"
+	elif str_eq(name, "_DYNAMIC") && l.pie:
+		kind = PROVIDE_START
+		section = ".dynamic"
+	elif str_eq(name, "__GNU_EH_FRAME_HDR"):
+		kind = PROVIDE_START
+		section = ".eh_frame_hdr"
+	elif str_eq(name, "__TMC_END__"):
+		kind = PROVIDE_END
+		section = ".tm_clone_table"
+	elif str_eq(name, "__rela_iplt_start") || str_eq(name, "__rela_iplt_end"):
+		# The start of a static C library reads them (link_choosers).
+		kind = PROVIDE_START
+		if str_eq(name, "__rela_iplt_end"):
+			kind = PROVIDE_END
+		section = ".rela.iplt"
+	else:
+		let ends = str_has_suffix(name, "_end")
+		if ends || str_has_suffix(name, "_start"):
+			kind = PROVIDE_START
+			let body = str_trim_suffix(name, "_start")
+			if ends:
+				kind = PROVIDE_END
+				body = str_trim_suffix(name, "_end")
+			if str_eq(body, "__init_array") || str_eq(body, "__fini_array") || str_eq(body, "__preinit_array"):
+				section = str_cat(l.mem, ".", str_from(body, 2))
+		if slen(section) == 0:
+			kind = 0
+			if str_has_prefix(name, "__start_"):
+				kind = PROVIDE_START
+				section = str_from(name, 8)
+			elif str_has_prefix(name, "__stop_"):
+				kind = PROVIDE_END
+				section = str_from(name, 7)
+			if kind == 0 || !link_has_section(l, section):
+				ret false
+	s.state = SYM_DEFINED
+	s.kind = STT_NOTYPE
+	s.hidden = true
+	s.provided = kind
+	s.want_version = section
+	ret true
+
+# link_has_section tells whether an input has a section of that name in the output.
+pub F link_has_section(l: *Linker, name: Str) -> bool:
+	let i: isize = 0
+	while i < l.files.len:
+		let file = l.files.data[i]
+		i = i + 1
+		let k: isize = 0
+		while k < file.pieces.len:
+			let p = file.pieces.data[k]
+			k = k + 1
+			if p != null && !p.discarded && (p.flags & SHF_ALLOC) != 0 && str_eq(p.name, name):
+				ret true
+	ret false
+
+# link_unresolved defines the linker's names and reports the names that nothing defines. The names a shared library
+# defines have been looked up before.
+pub F link_unresolved(l: *Linker):
+	let i: isize = 0
+	while i < l.symbols.len:
+		let s = l.symbols.data[i]
+		i = i + 1
+		if s.state != SYM_UNDEFINED || !s.referred:
+			continue
+		if link_provide(l, s) || !s.wanted:
+			continue
+		# A static C library may not have it: its calls are written anew (tls_call), and scan_rela finds any other.
+		if !l.pie && str_eq(s.name, "__tls_get_addr"):
+			continue
+		link_error(l, s.file.name, "undefined symbol ", s.name)
+	ret
+
+# link_commons gives the common symbols their place in .bss.
+pub F link_commons(l: *Linker):
+	let i: isize = 0
+	while i < l.symbols.len:
+		let s = l.symbols.data[i]
+		i = i + 1
+		if s.state != SYM_COMMON:
+			continue
+		s.piece = piece_new(l, s.file, ".bss", 8, SHF_ALLOC | SHF_WRITE, s.value, s.size)
+		vec_push(&s.file.pieces, &s.piece)
+		s.value = 0
+		s.state = SYM_DEFINED
+	ret

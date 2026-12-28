@@ -417,7 +417,7 @@ pub F vdeclare_type(context: *VProgram, owner: *VModule, decl: AstDecl, visible:
 			ret e0
 	if vmodule_type(owner, name.data) != null:
 		ret vf_fail(context, name, 207, "duplicate type name [SPEC-symbol-namespaces]")
-	if vprimitive_kind(name.data) != 256:
+	if vprimitive_kind(context, name.data) != 256:
 		ret vf_fail(context, name, 206, "cannot redefine primitive type [SPEC-types-kinds]")
 	let ty = vtype_new(context.lasting, kind, name.data, owner, decl_token)
 	ty.attributes = alignment

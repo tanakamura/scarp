@@ -6,7 +6,8 @@ unit
 # the origin of the instructions it becomes.
 
 # Value kinds: the primitive kinds of the checker (1 bool .. 9 u64, 10 f64, 19 f32), IK_PTR for any
-# 8-byte access value, IK_VOID for an operation without a value.
+# 8-byte access value, IK_VOID for an operation without a value. An access value of a target with 4-byte pointers is
+# an IK_U32 (ir_pointer_kind).
 pub C IK_VOID: isize = 0
 pub C IK_BOOL: isize = 1
 pub C IK_I8: isize = 2
@@ -38,6 +39,35 @@ pub F ik_width(k: isize) -> isize:
 		ret 0
 	ret 8
 
+# ir_pointer_kind is the kind of an access value of the target, ir_word_kind that of a usize.
+pub F ir_pointer_kind(t: *Target) -> isize:
+	if t.pointer_size == 4:
+		ret IK_U32
+	ret IK_PTR
+
+pub F ir_word_kind(t: *Target) -> isize:
+	if t.pointer_size == 4:
+		ret IK_U32
+	ret IK_U64
+
+pub F ir_fits32(v: i64) -> bool:
+	ret v >= -2147483648 && v <= 2147483647
+
+# copy_width is the width of one move of a copy or clear with remaining bytes left.
+pub F copy_width(remaining: isize) -> isize:
+	let width: isize = 8
+	if remaining < 8:
+		width = 4
+	if remaining < 4:
+		width = 2
+	if remaining < 2:
+		width = 1
+	ret width
+
+# The role of a value among what its node became: its work, or a check that traps.
+pub C ORIGIN_CODE: isize = 1
+pub C ORIGIN_CHECK: isize = 2
+
 # Operations.
 pub C IR_CONST: isize = 1
 pub C IR_ARG: isize = 2
@@ -67,19 +97,22 @@ pub C IR_TRAP_IF: isize = 25
 pub C IR_TRAP: isize = 26
 pub C IR_FENCE: isize = 27
 # IR_MEMCPY and IR_MEMZERO copy or clear aux bytes (args: destination, source); IR_CALL_RESULT is the result
-# register aux (an LIR register: rax, rdx, xmm0 or xmm1) of the call args[0], whose aggregate result it is.
+# register aux (AbiPiece.reg) of the call args[0], whose aggregate result it is.
 pub C IR_MEMCPY: isize = 28
 pub C IR_MEMZERO: isize = 29
 pub C IR_CALL_RESULT: isize = 30
-# IR_INCOMING is the address of an incoming stack argument: the caller's rsp at the call + 8 + aux.
+# IR_INCOMING is the address of an incoming stack argument: byte aux of the caller's stack area (AbiPlan).
 pub C IR_INCOMING: isize = 31
-# IR_FCONV converts args[0] when the conversion node's source or target is a float (vaconvert_float).
+# IR_FCONV converts args[0], of kind aux2, when it or the value's own kind is a float: with the rounding mode aux (the
+# conversion's: 0 the current mode, 1 nearest even, 2 toward zero, 3 down, 4 up), and a trap when an integer result is
+# out of range. A backend may take the conversion from the node instead.
 pub C IR_FCONV: isize = 32
 # IR_PHI is the value of a promoted slot where control joins: args[i] when control comes from preds[i] (aux is the
 # variable, ssa.scarp). IR_BITCAST is args[0]'s bits as a value of its kind (an integer's as a float's, of one width).
 pub C IR_PHI: isize = 33
 pub C IR_BITCAST: isize = 34
-# The SSE conversions (irgen's ig_convert): IR_ITOF rounds the 64-bit integer image args[0] to the float kind;
+# The conversions of one instruction (irgen's ig_convert): IR_ITOF rounds the 64-bit integer image args[0], of kind
+# aux2, to the float kind;
 # IR_FTOI rounds args[0] to a 64-bit integer (by the current mode, toward zero when aux is 1; out of range or NaN
 # gives the integer 1 << 63); IR_F2F rounds to the other float width. The current mode makes them depend on where
 # they run (SPEC-float-rounding): no pass moves or merges them.
@@ -109,8 +142,8 @@ pub C BK_IF: isize = 1
 pub C BK_RET: isize = 2
 pub C BK_TRAP: isize = 3
 
-# IrSlot is a frame slot: a local or a temporary. offset is its distance below rbp, set by the frame layout.
-# IrSlot is a frame slot; promoted marks one whose contents became SSA values (it takes no frame space).
+# IrSlot is a frame slot: a local or a temporary. offset is its place in the frame, set by the backend's frame layout.
+# promoted marks one whose contents became SSA values (it takes no frame space).
 pub R IrSlot:
 	id: isize
 	size: isize
@@ -121,19 +154,39 @@ pub R IrSlot:
 	accesses: Vec[*IrValue]
 	vars: Vec[*PVar]
 
-# IrCall is how a call passes its operands: args[i] goes to register regs[i] (an ABI register: GP 1..6, xmm from
-# VABI_FP_REGISTER_BASE), or, when regs[i] is 0, to
-# the stack at rsp + stack[i]: a scalar (sizes[i] 0) or the sizes[i] bytes of the aggregate args[i] points at.
-# target is the callee's symbol, or null when the callee is the call's first operand. twice marks a call that may
-# return more than once (SPEC-attribute-returns-twice). vectors is al for a call of ... (SPEC-call-variadic), -1
-# for other calls.
+# IrSymbol is what an address or a call names: a symbol (name; function is the F it names, null for data; external
+# marks one the program does not define), or bytes of the read-only data: a string of the function (index in
+# IrFunc.strings) or a constant of the program (index in VProgram.constants).
+pub C IR_SYMBOL_NAME: isize = 0
+pub C IR_SYMBOL_STRING: isize = 1
+pub C IR_SYMBOL_CONST: isize = 2
+
+pub R IrSymbol:
+	kind: isize
+	name: Str
+	function: *VFunction
+	external: bool
+	index: isize
+
+pub F ir_symbol_new(mem: *Arena, kind: isize) -> *IrSymbol:
+	let s = ptrcast(*IrSymbol, arena_alloc(mem, sizeof(IrSymbol)))
+	s.kind = kind
+	ret s
+
+# IrCall is how a call passes its operands (its AbiPlan's): args[i], declared as a value of kinds[i], goes to register
+# regs[i], or, when regs[i] is 0, to the call's stack area at stack[i]: a scalar (sizes[i] 0) or the sizes[i] bytes of
+# the aggregate args[i] points at. stack_reg, when it is not 0, takes the address of that area. target is the callee's
+# symbol, or null when the callee is the call's first operand (which has no entry in the lists). twice marks a call
+# that may return more than once (SPEC-attribute-returns-twice). vectors is AbiPlan.vectors.
 pub R IrCall:
-	target: *Operand
+	target: *IrSymbol
 	regs: Vec[isize]
+	kinds: Vec[isize]
 	stack: Vec[isize]
 	sizes: Vec[isize]
 	stack_bytes: isize
 	stack_align: isize
+	stack_reg: isize
 	twice: bool
 	vectors: isize
 
@@ -148,7 +201,7 @@ pub R IrValue:
 	aux: i64
 	aux2: isize
 	slot: *IrSlot
-	sym: *Operand
+	sym: *IrSymbol
 	call: *IrCall
 	block: *IrBlock
 	node: *Node
@@ -183,9 +236,16 @@ pub R IrBlock:
 	phi_mark: isize
 	phis: Vec[*IrValue]
 
+# IrFunc is one function: strings are the literals its code names (IR_SYMBOL_STRING), pointer and word the kinds of an
+# access value and of a usize of the target.
 pub R IrFunc:
 	function: *VFunction
 	program: *VProgram
+	target: *Target
+	pointer: isize
+	word: isize
+	plan: *AbiPlan
+	strings: Vec[Str]
 	blocks: Vec[*IrBlock]
 	entry: *IrBlock
 	slots: Vec[*IrSlot]
@@ -197,10 +257,15 @@ pub R IrFunc:
 
 # ir_func_new makes the IR of function in the arena ar: the IR, and the LIR and the allocation made from it, live in
 # ar until the function's fragment is emitted.
-pub F ir_func_new(function: *VFunction, ar: *Arena) -> *IrFunc:
+pub F ir_func_new(program: *VProgram, function: *VFunction, ar: *Arena) -> *IrFunc:
 	let f = ptrcast(*IrFunc, arena_alloc(ar, sizeof(IrFunc)))
 	f.arena = ar
+	f.program = program
 	f.function = function
+	f.target = program.target
+	f.pointer = ir_pointer_kind(program.target)
+	f.word = ir_word_kind(program.target)
+	f.strings = vec_new(ar, cvt(isize, sizeof(Str)))
 	f.blocks = vec_new(ar, cvt(isize, sizeof(*IrBlock)))
 	f.slots = vec_new(ar, cvt(isize, sizeof(*IrSlot)))
 	f.next_id = 0

@@ -1,0 +1,179 @@
+unit
+
+# Archives (ar): the members that define what the link still misses.
+
+# Archive is one archive: names maps a symbol to the place of its member, taken holds the members already read.
+pub R Archive:
+	path: Str
+	data: Str
+	thin: bool
+	long_names: Str
+	names: Table
+	taken: Table
+
+# Member is one member: its name, its bytes and the place of the next one.
+pub R Member:
+	name: Str
+	at: u64
+	size: u64
+	next: u64
+
+# archive_member reads the header at.
+pub F archive_member(a: *Archive, at: u64, out: *Member) -> bool:
+	if !in_range(a.data.len, at, 60, 1) || a.data[at + 58] != 96 || a.data[at + 59] != 10:
+		ret false
+	let size: u64 = 0
+	let i = at + 48
+	while i < at + 58 && a.data[i] != 32:
+		if a.data[i] < 48 || a.data[i] > 57:
+			ret false
+		size = size * 10 + cvt(u64, a.data[i]) - 48
+		i = i + 1
+	let name = str_trim_right(str_sub(a.data, cvt(isize, at), cvt(isize, at + 16)), " ")
+	out.name = name
+	out.at = at + 60
+	out.size = size
+	# Only the tables of a thin archive are in it.
+	let inside = !a.thin || str_eq(name, "/") || str_eq(name, "//") || str_eq(name, "/SYM64/")
+	out.next = out.at
+	if inside:
+		if !in_range(a.data.len, out.at, size, 1):
+			ret false
+		out.next = out.at + size + (size & 1)
+	ret true
+
+# archive_open reads the tables of the archive.
+pub F archive_open(l: *Linker, path: Str, data: Str) -> *Archive:
+	let a = ptrcast(*Archive, arena_alloc(l.mem, sizeof(Archive)))
+	a.path = path
+	a.data = data
+	a.thin = str_has_prefix(data, "!<thin>")
+	a.names = table_new(l.mem, 1, 16, 8)
+	a.taken = table_new(l.mem, 0, 8, 1)
+	let at: u64 = 8
+	let member = zero(Member)
+	let indexed = false
+	while at < data.len:
+		if !archive_member(a, at, &member):
+			link_error(l, path, "broken archive", "")
+			ret a
+		if str_eq(member.name, "/") || str_eq(member.name, "/SYM64/"):
+			indexed = true
+			let wide: u64 = 4
+			if slen(member.name) > 1:
+				wide = 8
+			if !archive_index(a, &member, wide):
+				link_error(l, path, "broken table of symbols", "")
+				ret a
+		elif str_eq(member.name, "//"):
+			a.long_names = str_sub(data, cvt(isize, member.at), cvt(isize, member.at + member.size))
+		else:
+			if !indexed:
+				link_error(l, path, "the archive has no table of symbols (ranlib makes it)", "")
+			ret a
+		at = member.next
+	ret a
+
+# archive_number reads a big-endian number of size bytes.
+pub F archive_number(p: *const u8, size: u64) -> u64:
+	let value: u64 = 0
+	let i: u64 = 0
+	while i < size:
+		value = value << 8 | cvt(u64, *offset(p, cvt(isize, i)))
+		i = i + 1
+	ret value
+
+pub F archive_index(a: *Archive, m: *Member, wide: u64) -> bool:
+	if m.size < wide:
+		ret false
+	let start = bytes_at(a.data, m.at)
+	let count = archive_number(start, wide)
+	if !in_range(m.size, wide, count, wide):
+		ret false
+	let text = wide + count * wide
+	if count > 0 && !string_table(a.data, m.at + text, m.size - text):
+		ret false
+	table_reserve(&a.names, cvt(isize, count))
+	let i: u64 = 0
+	while i < count:
+		let place = archive_number(offset(start, cvt(isize, wide + i * wide)), wide)
+		i = i + 1
+		if text >= m.size:
+			ret false
+		let name = from_cstr(ptrcast(*u8, offset(start, cvt(isize, text))))
+		text = text + name.len + 1
+		# The first member that defines a name has it.
+		if !table_has_str(&a.names, name):
+			table_put_str(&a.names, name, ptrcast(*u8, &place))
+	ret true
+
+# archive_take adds the member at to the link, once.
+pub F archive_take(l: *Linker, a: *Archive, at: u64):
+	if table_has(&a.taken, ptrcast(*u8, &at)):
+		ret
+	let yes = true
+	table_put(&a.taken, ptrcast(*u8, &at), ptrcast(*u8, &yes))
+	let m = zero(Member)
+	if !archive_member(a, at, &m):
+		link_error(l, a.path, "broken archive", "")
+		ret
+	let name = m.name
+	if slen(name) > 1 && name[0] == 47:
+		let from: u64 = 0
+		let i: usize = 1
+		while i < name.len && name[i] >= 48 && name[i] <= 57:
+			from = from * 10 + cvt(u64, name[i]) - 48
+			i = i + 1
+		if from >= a.long_names.len:
+			link_error(l, a.path, "broken archive", "")
+			ret
+		name = str_from(a.long_names, cvt(isize, from))
+		name = str_sub(name, 0, imax(str_index_byte(name, 10), 0))
+	name = str_trim_suffix(name, "/")
+	let data = str_sub(a.data, cvt(isize, m.at), cvt(isize, m.next))
+	if a.thin:
+		let path = name
+		if slen(name) > 0 && name[0] != 47:
+			path = str_cat(l.mem, str_sub(a.path, 0, str_last_index_byte(a.path, 47) + 1), name)
+		let e = map_file(l.mem, path, &data)
+		if err_is(e):
+			link_error(l, a.path, e, "")
+			ret
+	else:
+		data = str_sub(data, 0, cvt(isize, m.size))
+	read_object(l, str_cat(l.mem, str_cat3(l.mem, a.path, "(", name), ")"), data)
+	ret
+
+# archive_search takes the members that define what the link misses and its shared libraries do not have, until none
+# is left; it tells whether there was one.
+pub F archive_search(l: *Linker, a: *Archive) -> bool:
+	let any = false
+	let again = a.names.count > 0
+	while again && l.failures == 0:
+		again = false
+		let i: isize = 0
+		while i < l.symbols.len:
+			let s = l.symbols.data[i]
+			i = i + 1
+			if !sym_missing(s):
+				continue
+			let found = table_get_str(&a.names, s.name)
+			if found == null || shared_defines(l, s):
+				continue
+			let at = *ptrcast(*u64, found)
+			if table_has(&a.taken, ptrcast(*u8, &at)):
+				continue
+			archive_take(l, a, at)
+			again = true
+			any = true
+	ret any
+
+# archive_all adds every member (--whole-archive).
+pub F archive_all(l: *Linker, a: *Archive):
+	let at: u64 = 8
+	let m = zero(Member)
+	while at < a.data.len && archive_member(a, at, &m):
+		if !str_eq(m.name, "/") && !str_eq(m.name, "//") && !str_eq(m.name, "/SYM64/"):
+			archive_take(l, a, at)
+		at = m.next
+	ret

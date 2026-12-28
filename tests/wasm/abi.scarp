@@ -1,0 +1,182 @@
+unit abi
+
+# Calls between SCARP and C on wasm (tests/wasm/abi.c is the other side): every way an argument and a result travel.
+
+R One:
+	v: f64
+
+R Deep:
+	o: One
+
+R Pair:
+	a: i32
+	b: i64
+
+R Big:
+	a: i64
+	b: f32
+	c: [3]u16
+	d: *u8
+
+R Byte:
+	c: u8
+
+R Wide attr(align(64)):
+	x: u64
+
+R Three:
+	v: [3]i32
+
+U Either:
+	bits: u32
+	number: f32
+
+E Color:
+	RED
+	GREEN
+
+F c_one(x: One) -> One extern "c_one"
+F c_deep(n: i32, x: Deep) -> Deep extern "c_deep"
+F c_pair(x: Pair, y: Pair) -> Pair extern "c_pair"
+F c_big(k: i8, x: Big, f: f32) -> Big extern "c_big"
+F c_byte(x: Byte) -> Byte extern "c_byte"
+F c_wide(x: Wide) -> Wide extern "c_wide"
+F c_slice(s: []const u8) -> usize extern "c_slice"
+F c_three(t: Three) -> Three extern "c_three"
+F c_either(e: Either) -> Either extern "c_either"
+F c_color(c: Color) -> Color extern "c_color"
+F c_narrow(a: i8, b: u8, c: i16, d: u16, e: bool) -> i8 extern "c_narrow"
+F c_is(x: i64) -> bool extern "c_is"
+F c_mix(a: f32, b: f64, c: i64, d: i32) -> f32 extern "c_mix"
+F c_apply(f: *fn(i64, Pair) -> i64, x: i64, p: Pair) -> i64 extern "c_apply"
+F c_choose(which: i32) -> *fn(i64) -> i64 extern "c_choose"
+F c_sum(kinds: *const char, ...) -> i64 extern "c_sum"
+F c_check(ok: bool, line: i32) extern "c_check"
+
+V counter: i64 = 42 export "s_counter"
+V table: [16]u8 export "s_table"
+
+F three(a: i32, b: i32, c: i32) -> [3]i32:
+	let v = zero([3]i32)
+	v[0] = a
+	v[1] = b
+	v[2] = c
+	ret v
+
+F shorts(a: u16, b: u16, c: u16) -> [3]u16:
+	let v = zero([3]u16)
+	v[0] = a
+	v[1] = b
+	v[2] = c
+	ret v
+
+F s_one(x: One) -> One export "s_one":
+	ret One{v: x.v + 1.0}
+
+F s_deep(n: i32, x: Deep) -> Deep export "s_deep":
+	x.o.v = x.o.v * cvt(f64, n)
+	ret x
+
+F s_pair(x: Pair, y: Pair) -> Pair export "s_pair":
+	ret Pair{a: cvt(i32, x.a - y.a), b: x.b + y.b}
+
+F s_big(k: i8, x: Big, f: f32) -> Big export "s_big":
+	x.a = x.a + cvt(i64, k)
+	x.b = x.b * f
+	x.c[2] = cvt(u16, x.c[2] + 1)
+	x.d = offset(x.d, 1)
+	ret x
+
+F s_byte(x: Byte) -> Byte export "s_byte":
+	ret Byte{c: cvt(u8, x.c + 1)}
+
+F s_wide(x: Wide) -> Wide export "s_wide":
+	ret Wide{x: x.x + 1}
+
+F s_slice(s: []const u8) -> usize export "s_slice":
+	let n: usize = 0
+	let i: usize = 0
+	while i < s.len:
+		n = n * 10 + cvt(usize, s[i]) - 48
+		i = i + 1
+	ret n
+
+F s_tail(s: []const u8) -> []const u8 export "s_tail":
+	ret subslice(s, 1, s.len)
+
+F s_three(t: Three) -> Three export "s_three":
+	ret Three{v: three(t.v[2], t.v[1], t.v[0])}
+
+F s_either(e: Either) -> Either export "s_either":
+	e.bits = cvt(u32, e.bits ^ 0x80000000)
+	ret e
+
+F s_color(c: Color) -> Color export "s_color":
+	ret Color::GREEN
+
+F s_narrow(a: i8, b: u8, c: i16, d: u16, e: bool) -> i8 export "s_narrow":
+	ret cvt(i8, cvt(i32, a) + cvt(i32, b) + cvt(i32, c) + cvt(i32, d) + bit(e))
+
+F bit(b: bool) -> i32:
+	if b:
+		ret 1
+	ret 0
+
+F s_is(x: i64) -> bool export "s_is":
+	ret x != 0
+
+F s_mix(a: f32, b: f64, c: i64, d: i32) -> f32 export "s_mix":
+	ret cvt(f32, cvt(f64, a) + b + cvt(f64, c) + cvt(f64, d))
+
+F twice(x: i64) -> i64:
+	ret x * 2
+
+F minus(x: i64) -> i64:
+	ret -x
+
+F s_choose(which: i32) -> *fn(i64) -> i64 export "s_choose":
+	if which != 0:
+		ret &twice
+	ret &minus
+
+F s_apply(f: *fn(i64) -> i64, x: i64) -> i64 export "s_apply":
+	ret (*f)(x) + 1
+
+F with_pair(x: i64, p: Pair) -> i64:
+	ret x + cvt(i64, p.a) * p.b
+
+F s_calls_c() export "s_calls_c":
+	c_check(c_one(One{v: 1.5}).v == 2.5, 1)
+	c_check(c_deep(3, Deep{o: One{v: 1.5}}).o.v == 4.5, 2)
+	let p = Pair{a: 1, b: 100}
+	let q = c_pair(p, Pair{a: 5, b: 7})
+	c_check(q.a == -4 && q.b == 107 && p.a == 1 && p.b == 100, 3)
+	let bytes = zero([4]u8)
+	bytes[0] = 1
+	bytes[1] = 2
+	let big = Big{a: 1000, b: 1.5, c: shorts(1, 2, 65535), d: &bytes[0]}
+	let other = c_big(-1, big, 2.0)
+	c_check(other.a == 999 && other.b == 3.0 && other.c[0] == 1 && other.c[1] == 2 && other.c[2] == 0 && *other.d == 2, 4)
+	c_check(big.a == 1000 && big.c[2] == 65535 && *big.d == 1, 5)
+	c_check(c_byte(Byte{c: 255}).c == 0, 6)
+	c_check(c_wide(Wide{x: 41}).x == 42, 7)
+	c_check(c_slice("9876") == 9876, 8)
+	let t = c_three(Three{v: three(1, 2, 3)})
+	c_check(t.v[0] == 3 && t.v[1] == 2 && t.v[2] == 1, 9)
+	c_check(c_either(Either{number: 1.25}).number == -1.25, 10)
+	c_check(c_color(Color::RED) == Color::GREEN, 11)
+	c_check(c_narrow(-100, 200, -30000, 60000, true) == s_narrow(-100, 200, -30000, 60000, true), 12)
+	c_check(c_is(0x100000000) && !c_is(0), 13)
+	c_check(c_mix(0.5, 0.25, -3, 10) == 7.75, 14)
+	c_check(c_apply(&with_pair, 5, Pair{a: 3, b: 4}) == 18, 15)
+	c_check((*c_choose(1))(21) == 42 && (*c_choose(0))(21) == -21, 16)
+	let small: i32 = -5
+	let unsigned: u32 = 4000000000
+	let wide: i64 = 1
+	let float: f64 = 0.75
+	c_check(c_sum("\0".data) == 0, 17)
+	c_check(c_sum("i\0".data, small) == -5, 18)
+	c_check(c_sum("ildupz\0".data, small, wide << 40, float, unsigned, &small, sizeof(Pair)) == (wide << 40) + 4000000000 - 10 + 3 + 16, 19)
+	let sum: *fn(*const char, ...) -> i64 = &c_sum
+	c_check((*sum)("li\0".data, wide, small) == -4, 20)
+	ret

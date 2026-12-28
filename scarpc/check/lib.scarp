@@ -33,6 +33,7 @@ use super::base::buf_new
 use super::base::buf_str
 use super::base::buf_text
 use super::base::buf_uint
+use super::base::clock_ns
 use super::base::decimal_into
 use super::base::errDiagnostic
 use super::base::err_is
@@ -50,7 +51,6 @@ use super::base::itoa
 use super::base::mutex_init_recursive
 use super::base::mutex_lock
 use super::base::mutex_unlock
-use super::base::read
 use super::base::read_file
 use super::base::realpath
 use super::base::slen
@@ -78,6 +78,7 @@ use super::base::vec_push_isize
 use super::base::vf_float32_bits
 use super::base::vf_float_bits
 use super::base::write_file_atomic
+use super::target::Target
 use super::syntax::ATTR_ALIGN
 use super::syntax::ATTR_INLINE
 use super::syntax::AddrOf
@@ -125,7 +126,6 @@ use super::syntax::UNOP_NOT
 use super::syntax::Unary
 use super::syntax::Variant
 use super::syntax::attr_find
-use super::syntax::decl_token
 use super::syntax::expr_token
 use super::syntax::is_integer_text
 use super::syntax::is_static_if_decl
@@ -134,11 +134,6 @@ use super::syntax::stmt_token
 use super::syntax::type_token
 use super::syntax::vparse
 use super::syntax::vparse_body
-use super::backend::Data
-use super::backend::Image
-use super::backend::Instruction
-use super::backend::Origin
-use super::backend::Trap
 use super::build::BuildJob
 use super::build::Scheduler
 use super::build::cache_note_body

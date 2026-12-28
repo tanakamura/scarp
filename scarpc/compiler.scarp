@@ -8,6 +8,8 @@ F mkstemp(template: *u8) -> i32 extern "mkstemp"
 F close(fd: i32) -> i32 extern "close"
 F rename_c(old: *const u8, new: *const u8) -> i32 extern "rename"
 F unlink(path: *const u8) -> i32 extern "unlink"
+F umask(mask: u32) -> u32 extern "umask"
+F fchmod(fd: i32, mode: u32) -> i32 extern "fchmod"
 F mkdir_c(path: *const u8, mode: u32) -> i32 extern "mkdir"
 F clock_gettime(clock: i32, ts: *u64) -> i32 extern "clock_gettime"
 
@@ -49,8 +51,8 @@ F now_ns() -> u64:
 	ret ts[0] * 1000000000 + ts[1]
 
 # write_output writes bytes to path atomically: a temporary file in the same directory, then rename. The
-# temporary file is removed unless it was renamed.
-F write_output(mem: *Arena, path: Str, bytes: Str) -> Err:
+# temporary file is removed unless it was renamed. runs makes it a program, for whom the umask lets run it.
+F write_output(mem: *Arena, path: Str, bytes: Str, runs: bool) -> Err:
 	ensure_parent_directories(mem, path)
 	let dir = path_dir(mem, path)
 	let base = path_base(path)
@@ -62,6 +64,10 @@ F write_output(mem: *Arena, path: Str, bytes: Str) -> Err:
 	if fd < 0:
 		ret "FileOpen"
 	let e = write_fd(fd, bytes)
+	if runs:
+		let mask = umask(0)
+		umask(mask)
+		fchmod(fd, cvt(u32, 511 & ~mask))
 	if err_is(e):
 		close(fd)
 		unlink(tcopy)
@@ -349,12 +355,12 @@ F write_trace(program: *VProgram, path: Str, start: u64, end: u64) -> Err:
 	if program.scheduler != null:
 		sched_trace_events(program.lasting, program.scheduler, &b)
 	buf_str(&b, "]}\n")
-	ret write_output(program.lasting, path, buf_text(&b))
+	ret write_output(program.lasting, path, buf_text(&b), false)
 
 # format_sources prints each source in the canonical layout (scarpc fmt).
 F format_sources(mem: *Arena, paths: Vec[Str], out_code: *isize) -> Err:
 	let program: *VProgram = null
-	let e = vcontext(mem, &program)
+	let e = vcontext(mem, target_find(mem, target_default()), &program)
 	if err_is(e):
 		ret e
 	let i: isize = 0
@@ -389,12 +395,17 @@ R Options:
 	trace: Str
 	stats: bool
 	verify_debug: bool
+	target: Str
 	jobs: isize
 	schedule_seed: u64
 	task_log: Str
 	no_cache: bool
 	verify_cache: bool
 	cache_dir: Str
+	emit: Str
+	builtin_start: bool
+	link_map: Str
+	link: LinkOptions
 
 # default_cache_dir is --cache-dir, else $XDG_CACHE_HOME/scarpc, else $HOME/.cache/scarpc; empty (no
 # cache) when none of them is set.
@@ -427,13 +438,16 @@ F option_value(args: *Vec[Str], i: *isize, out: *Str) -> Err:
 
 # parse_options reads the options of a compile: scarpc [check] ENTRY [-S] [-o OUT] and the options of
 # docs/user_guide/building.md.
-F parse_options(args: *Vec[Str], opt: *Options) -> Err:
+F parse_options(mem: *Arena, args: *Vec[Str], opt: *Options) -> Err:
 	*opt = Options{check_only: false, assembly_only: false, plain: false, entry: str_empty(), output: str_empty(),
-		trace: str_empty(), stats: false, verify_debug: env_verify_debug(), jobs: 0, schedule_seed: 0,
-		task_log: str_empty(), no_cache: false, verify_cache: false, cache_dir: str_empty()}
+		trace: str_empty(), stats: false, verify_debug: false, target: target_default(), jobs: 0, schedule_seed: 0,
+		task_log: str_empty(), no_cache: false, verify_cache: false, cache_dir: str_empty(), emit: "obj", builtin_start: false,
+		link_map: str_empty(), link: zero(LinkOptions)}
+	opt.link.inputs = vec_new(mem, cvt(isize, sizeof(LinkInput)))
+	let input = zero(LinkInput)
 	let i: isize = 0
 	while i < args.len:
-		let arg = args.data[i]
+		let arg = split_option(args, i)
 		let e = err_none()
 		let value = str_empty()
 		if str_eq(arg, "check") && i == 0:
@@ -446,6 +460,8 @@ F parse_options(args: *Vec[Str], opt: *Options) -> Err:
 			opt.plain = false
 		elif str_eq(arg, "-o"):
 			e = option_value(args, &i, &opt.output)
+		elif str_eq(arg, "--target"):
+			e = option_value(args, &i, &opt.target)
 		elif str_eq(arg, "--trace"):
 			e = option_value(args, &i, &opt.trace)
 		elif str_eq(arg, "--task-log"):
@@ -473,17 +489,113 @@ F parse_options(args: *Vec[Str], opt: *Options) -> Err:
 			if !err_is(e):
 				e = parse_u16(value, &opt.schedule_seed)
 		elif slen(arg) != 0 && arg[0] != 45:
-			if slen(opt.entry) != 0:
-				# One entry file names the program (SPEC-module-composition).
-				ret "UnexpectedArgument"
-			opt.entry = arg
+			input.path = arg
+			input.kind = INPUT_FILE
+			vec_push(&opt.link.inputs, &input)
+			input.needed_name = str_empty()
+		elif str_eq(arg, "--emit"):
+			e = option_value(args, &i, &opt.emit)
+		elif str_eq(arg, "--interp"):
+			e = option_value(args, &i, &opt.link.interp)
+		elif str_eq(arg, "--rpath"):
+			e = option_value(args, &i, &value)
+			if slen(opt.link.runpath) > 0:
+				value = str_cat3(mem, opt.link.runpath, ":", value)
+			opt.link.runpath = value
+		elif str_eq(arg, "--export-dynamic"):
+			opt.link.export_all = true
+		elif str_eq(arg, "--builtin-start"):
+			opt.builtin_start = true
+		elif str_eq(arg, "--link-map"):
+			e = option_value(args, &i, &opt.link_map)
+		elif str_eq(arg, "--needed-name"):
+			e = option_value(args, &i, &input.needed_name)
+		elif str_eq(arg, "--as-needed"):
+			input.as_needed = true
+		elif str_eq(arg, "--no-as-needed"):
+			input.as_needed = false
+		elif str_eq(arg, "--whole-archive"):
+			input.whole = true
+		elif str_eq(arg, "--no-whole-archive"):
+			input.whole = false
+		elif str_eq(arg, "--start-group") || str_eq(arg, "--end-group"):
+			let mark = zero(LinkInput)
+			mark.kind = INPUT_GROUP
+			if str_eq(arg, "--end-group"):
+				mark.kind = INPUT_GROUP_END
+			vec_push(&opt.link.inputs, &mark)
 		else:
 			ret "UnknownOption"
 		if err_is(e):
 			ret e
 		i = i + 1
-	if slen(opt.entry) == 0:
+	ret settle_inputs(mem, opt)
+
+# split_option is the option args[i] without its value: --name=value becomes two arguments. The formats of the
+# diagnostics are whole options.
+F split_option(args: *Vec[Str], i: isize) -> Str:
+	let arg = args.data[i]
+	let at = str_index_byte(arg, 61)
+	if at < 0 || !str_has_prefix(arg, "--") || str_has_prefix(arg, "--diagnostic-format="):
+		ret arg
+	let value = str_from(arg, at + 1)
+	vec_push(args, &value)
+	let k = args.len - 1
+	while k > i + 1:
+		args.data[k] = args.data[k - 1]
+		k = k - 1
+	args.data[i + 1] = value
+	args.data[i] = str_sub(arg, 0, at)
+	ret args.data[i]
+
+# settle_inputs tells the entry of the program from the files to link, and checks that what is asked goes together. A
+# file to link is known by what it begins with; the entry may only have to do without one in a link.
+F settle_inputs(mem: *Arena, opt: *Options) -> Err:
+	let links = !str_eq(opt.emit, "obj")
+	if links && !str_eq(opt.emit, "exe") && !str_eq(opt.emit, "static-exe"):
+		ret str_cat3(mem, "UnknownOutput: --emit=", opt.emit, " is none of obj, exe, static-exe")
+	let i: isize = 0
+	while i < opt.link.inputs.len:
+		let input = &opt.link.inputs.data[i]
+		i = i + 1
+		if input.kind != INPUT_FILE:
+			continue
+		let source = str_has_suffix(input.path, ".scarp")
+		if !source:
+			let data = str_empty()
+			let e = map_file(mem, input.path, &data)
+			let binary = file_is_elf(data) || file_is_archive(data)
+			if binary && !links:
+				ret str_cat3(mem, "NothingToLink: ", input.path, " is linked only with --emit=exe or --emit=static-exe")
+			if links && err_is(e):
+				ret e
+			if links && !binary:
+				ret str_cat(mem, input.path, ": UnknownInput: neither a .scarp file, an ELF file nor an archive")
+			source = !binary
+		if !source:
+			continue
+		if slen(opt.entry) != 0:
+			# One entry file names the program (SPEC-module-composition).
+			ret "UnexpectedArgument"
+		opt.entry = input.path
+		input.kind = INPUT_PROGRAM
+	if !links:
+		if slen(opt.entry) == 0:
+			ret "MissingEntry"
+		if opt.builtin_start || opt.link.export_all || slen(opt.link.interp) + slen(opt.link.runpath) + slen(opt.link_map) != 0:
+			ret "NothingToLink: the options of a link go with --emit=exe or --emit=static-exe"
+		ret err_none()
+	if opt.check_only || opt.assembly_only:
+		ret str_cat3(mem, "ConflictingOptions: check and -S do not go with --emit=", opt.emit, "")
+	opt.link.pie = str_eq(opt.emit, "exe")
+	if opt.link.inputs.len == 0:
 		ret "MissingEntry"
+	if opt.link.pie && slen(opt.link.interp) == 0:
+		ret "MissingInterpreter: --emit=exe needs --interp PATH, the dynamic linker (scarp-driver gives it)"
+	if !opt.link.pie && slen(opt.link.interp) + slen(opt.link.runpath) != 0:
+		ret "ConflictingOptions: --interp and --rpath do not go with --emit=static-exe"
+	opt.link.program = opt.entry
+	opt.link.map = slen(opt.link_map) > 0
 	ret err_none()
 
 # run dispatches the commands (fmt, the questions refs, stmt and debug, check or compile): out_code is the exit
@@ -497,15 +609,31 @@ F run(mem: *Arena, args: Vec[Str], out_code: *isize) -> Err:
 		if str_eq(word, "refs") || str_eq(word, "stmt") || str_eq(word, "debug"):
 			ret question_command(mem, word, sub_args(mem, &args, 1), out_code)
 	let opt = zero(Options)
-	let eo = parse_options(&args, &opt)
+	let eo = parse_options(mem, &args, &opt)
 	if err_is(eo):
 		ret eo
 	let start = now_ns()
+	let target = target_find(mem, opt.target)
+	if target == null:
+		ret str_cat(mem, str_cat3(mem, "UnknownTarget: ", opt.target, " is none of "), target_names())
+	if opt.verify_debug && !target.debug_view:
+		ret str_cat3(mem, "NoDebugInformation: --verify-debug does not go with --target ", target.name, "")
+	if env_verify_debug() && target.debug_view:
+		opt.verify_debug = true
+	let links = !str_eq(opt.emit, "obj")
+	if links && !target.links:
+		ret str_cat3(mem, "NoExecutable: --emit=exe does not go with --target ", target.name, ", whose objects another linker takes")
+	let object = heap_buf_new()
+	if slen(opt.entry) == 0:
+		let el = link_output(mem, null, &opt, &object)
+		if mem_gives_back():
+			buf_free(&object)
+		ret el
 	let program: *VProgram = null
-	let e0 = vcontext(mem, &program)
+	let e0 = vcontext(mem, target, &program)
 	if err_is(e0):
 		ret e0
-	let object = heap_buf_new()
+	program.for_link = links
 	let e = run_program(mem, program, &opt, start, &object, out_code)
 	# The diagnostics and the output point into the build's arenas: they go once both are written, when the
 	# memory is checked (the process's exit gives it back faster).
@@ -526,7 +654,7 @@ F run_program(mem: *Arena, program: *VProgram, options: *Options, start: u64, ob
 	let e3 = frontend_build(program, opt.entry, opt.jobs, opt.schedule_seed, opt.check_only, opt.assembly_only, opt.verify_debug,
 		cache_dir, opt.verify_cache, object, &assembly)
 	if slen(opt.task_log) > 0:
-		let el = write_output(mem, opt.task_log, sched_log(mem, program.scheduler))
+		let el = write_output(mem, opt.task_log, sched_log(mem, program.scheduler), false)
 		if err_is(el):
 			ret el
 	if err_is(e3) && !is_diag(e3):
@@ -565,12 +693,17 @@ F run_program(mem: *Arena, program: *VProgram, options: *Options, start: u64, ob
 			ret eh
 		if same:
 			ret "OutputPathCollision"
+	if program.for_link:
+		let ek = link_output(mem, program, options, object)
+		if err_is(ek):
+			ret ek
 	let bytes = buf_text(object)
 	if opt.assembly_only:
 		bytes = assembly
-	let ei = write_output(mem, opt.output, bytes)
-	if err_is(ei):
-		ret ei
+	if !program.for_link:
+		let ei = write_output(mem, opt.output, bytes, false)
+		if err_is(ei):
+			ret ei
 	if slen(opt.trace) > 0:
 		let ej = write_trace(program, opt.trace, start, now_ns())
 		if err_is(ej):
@@ -578,6 +711,29 @@ F run_program(mem: *Arena, program: *VProgram, options: *Options, start: u64, ob
 	if opt.stats:
 		write_stats(mem, start)
 	ret err_none()
+
+# link_output links the program (null: none) and the files into the executable and writes it.
+F link_output(mem: *Arena, program: *VProgram, opt: *Options, out: *Buf) -> Err:
+	if slen(opt.output) == 0:
+		ret "MissingOutput"
+	let i: isize = 0
+	while i < opt.link.inputs.len:
+		let input = &opt.link.inputs.data[i]
+		i = i + 1
+		let same = false
+		if input.kind == INPUT_FILE:
+			same_path(mem, input.path, opt.output, &same)
+		if same:
+			ret "OutputAliasesInput"
+	let map = buf_new(mem)
+	let e = backend_link(mem, program, &opt.link, opt.builtin_start, out, &map)
+	if err_is(e):
+		ret e
+	if opt.link.map:
+		let em = write_output(mem, opt.link_map, buf_text(&map), false)
+		if err_is(em):
+			ret em
+	ret write_output(mem, opt.output, buf_text(out), true)
 
 # write_stats writes --stats: the wall time since start, and the memory taken by each kind of owner with the peak
 # held (the allocation layer).

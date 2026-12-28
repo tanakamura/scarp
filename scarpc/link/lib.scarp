@@ -1,0 +1,53 @@
+unit link
+
+# The linker: where everything of the output goes, what its names mean, and the fields filled with the addresses. It
+# joins the program the compiler generated (own.scarp) and, for an executable, the pieces of ELF inputs with it, once.
+# The file formats are elf's.
+
+source numbers
+source fragment
+source own
+source symbol
+source shared
+source resolve
+source scan
+source frames
+source place
+source apply
+
+use super::base::Arena
+use super::base::Buf
+use super::base::Str
+use super::base::Table
+use super::base::Vec
+use super::base::alignTo
+use super::base::arena_alloc
+use super::base::buf_new
+use super::base::buf_reserve
+use super::base::buf_str
+use super::base::from_cstr
+use super::base::imax
+use super::base::imin
+use super::base::itoa
+use super::base::memcpy
+use super::base::memset
+use super::base::slen
+use super::base::str_cat
+use super::base::str_cat3
+use super::base::str_empty
+use super::base::str_eq
+use super::base::str_from
+use super::base::str_has_prefix
+use super::base::str_has_suffix
+use super::base::str_index_byte
+use super::base::str_last_index_byte
+use super::base::str_sub
+use super::base::str_trim_suffix
+use super::base::table_get_str
+use super::base::table_has_str
+use super::base::table_new
+use super::base::table_put_str
+use super::base::table_reserve
+use super::base::vec_make_zero
+use super::base::vec_new
+use super::base::vec_push

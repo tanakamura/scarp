@@ -10,7 +10,7 @@ unit
 # call it stays where it is.
 pub F opt_pure(f: *IrFunc, v: *IrValue) -> bool:
 	let op = v.op
-	if f.has_call && ik_float(v.kind) && (op == IR_ADD || op == IR_SUB || op == IR_MUL || op == IR_DIV):
+	if f.has_call && f.target.float_modes && ik_float(v.kind) && (op == IR_ADD || op == IR_SUB || op == IR_MUL || op == IR_DIV):
 		ret false
 	if (op == IR_ADD || op == IR_SUB || op == IR_MUL || op == IR_AND || op == IR_OR || op == IR_XOR || op == IR_SHL ||
 			op == IR_SHR || op == IR_SAR || op == IR_NEG || op == IR_NOT || op == IR_CMP || op == IR_EXT || op == IR_BITCAST ||
@@ -340,7 +340,7 @@ pub F opt_fold(f: *IrFunc, v: *IrValue) -> bool:
 		if v.aux == 0:
 			opt_copy(v, base)
 			ret true
-		if base.op == IR_OFF_PTR && isel_fits32(base.aux + v.aux):
+		if base.op == IR_OFF_PTR && ir_fits32(base.aux + v.aux):
 			v.aux = base.aux + v.aux
 			v.args.data[0] = inline ir_arg(base, 0)
 			ret true
@@ -403,7 +403,7 @@ pub F opt_fold(f: *IrFunc, v: *IrValue) -> bool:
 	if !opt_const(b):
 		ret false
 	let c = opt_bits(b)
-	if op == IR_ADD && v.kind == IK_PTR && isel_fits32(cvt(i64, c)):
+	if op == IR_ADD && v.kind == IK_PTR && ir_fits32(cvt(i64, c)):
 		# A pointer at a constant offset: it folds into the memory operands that use it.
 		v.op = IR_OFF_PTR
 		v.aux = cvt(i64, c)

@@ -1,0 +1,390 @@
+unit
+
+# What the dynamic linker reads of an executable: the symbols it takes from libraries and gives to them, their
+# versions, the relocations of the start and the table that says where all this is.
+
+# Dynamic is these sections. symbols are those of .dynsym but for the null one, first the ones from outside; exported
+# is the index of the first that the executable defines.
+pub R Dynamic:
+	symbols: Vec[*Sym]
+	names: Vec[u64]
+	exported: isize
+	buckets: u64
+	strings: Buf
+	string_at: Table
+	needed: Vec[u64]
+	runpath: u64
+	needs: Vec[u64]
+	version_count: isize
+	symbol_piece: *LinkPiece
+	string_piece: *LinkPiece
+	hash_piece: *LinkPiece
+	version_piece: *LinkPiece
+	need_piece: *LinkPiece
+	rela_piece: *LinkPiece
+	table_piece: *LinkPiece
+
+# dynamic_string is the place of s in .dynstr.
+pub F dynamic_string(d: *Dynamic, s: Str) -> u64:
+	let found = table_get_str(&d.string_at, s)
+	if found != null:
+		ret *ptrcast(*u64, found)
+	let at = cvt(u64, d.strings.len)
+	buf_str(&d.strings, s)
+	buf_byte(&d.strings, 0)
+	table_put_str(&d.string_at, s, ptrcast(*u8, &at))
+	ret at
+
+# elf_hash is the hash of a version's name.
+pub F elf_hash(name: Str) -> u64:
+	let h: u64 = 0
+	let i: usize = 0
+	while i < name.len:
+		h = (h << 4) + cvt(u64, cvt(u8, name[i]))
+		let g = h & 4026531840
+		h = (h ^ (g >> 24)) & ~g
+		i = i + 1
+	ret h
+
+# dynamic_exports marks the definitions that a library names, or has too: they are the ones every library means.
+pub F dynamic_exports(l: *Linker, all: bool):
+	let i: isize = 0
+	while i < l.symbols.len:
+		let s = l.symbols.data[i]
+		i = i + 1
+		if s.state != SYM_DEFINED || s.hidden || s.provided != 0:
+			continue
+		if all || s.by_shared:
+			s.dynamic = 1
+			continue
+		let hash = gnu_hash(s.name)
+		let k: isize = 0
+		while k < l.shared.len && s.dynamic == 0:
+			if shared_find(l.shared.data[k], s.name, str_empty(), hash) != 0:
+				s.dynamic = 1
+			k = k + 1
+	ret
+
+# dynamic_plan makes the sections, of the size they will have; dynamic_write fills them.
+pub F dynamic_plan(l: *Linker, interp: Str, runpath: Str) -> *Dynamic:
+	let mem = l.mem
+	let d = ptrcast(*Dynamic, arena_alloc(mem, sizeof(Dynamic)))
+	d.symbols = vec_new(mem, 8)
+	d.names = vec_new(mem, 8)
+	d.strings = buf_new(mem)
+	d.string_at = table_new(mem, 1, 16, 8)
+	d.needed = vec_new(mem, 8)
+	d.needs = vec_new(mem, 8)
+	buf_byte(&d.strings, 0)
+	let i: isize = 0
+	while i < l.shared.len:
+		let lib = l.shared.data[i]
+		i = i + 1
+		if lib.needed:
+			let at = dynamic_string(d, lib.name)
+			vec_push(&d.needed, &at)
+	if slen(runpath) > 0:
+		d.runpath = dynamic_string(d, runpath)
+	let inside: Vec[*Sym] = vec_new(mem, 8)
+	i = 0
+	while i < l.symbols.len:
+		let s = l.symbols.data[i]
+		i = i + 1
+		if s.dynamic == 0:
+			continue
+		if s.state == SYM_DEFINED:
+			vec_push(&inside, &s)
+		else:
+			vec_push(&d.symbols, &s)
+	d.exported = d.symbols.len + 1
+	d.buckets = cvt(u64, inside.len) / 4 + 1
+	# The hash table wants the symbols of a bucket together.
+	let order: Vec[AddressPair] = vec_new(mem, cvt(isize, sizeof(AddressPair)))
+	i = 0
+	while i < inside.len:
+		let pair = AddressPair{address: gnu_hash(inside.data[i].name) % d.buckets, record: cvt(u64, i)}
+		vec_push(&order, &pair)
+		i = i + 1
+	pairs_sort(mem, &order)
+	i = 0
+	while i < order.len:
+		vec_push(&d.symbols, &inside.data[cvt(isize, (order.data[i]).record)])
+		i = i + 1
+	i = 0
+	while i < d.symbols.len:
+		let s = d.symbols.data[i]
+		i = i + 1
+		s.dynamic = i + 1
+		let name = s.name
+		if slen(s.want_version) > 0 && s.provided == 0:
+			name = str_sub(name, 0, str_index_byte(name, 64))
+		let at = dynamic_string(d, name)
+		vec_push(&d.names, &at)
+		dynamic_version(d, s)
+	let count = cvt(u64, d.symbols.len) + 1
+	let text = piece_made(l, ".interp", 1, SHF_ALLOC, 1, interp.len + 1)
+	memcpy(text.made, interp.data, interp.len)
+	d.symbol_piece = piece_made(l, ".dynsym", 11, SHF_ALLOC, 8, count * 24)
+	dynamic_header(d.symbol_piece, ".dynstr", 1, 24)
+	if d.version_count > 0:
+		let size: u64 = 0
+		i = 0
+		while i < l.shared.len:
+			let lib = l.shared.data[i]
+			i = i + 1
+			let asked = shared_asked(lib)
+			if asked > 0:
+				dynamic_string(d, lib.name)
+				let v: isize = 0
+				while v < lib.used.len:
+					if lib.used.data[v] != 0:
+						dynamic_string(d, lib.versions.data[v])
+					v = v + 1
+				size = size + 16 + asked * 16
+				let index = cvt(u64, i - 1)
+				vec_push(&d.needs, &index)
+		d.version_piece = piece_made(l, ".gnu.version", 1879048191, SHF_ALLOC, 2, count * 2)
+		dynamic_header(d.version_piece, ".dynsym", 0, 2)
+		d.need_piece = piece_made(l, ".gnu.version_r", 1879048190, SHF_ALLOC, 8, size)
+		dynamic_header(d.need_piece, ".dynstr", cvt(u64, d.needs.len), 0)
+	d.string_piece = piece_made(l, ".dynstr", 3, SHF_ALLOC, 1, cvt(u64, d.strings.len))
+	memcpy(d.string_piece.made, d.strings.data, cvt(usize, d.strings.len))
+	d.hash_piece = piece_made(l, ".gnu.hash", 1879048182, SHF_ALLOC, 8, 16 + dynamic_bloom(d) * 8 + d.buckets * 4 + cvt(u64, inside.len) * 4)
+	dynamic_header(d.hash_piece, ".dynsym", 0, 0)
+	if l.fixes.len > 0:
+		d.rela_piece = piece_made(l, ".rela.dyn", 4, SHF_ALLOC, 8, cvt(u64, l.fixes.len) * 24)
+		dynamic_header(d.rela_piece, ".dynsym", 0, 24)
+	d.table_piece = piece_made(l, ".dynamic", 6, SHF_ALLOC | SHF_WRITE, 8, cvt(u64, d.needed.len + 26) * 16)
+	dynamic_header(d.table_piece, ".dynstr", 0, 16)
+	ret d
+
+pub F dynamic_header(p: *LinkPiece, link: Str, info: u64, entsize: u64):
+	p.out.link = link
+	p.out.info = info
+	p.out.entsize = entsize
+	ret
+
+# dynamic_bloom is the number of words of the filter of the hash table, a power of two: about 8 bits a symbol.
+pub F dynamic_bloom(d: *Dynamic) -> u64:
+	let words: u64 = 1
+	while words * 8 < cvt(u64, d.symbols.len + 1 - d.exported):
+		words = words * 2
+	ret words
+
+# dynamic_version numbers the version the library has s in, from 2, when it is not numbered yet.
+pub F dynamic_version(d: *Dynamic, s: *Sym):
+	if s.shared == null || s.version < 2 || s.version >= s.shared.used.len || s.shared.used.data[s.version] != 0:
+		ret
+	d.version_count = d.version_count + 1
+	s.shared.used.data[s.version] = d.version_count + 1
+	ret
+
+pub F shared_asked(lib: *Shared) -> u64:
+	let n: u64 = 0
+	let v: isize = 0
+	while v < lib.used.len:
+		if lib.used.data[v] != 0:
+			n = n + 1
+		v = v + 1
+	ret n
+
+pub F put_u16(p: *u8, value: u64):
+	*p = cvt(u8, value)
+	*offset(p, 1) = cvt(u8, value >> 8)
+	ret
+
+# put_symbol writes an entry of a table of symbols.
+pub F put_symbol(to: *u8, name: u64, info: u64, other: u64, section: u64, value: u64, size: u64):
+	put_u32(to, cvt(u32, name))
+	*offset(to, 4) = cvt(u8, info)
+	*offset(to, 5) = cvt(u8, other)
+	put_u16(offset(to, 6), section)
+	put_u64(offset(to, 8), value)
+	put_u64(offset(to, 16), size)
+	ret
+
+pub F sym_section(s: *Sym) -> u64:
+	if s.piece == null:
+		ret SHN_ABS
+	ret cvt(u64, s.piece.out.index)
+
+pub F dynamic_write(l: *Linker, d: *Dynamic):
+	let i: isize = 0
+	while i < d.symbols.len:
+		let s = d.symbols.data[i]
+		let to = offset(d.symbol_piece.made, (i + 1) * 24)
+		let bind = cvt(u64, STB_GLOBAL)
+		if s.state == SYM_DEFINED:
+			if s.weak:
+				bind = cvt(u64, STB_WEAK)
+			let value = sym_address(l, s)
+			if s.kind == STT_TLS:
+				value = value - l.tls_start
+			let kind = s.kind
+			if sym_is_chooser(s):
+				kind = STT_FUNC
+			put_symbol(to, d.names.data[i], bind << 4 | cvt(u64, kind), 0, sym_section(s), value, s.size)
+		else:
+			if !s.wanted:
+				bind = cvt(u64, STB_WEAK)
+			put_symbol(to, d.names.data[i], bind << 4 | cvt(u64, s.kind), 0, 0, sym_address(l, s), 0)
+		if d.version_piece != null:
+			let version: u64 = 1
+			if s.shared != null && s.version >= 2 && s.version < s.shared.used.len:
+				version = cvt(u64, s.shared.used.data[s.version])
+			put_u16(offset(d.version_piece.made, (i + 1) * 2), version)
+		i = i + 1
+	dynamic_write_needs(l, d)
+	dynamic_write_hash(d)
+	let first = dynamic_write_fixes(l, d)
+	dynamic_write_table(l, d, first)
+	ret
+
+pub F dynamic_write_needs(l: *Linker, d: *Dynamic):
+	let at: isize = 0
+	let i: isize = 0
+	while i < d.needs.len:
+		let lib = l.shared.data[cvt(isize, d.needs.data[i])]
+		i = i + 1
+		let asked = shared_asked(lib)
+		let to = offset(d.need_piece.made, at)
+		put_u16(to, 1)
+		put_u16(offset(to, 2), asked)
+		put_u32(offset(to, 4), cvt(u32, dynamic_string(d, lib.name)))
+		put_u32(offset(to, 8), 16)
+		if i < d.needs.len:
+			put_u32(offset(to, 12), cvt(u32, 16 + asked * 16))
+		at = at + 16
+		let v: isize = 0
+		while v < lib.used.len:
+			let number = lib.used.data[v]
+			if number != 0:
+				let aux = offset(d.need_piece.made, at)
+				asked = asked - 1
+				put_u32(aux, cvt(u32, elf_hash(lib.versions.data[v])))
+				put_u16(offset(aux, 6), cvt(u64, number))
+				put_u32(offset(aux, 8), cvt(u32, dynamic_string(d, lib.versions.data[v])))
+				if asked > 0:
+					put_u32(offset(aux, 12), 16)
+				at = at + 16
+			v = v + 1
+	ret
+
+pub F dynamic_write_hash(d: *Dynamic):
+	let to = d.hash_piece.made
+	let words = dynamic_bloom(d)
+	put_u32(to, cvt(u32, d.buckets))
+	put_u32(offset(to, 4), cvt(u32, d.exported))
+	put_u32(offset(to, 8), cvt(u32, words))
+	put_u32(offset(to, 12), 26)
+	let buckets = offset(to, cvt(isize, 16 + words * 8))
+	let chains = offset(buckets, cvt(isize, d.buckets * 4))
+	let i = d.exported - 1
+	while i < d.symbols.len:
+		let h = gnu_hash(d.symbols.data[i].name)
+		let word = ptrcast(*u64, offset(to, cvt(isize, 16 + (h / 64 & (words - 1)) * 8)))
+		*word = *word | (cvt(u64, 1) << (h & 63)) | (cvt(u64, 1) << (h >> 26 & 63))
+		let bucket = offset(buckets, cvt(isize, h % d.buckets * 4))
+		if read_u32(bucket, 0) == 0:
+			put_u32(bucket, cvt(u32, i + 1))
+		let last = i + 1 == d.symbols.len || gnu_hash(d.symbols.data[i + 1].name) % d.buckets != h % d.buckets
+		let link = h & ~cvt(u64, 1)
+		if last:
+			link = link | 1
+		put_u32(offset(chains, (i + 1 - d.exported) * 4), cvt(u32, link))
+		i = i + 1
+	ret
+
+# dynamic_write_fixes writes the relocations: the relative ones first, whose number it returns, and last the ones that
+# call a function of the program, which may use what the others fill.
+pub F dynamic_write_fixes(l: *Linker, d: *Dynamic) -> u64:
+	let at: isize = 0
+	let relative: u64 = 0
+	let turn: isize = 0
+	while turn < 3:
+		let i: isize = 0
+		while i < l.fixes.len:
+			let fix = &l.fixes.data[i]
+			i = i + 1
+			let group: isize = 1
+			if fix.kind == R_X86_64_RELATIVE:
+				group = 0
+			elif fix.kind == R_X86_64_IRELATIVE:
+				group = 2
+			if group != turn:
+				continue
+			let symbol: u64 = 0
+			let addend = cvt(u64, fix.addend)
+			if fix.sym != null:
+				symbol = cvt(u64, fix.sym.dynamic - 1)
+			elif fix.kind == R_X86_64_IRELATIVE:
+				addend = piece_address(fix.target.piece) + fix.target.value
+			elif fix.target != null:
+				addend = addend + sym_address(l, fix.target)
+				if fix.kind == R_X86_64_TLSDESC:
+					addend = addend - l.tls_start
+			let to = offset(d.rela_piece.made, at)
+			at = at + 24
+			put_u64(to, piece_address(fix.piece) + fix.at)
+			put_u64(offset(to, 8), symbol << 32 | cvt(u64, fix.kind))
+			put_u64(offset(to, 16), addend)
+			if group == 0:
+				relative = relative + 1
+		turn = turn + 1
+	ret relative
+
+pub F dynamic_entry(d: *Dynamic, at: *isize, tag: u64, value: u64):
+	let to = offset(d.table_piece.made, *at)
+	put_u64(to, tag)
+	put_u64(offset(to, 8), value)
+	*at = *at + 16
+	ret
+
+pub F dynamic_array(l: *Linker, d: *Dynamic, at: *isize, name: Str, tag: u64, size_tag: u64):
+	let s = section_find(l, name)
+	if s == null || s.size == 0:
+		ret
+	dynamic_entry(d, at, tag, s.address)
+	dynamic_entry(d, at, size_tag, s.size)
+	ret
+
+pub F dynamic_function(l: *Linker, d: *Dynamic, at: *isize, name: Str, tag: u64):
+	let s = sym_find(l, name)
+	if s != null && s.state == SYM_DEFINED && s.provided == 0:
+		dynamic_entry(d, at, tag, sym_address(l, s))
+	ret
+
+pub F dynamic_write_table(l: *Linker, d: *Dynamic, relative: u64):
+	let at: isize = 0
+	let i: isize = 0
+	while i < d.needed.len:
+		dynamic_entry(d, &at, DT_NEEDED, d.needed.data[i])
+		i = i + 1
+	if d.runpath != 0:
+		dynamic_entry(d, &at, DT_RUNPATH, d.runpath)
+	dynamic_function(l, d, &at, "_init", DT_INIT)
+	dynamic_function(l, d, &at, "_fini", DT_FINI)
+	dynamic_array(l, d, &at, ".preinit_array", DT_PREINIT_ARRAY, DT_PREINIT_ARRAYSZ)
+	dynamic_array(l, d, &at, ".init_array", DT_INIT_ARRAY, DT_INIT_ARRAYSZ)
+	dynamic_array(l, d, &at, ".fini_array", DT_FINI_ARRAY, DT_FINI_ARRAYSZ)
+	dynamic_entry(d, &at, DT_GNU_HASH, piece_address(d.hash_piece))
+	dynamic_entry(d, &at, DT_STRTAB, piece_address(d.string_piece))
+	dynamic_entry(d, &at, DT_SYMTAB, piece_address(d.symbol_piece))
+	dynamic_entry(d, &at, DT_STRSZ, d.string_piece.size)
+	dynamic_entry(d, &at, DT_SYMENT, 24)
+	# The dynamic linker writes here where a debugger finds the libraries.
+	dynamic_entry(d, &at, DT_DEBUG, 0)
+	if d.rela_piece != null:
+		dynamic_entry(d, &at, DT_RELA, piece_address(d.rela_piece))
+		dynamic_entry(d, &at, DT_RELASZ, d.rela_piece.size)
+		dynamic_entry(d, &at, DT_RELAENT, 24)
+		if relative > 0:
+			dynamic_entry(d, &at, DT_RELACOUNT, relative)
+	# BIND_NOW, and NOW with PIE.
+	dynamic_entry(d, &at, DT_FLAGS, 8)
+	dynamic_entry(d, &at, DT_FLAGS_1, 134217729)
+	if d.need_piece != null:
+		dynamic_entry(d, &at, DT_VERNEED, piece_address(d.need_piece))
+		dynamic_entry(d, &at, DT_VERNEEDNUM, cvt(u64, d.needs.len))
+		dynamic_entry(d, &at, DT_VERSYM, piece_address(d.version_piece))
+	ret

@@ -9,7 +9,7 @@ C CHANNELS: u64 = 3
 # Pixels point to width*height*3 initialized bytes, RGB order.
 # Dimensions are positive and the product fits u64. The caller owns the buffer.
 pub F write_rgb(path: *const char, pixels: *const u8, width: u64, height: u64):
-	let image_bytes: u64 = width * height * CHANNELS
+	let image_bytes = cvt(usize, width * height * CHANNELS)
 	let file: *File = fopen(path, "wb\0".data)
 	if file == null:
 		super::abort()

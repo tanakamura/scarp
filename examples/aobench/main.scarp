@@ -23,7 +23,7 @@ C PI: f64 = 3.1415926535897932384626433832795
 
 # main — 2×2 primary sample、各 hit に 8×8 AO ray。動的確保は画像だけ。
 F main() -> i32 export "main":
-	let image_bytes: u64 = WIDTH * HEIGHT * CHANNELS
+	let image_bytes = cvt(usize, WIDTH * HEIGHT * CHANNELS)
 	let image: BytePtr = allocate(image_bytes)
 	let spheres: scene::SceneSpheres = zero(scene::SceneSpheres)
 	spheres[0] = scene::Sphere{center: inline math::vec3(-2.0, 0.0, -3.5), radius: 0.5}
@@ -109,7 +109,7 @@ F random_unit(random: *Random) -> f64 attr(inline):
 	ret cvt(f64, state) / 4294967296.0
 
 # allocate — 外部の *void は明示的に型を付ける。cast 自体は確保量を検査しない。
-F allocate(bytes: u64) -> BytePtr:
+F allocate(bytes: usize) -> BytePtr:
 	let memory: Memory = malloc(bytes)
 	if memory == null:
 		abort()

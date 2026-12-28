@@ -127,7 +127,7 @@ pub F em_inst(mem: *Arena, e: *Emitter, inst: *LInst, op: isize, a: *Operand, b:
 	vm_emit(e.w, code, a, b)
 	vorigin_leave(e.w, saved)
 	# The marks for the debugger, copied out of the arena.
-	let m = &e.w.machine.data[e.w.machine.len - 1]
+	let m = &x86_of(e.w).machine.data[x86_of(e.w).machine.len - 1]
 	let k: isize = 0
 	while k < inst.begins.len:
 		vec_push(&instruction_notes(mem, m).begins, &inst.begins.data[k])
@@ -319,7 +319,7 @@ pub F em_save_registers(e: *Emitter):
 pub F em_function(w: *VProgram, function: *VFunction, lf: *LFunc):
 	let e = Emitter{w: w, lf: lf, labels: vec_new(lf.arena, cvt(isize, sizeof(isize))), saved: vec_new(lf.arena, cvt(isize, sizeof(isize))),
 		save_off: vec_new(lf.arena, cvt(isize, sizeof(isize))), frameless: false}
-	let start = w.machine.len
+	let start = x86_of(w).machine.len
 	# The blocks reached from the entry, each with a label.
 	let reached: Vec[bool] = vec_new(lf.arena, cvt(isize, sizeof(bool)))
 	let bi: isize = 0
@@ -381,7 +381,7 @@ pub F em_function(w: *VProgram, function: *VFunction, lf: *LFunc):
 		if oi + 1 < order.len:
 			next = order.data[oi + 1]
 		# Where the block's code starts: its label, or the prologue for the entry (which only the entry follows).
-		let block_start = w.machine.len
+		let block_start = x86_of(w).machine.len
 		if oi > 0:
 			if headers.data[oi]:
 				# A loop's head starts a 16-byte line, as the instructions fetch them.
@@ -406,8 +406,8 @@ pub F em_function(w: *VProgram, function: *VFunction, lf: *LFunc):
 				continue
 			if inst.op == LP_DEBUG:
 				# No code: the instruction before it (the block's label at least) leaves the values there.
-				if w.machine.len > block_start:
-					em_results(w.lasting, &w.machine.data[w.machine.len - 1], inst)
+				if x86_of(w).machine.len > block_start:
+					em_results(w.lasting, &x86_of(w).machine.data[x86_of(w).machine.len - 1], inst)
 				continue
 			if inst.op == LP_FCONV:
 				let conv_saved = vorigin_enter(w, Origin{node: inst.node, function: null, role: ORIGIN_CODE, context: inst.ctx})
@@ -447,8 +447,8 @@ pub F em_function(w: *VProgram, function: *VFunction, lf: *LFunc):
 		ret
 	let seen = table_new(lf.arena, 0, 8, 1)
 	let m = start
-	while m < w.machine.len:
-		let ins = &w.machine.data[m]
+	while m < x86_of(w).machine.len:
+		let ins = &x86_of(w).machine.data[m]
 		m = m + 1
 		let q: isize = 0
 		while q < ins.origins.len:
@@ -467,8 +467,8 @@ pub F em_function(w: *VProgram, function: *VFunction, lf: *LFunc):
 # vaepilogue emits the frame teardown and the return.
 pub F vaepilogue(context: *VProgram):
 	let origin = Origin{node: null, function: null, role: ORIGIN_EPILOGUE, context: 0}
-	if context.origin != null:
-		origin.node = context.origin.node
+	if x86_of(context).origin != null:
+		origin.node = x86_of(context).origin.node
 	let saved = vorigin_enter(context, origin)
 	if context.current_function.frame_alignment <= 16:
 		vm_emit(context, VM_MOV, vm_reg(context.lasting, VM_REG_RSP, 8), vm_reg(context.lasting, VM_REG_RBP, 8))
@@ -478,5 +478,5 @@ pub F vaepilogue(context: *VProgram):
 	vm_emit(context, VM_POP, vm_reg(context.lasting, VM_REG_RBP, 8), null)
 	vm_frame_effect(context, entry_frame())
 	vm_emit(context, VM_RET, null, null)
-	context.origin = saved
+	x86_of(context).origin = saved
 	ret

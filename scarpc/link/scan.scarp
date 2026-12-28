@@ -1,0 +1,413 @@
+unit
+
+# What the relocations ask for before anything has its place: entries of the global offset table (GOT) and of the
+# procedure linkage table (PLT), copies of a library's data, and the fields the dynamic linker fills at the start.
+
+# The kinds of an entry of the GOT: an address; the slot of a PLT entry; an offset from the thread pointer; and the
+# pairs __tls_get_addr and a TLS descriptor take.
+pub C GOT_ADDRESS: isize = 0
+pub C GOT_CALL: isize = 1
+pub C GOT_THREAD: isize = 2
+pub C GOT_PAIR: isize = 3
+pub C GOT_MODULE: isize = 4
+pub C GOT_DESCRIPTOR: isize = 5
+
+# GotEntry is an entry of the GOT, at the offset at.
+pub R GotEntry:
+	kind: isize
+	sym: *Sym
+	at: u64
+
+# Fix is a field the dynamic linker fills: the 8 bytes at in piece, by the relocation kind. sym is the symbol of the
+# dynamic table it names, or null; then the addend is target's address (no target: 0) and addend.
+pub R Fix:
+	piece: *LinkPiece
+	at: u64
+	kind: isize
+	sym: *Sym
+	target: *Sym
+	addend: i64
+
+# Rela is one relocation of an input.
+pub R Rela:
+	at: u64
+	kind: isize
+	sym: *Sym
+	addend: i64
+
+# rela_at reads the relocation index of p, or tells that it is broken.
+pub F rela_at(p: *LinkPiece, index: isize, out: *Rela) -> bool:
+	let entry = offset(p.relas, index * 24)
+	let info = *ptrcast(*const u64, offset(entry, 8))
+	let symbol = info >> 32
+	out.at = *ptrcast(*const u64, entry)
+	out.kind = cvt(isize, info & 4294967295)
+	out.addend = *ptrcast(*const i64, offset(entry, 16))
+	if symbol >= cvt(u64, p.file.symbols.len):
+		ret false
+	out.sym = p.file.symbols.data[cvt(isize, symbol)]
+	let width = rela_width(out.kind)
+	ret p.bytes != null && out.at <= p.size && p.size - out.at >= width
+
+# rela_width is the number of bytes of the field a relocation fills; 0 for none and for a kind that is not known.
+pub F rela_width(kind: isize) -> u64:
+	if kind == R_X86_64_64 || kind == R_X86_64_PC64 || kind == R_X86_64_GOTOFF64 || kind == R_X86_64_GOTPC64 || kind == R_X86_64_GOTPCREL64:
+		ret 8
+	if kind == R_X86_64_DTPOFF64 || kind == R_X86_64_TPOFF64 || kind == R_X86_64_SIZE64:
+		ret 8
+	if kind == R_X86_64_16 || kind == R_X86_64_PC16:
+		ret 2
+	if kind == R_X86_64_8 || kind == R_X86_64_PC8:
+		ret 1
+	if kind == R_X86_64_NONE || kind == R_X86_64_TLSDESC_CALL:
+		ret 0
+	ret 4
+
+pub F rela_known(kind: isize) -> bool:
+	if kind >= R_X86_64_NONE && kind <= R_X86_64_PC32:
+		ret true
+	if kind == R_X86_64_PLT32 || (kind >= R_X86_64_GOTPCREL && kind <= R_X86_64_PC8) || (kind >= R_X86_64_DTPOFF64 && kind <= R_X86_64_GOTPC32):
+		ret true
+	ret kind == R_X86_64_GOTPCREL64 || kind == R_X86_64_GOTPC64 || (kind >= R_X86_64_SIZE32 && kind <= R_X86_64_TLSDESC_CALL) || kind == R_X86_64_GOTPCRELX || kind == R_X86_64_REX_GOTPCRELX
+
+# piece_place names a piece for a message.
+pub F piece_place(l: *Linker, p: *LinkPiece) -> Str:
+	ret str_cat(l.mem, str_cat3(l.mem, p.file.name, "(", p.name), ")")
+
+# sym_fixed tells whether s is a number and not an address.
+pub F sym_fixed(s: *Sym) -> bool:
+	ret s.state == SYM_DEFINED && s.piece == null && s.provided == 0
+
+# sym_outside tells whether the dynamic linker may give s its value: a library's symbol, or a weak one nobody defines.
+pub F sym_outside(l: *Linker, s: *Sym) -> bool:
+	ret s.state == SYM_SHARED || (s.state == SYM_UNDEFINED && l.pie && !s.hidden && !s.local && s.referred)
+
+pub F sym_is_chooser(s: *Sym) -> bool:
+	ret s.state == SYM_DEFINED && s.kind == STT_GNU_IFUNC
+
+# got_add makes an entry of the GOT and returns 1 + its index.
+pub F got_add(l: *Linker, kind: isize, s: *Sym) -> isize:
+	let entry = GotEntry{kind: kind, sym: s, at: l.got_size}
+	vec_push(&l.got, &entry)
+	l.got_size = l.got_size + 8
+	if kind == GOT_PAIR || kind == GOT_MODULE || kind == GOT_DESCRIPTOR:
+		l.got_size = l.got_size + 8
+	ret l.got.len
+
+pub F need_got(l: *Linker, s: *Sym):
+	if s.got == 0:
+		s.got = got_add(l, GOT_ADDRESS, s)
+	if sym_is_chooser(s):
+		need_plt(l, s)
+	ret
+
+# need_plt gives s an entry of the PLT, which jumps to what its slot of the GOT holds.
+pub F need_plt(l: *Linker, s: *Sym):
+	if s.plt != 0:
+		ret
+	vec_push(&l.plt, &s)
+	s.plt = l.plt.len
+	got_add(l, GOT_CALL, s)
+	ret
+
+# got_direct tells whether a load of the address of s from the GOT, or a call through it, becomes the address itself:
+# the instruction at the field (at) is a mov with a REX prefix or a call.
+pub F got_direct(s: *Sym, kind: isize, bytes: *const u8, at: u64) -> bool:
+	if s.state != SYM_DEFINED || sym_is_chooser(s) || sym_fixed(s) || at < 2:
+		ret false
+	let op = *offset(bytes, cvt(isize, at) - 2)
+	if kind == R_X86_64_REX_GOTPCRELX:
+		ret op == 139
+	ret kind == R_X86_64_GOTPCRELX && op == 255 && *offset(bytes, cvt(isize, at) - 1) == 21
+
+# need_copy moves the data s of a shared library into the executable, with every other name the library has for it.
+pub F need_copy(l: *Linker, s: *Sym, place: Str):
+	if s.size == 0:
+		link_error(l, place, "the shared library does not say the size of ", s.name)
+		ret
+	let lib = s.shared
+	let piece = piece_new(l, l.files.data[0], ".bss", 8, SHF_ALLOC | SHF_WRITE, shared_align(s), s.size)
+	vec_push(&l.files.data[0].pieces, &piece)
+	let fix = Fix{piece: piece, at: 0, kind: R_X86_64_COPY, sym: s, target: null, addend: 0}
+	vec_push(&l.fixes, &fix)
+	let value = s.value
+	copy_to(s, piece)
+	let i = lib.first
+	while i < lib.count:
+		let entry = shared_entry(lib, i)
+		let kind = cvt(isize, *offset(entry, 4) & 15)
+		if elf_u64(offset(entry, 8)) == value && kind == STT_OBJECT && elf_u16(offset(entry, 6)) != 0 && !shared_hidden(lib, i):
+			let other = sym_get(l, shared_name(lib, entry))
+			if other.state == SYM_UNDEFINED:
+				other.looked = 0
+				shared_defines(l, other)
+			if other.state == SYM_SHARED && other.shared == lib && other.index == i:
+				copy_to(other, piece)
+		i = i + 1
+	ret
+
+pub F copy_to(s: *Sym, piece: *LinkPiece):
+	s.state = SYM_DEFINED
+	s.piece = piece
+	s.value = 0
+	s.copied = true
+	s.by_shared = true
+	s.dynamic = 1
+	ret
+
+# is_branch tells whether the 4-byte field at is that of a call or a jump.
+pub F is_branch(bytes: *const u8, at: u64) -> bool:
+	if at < 1:
+		ret false
+	let op = *offset(bytes, cvt(isize, at) - 1)
+	if op == 232 || op == 233:
+		ret true
+	ret at >= 2 && (op & 240) == 128 && *offset(bytes, cvt(isize, at) - 2) == 15
+
+# tls_call is the length of the code that asks __tls_get_addr for an address, whose first field is that of r (TLSGD or
+# TLSLD) and whose call has the relocation index; 0 if it is not the code the ABI prescribes. In a static executable
+# the offset from the thread pointer is known, and the code becomes one that adds it.
+pub F tls_call(p: *LinkPiece, r: *Rela, index: isize) -> isize:
+	let call = zero(Rela)
+	if index >= p.rela_count || !rela_at(p, index, &call) || !str_eq(call.sym.name, "__tls_get_addr"):
+		ret 0
+	if r.at < 4 || call.at < r.at + 5 || call.at > r.at + 8:
+		ret 0
+	# lea rdi, [rip+x]
+	let code = offset(p.bytes, cvt(isize, r.at) - 3)
+	if *code != 72 || *offset(code, 1) != 141 || *offset(code, 2) != 61:
+		ret 0
+	let near = *offset(p.bytes, cvt(isize, call.at) - 1) == 232
+	let slot = *offset(p.bytes, cvt(isize, call.at) - 2) == 255 && *offset(p.bytes, cvt(isize, call.at) - 1) == 21
+	if !near && !slot:
+		ret 0
+	if r.kind == R_X86_64_TLSGD:
+		if call.at != r.at + 8 || *offset(code, -1) != 102:
+			ret 0
+		ret 16
+	if near && call.at == r.at + 5:
+		ret 12
+	if slot && call.at == r.at + 6:
+		ret 13
+	ret 0
+
+# is_descriptor_load tells whether the 4-byte field at is that of lea reg, [rip+x], which loads the address of a
+# descriptor. A static executable has none, for nothing fills them: the instruction becomes mov reg, offset, and the
+# call through the descriptor does nothing.
+pub F is_descriptor_load(bytes: *const u8, at: u64) -> bool:
+	if at < 3:
+		ret false
+	let code = offset(bytes, cvt(isize, at) - 3)
+	ret (*code & 251) == 72 && *offset(code, 1) == 141 && (*offset(code, 2) & 199) == 5
+
+# need_absolute is what the 8-byte address of r asks for: nothing in a static executable, else a fix.
+pub F need_absolute(l: *Linker, p: *LinkPiece, r: *Rela):
+	let s = r.sym
+	if sym_is_chooser(s):
+		need_plt(l, s)
+	if !l.pie || sym_fixed(s) || (s.state == SYM_UNDEFINED && !sym_outside(l, s)):
+		ret
+	if (p.flags & SHF_WRITE) == 0:
+		link_error(l, piece_place(l, p), "an address in memory that is only read (compile it with -fPIC): ", s.name)
+		ret
+	let fix = Fix{piece: p, at: r.at, kind: R_X86_64_RELATIVE, sym: null, target: s, addend: r.addend}
+	if sym_outside(l, s):
+		s.dynamic = 1
+		fix.kind = R_X86_64_64
+		fix.sym = s
+		fix.target = null
+	vec_push(&l.fixes, &fix)
+	ret
+
+# need_near is what a distance to s asks for: a PLT entry for a function outside, a copy of data outside.
+pub F need_near(l: *Linker, p: *LinkPiece, s: *Sym, call: bool):
+	if sym_is_chooser(s):
+		need_plt(l, s)
+		ret
+	if s.state == SYM_UNDEFINED && call && sym_outside(l, s):
+		need_plt(l, s)
+		ret
+	if s.state != SYM_SHARED:
+		ret
+	if s.kind == STT_TLS:
+		link_error(l, piece_place(l, p), "a plain address of the thread-local ", s.name)
+	elif call || s.kind == STT_FUNC || s.kind == STT_NOTYPE:
+		need_plt(l, s)
+		if !call:
+			s.pinned = true
+	else:
+		need_copy(l, s, piece_place(l, p))
+	ret
+
+# scan_piece goes through the relocations of an input's piece that is in memory at run time.
+pub F scan_piece(l: *Linker, p: *LinkPiece):
+	let r = zero(Rela)
+	let i: isize = 0
+	while i < p.rela_count:
+		if !rela_at(p, i, &r):
+			link_error(l, piece_place(l, p), "broken relocations", "")
+			ret
+		i = i + 1
+		if !l.pie && !l.bare && (r.kind == R_X86_64_TLSGD || r.kind == R_X86_64_TLSLD):
+			if tls_call(p, &r, i) == 0:
+				link_error(l, piece_place(l, p), "a call of __tls_get_addr that is not linked: ", r.sym.name)
+			# The call's own relocation goes with it.
+			i = i + 1
+			continue
+		if !rela_known(r.kind):
+			link_error(l, piece_place(l, p), str_cat(l.mem, "a relocation that is not linked, number ", itoa(l.mem, r.kind)), "")
+			continue
+		scan_rela(l, p, &r)
+	ret
+
+pub F scan_rela(l: *Linker, p: *LinkPiece, r: *Rela):
+	let kind = r.kind
+	let s = r.sym
+	if kind == R_X86_64_NONE || kind == R_X86_64_TLSDESC_CALL || kind == R_X86_64_SIZE32 || kind == R_X86_64_SIZE64:
+		ret
+	if s.piece != null && s.piece.discarded && s.piece.size != 0:
+		if !p.frame:
+			link_error(l, piece_place(l, p), "it refers to a section that another file's group replaced: ", s.piece.name)
+		ret
+	if s.state == SYM_UNDEFINED && s.wanted && str_eq(s.name, "__tls_get_addr"):
+		link_error(l, piece_place(l, p), "undefined symbol ", s.name)
+		ret
+	let threads = kind == R_X86_64_TLSGD || kind == R_X86_64_TLSLD || kind == R_X86_64_DTPOFF32 || kind == R_X86_64_DTPOFF64 || kind == R_X86_64_GOTTPOFF || kind == R_X86_64_TPOFF32 || kind == R_X86_64_TPOFF64 || kind == R_X86_64_GOTPC32_TLSDESC
+	if threads && l.bare:
+		link_error(l, piece_place(l, p), "thread-local data needs a C library: ", s.name)
+		ret
+	if kind == R_X86_64_64:
+		need_absolute(l, p, r)
+	elif kind == R_X86_64_32 || kind == R_X86_64_32S || kind == R_X86_64_16 || kind == R_X86_64_8:
+		if sym_is_chooser(s):
+			need_plt(l, s)
+		if l.pie && !sym_fixed(s) && s.state != SYM_UNDEFINED:
+			link_error(l, piece_place(l, p), "an address of 32 bits (compile it with -fPIE): ", s.name)
+	elif kind == R_X86_64_PLT32:
+		need_near(l, p, s, true)
+	elif kind == R_X86_64_PC32 || kind == R_X86_64_PC64 || kind == R_X86_64_PC16 || kind == R_X86_64_PC8:
+		need_near(l, p, s, kind == R_X86_64_PC32 && is_branch(p.bytes, r.at))
+	elif kind == R_X86_64_GOTPCREL || kind == R_X86_64_GOTPCRELX || kind == R_X86_64_REX_GOTPCRELX || kind == R_X86_64_GOTPCREL64:
+		if !got_direct(s, kind, p.bytes, r.at):
+			need_got(l, s)
+	elif kind == R_X86_64_GOTOFF64:
+		if s.state == SYM_SHARED:
+			link_error(l, piece_place(l, p), "a place of its own is outside the executable: ", s.name)
+	elif kind == R_X86_64_TLSGD:
+		if s.tls_pair == 0:
+			s.tls_pair = got_add(l, GOT_PAIR, s)
+	elif kind == R_X86_64_TLSLD:
+		if l.module_got == 0:
+			l.module_got = got_add(l, GOT_MODULE, null)
+	elif kind == R_X86_64_GOTTPOFF:
+		if s.tls_got == 0:
+			s.tls_got = got_add(l, GOT_THREAD, s)
+	elif !l.pie && kind == R_X86_64_GOTPC32_TLSDESC:
+		if s.state != SYM_DEFINED || !is_descriptor_load(p.bytes, r.at):
+			link_error(l, piece_place(l, p), "a thread-local descriptor that is not linked: ", s.name)
+	elif kind == R_X86_64_GOTPC32_TLSDESC:
+		if s.tls_desc == 0:
+			s.tls_desc = got_add(l, GOT_DESCRIPTOR, s)
+	elif kind == R_X86_64_TPOFF32 || kind == R_X86_64_TPOFF64 || kind == R_X86_64_DTPOFF32 || kind == R_X86_64_DTPOFF64:
+		if s.state != SYM_DEFINED && (l.pie || s.wanted):
+			link_error(l, piece_place(l, p), "thread-local data that is not in the executable: ", s.name)
+	ret
+
+# link_scan goes through every relocation; then it makes the fixes of the GOT's entries.
+pub F link_scan(l: *Linker):
+	let i: isize = 0
+	while i < l.files.len:
+		let file = l.files.data[i]
+		i = i + 1
+		if file == l.own_file:
+			scan_own(l)
+			continue
+		let k: isize = 0
+		while k < file.pieces.len:
+			let p = file.pieces.data[k]
+			k = k + 1
+			if p != null && !p.discarded && (p.flags & SHF_ALLOC) != 0:
+				scan_piece(l, p)
+	if l.got_size == 0:
+		l.got_size = 8
+	l.got_piece = piece_made(l, ".got", 1, SHF_ALLOC | SHF_WRITE, 8, l.got_size)
+	i = 0
+	while i < l.got.len:
+		scan_got(l, &l.got.data[i])
+		i = i + 1
+	ret
+
+# link_choosers makes the table of a static executable (.rela.iplt), from which the start of the C library calls the
+# functions that choose another (ifunc) and fills the slots of the GOT.
+pub F link_choosers(l: *Linker):
+	if l.pie || l.fixes.len == 0:
+		ret
+	l.chooser_piece = piece_made(l, ".rela.iplt", 4, SHF_ALLOC, 8, cvt(u64, l.fixes.len) * 24)
+	l.chooser_piece.out.entsize = 24
+	ret
+
+# scan_own does the same for the open fields of the compiler's program: a call or a jump, the load of an address from
+# the GOT, or the distance to something of its own.
+pub F scan_own(l: *Linker):
+	let i: isize = 0
+	while i < l.own.relocs.len:
+		let reloc = &l.own.relocs.data[i]
+		i = i + 1
+		let s = own_field(l, reloc).sym
+		if s == null:
+			continue
+		if reloc.kind == RELOC_GOTPCRELX:
+			if s.state != SYM_DEFINED || sym_is_chooser(s) || sym_fixed(s):
+				need_got(l, s)
+		else:
+			need_near(l, l.own_file.pieces.data[OWN_TEXT - 1], s, reloc.kind == RELOC_PLT32)
+	ret
+
+pub F scan_got(l: *Linker, g: *GotEntry):
+	let s = g.sym
+	let fix = Fix{piece: l.got_piece, at: g.at, kind: 0, sym: null, target: null, addend: 0}
+	let outside = s != null && sym_outside(l, s)
+	if g.kind == GOT_ADDRESS:
+		if outside:
+			fix.kind = R_X86_64_GLOB_DAT
+		elif s.state == SYM_DEFINED && !sym_fixed(s) && l.pie:
+			fix.kind = R_X86_64_RELATIVE
+			fix.target = s
+	elif g.kind == GOT_CALL:
+		if outside:
+			fix.kind = R_X86_64_JUMP_SLOT
+		elif sym_is_chooser(s):
+			fix.kind = R_X86_64_IRELATIVE
+			fix.target = s
+			if l.bare:
+				link_error(l, s.file.name, "a function chosen at the start (ifunc) needs a C library: ", s.name)
+	elif g.kind == GOT_THREAD:
+		if outside:
+			fix.kind = R_X86_64_TPOFF64
+	elif g.kind == GOT_PAIR:
+		if outside:
+			let second = fix
+			second.kind = R_X86_64_DTPOFF64
+			second.at = g.at + 8
+			second.sym = s
+			vec_push(&l.fixes, &second)
+			fix.kind = R_X86_64_DTPMOD64
+	elif g.kind == GOT_DESCRIPTOR:
+		fix.kind = R_X86_64_TLSDESC
+		fix.target = s
+	if fix.kind == 0:
+		ret
+	if outside:
+		fix.sym = s
+		fix.target = null
+		s.dynamic = 1
+	vec_push(&l.fixes, &fix)
+	ret
+
+# piece_made is a piece the linker writes itself, in the section of its name; it is placed with the inputs' ones.
+pub F piece_made(l: *Linker, name: Str, kind: u64, flags: u64, align: u64, size: u64) -> *LinkPiece:
+	let p = piece_new(l, l.files.data[0], name, kind, flags, align, size)
+	p.made = arena_alloc(l.mem, size + 1)
+	p.bytes = p.made
+	section_add(l, name, p)
+	ret p

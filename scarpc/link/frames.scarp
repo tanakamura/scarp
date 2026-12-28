@@ -1,0 +1,182 @@
+unit
+
+# .eh_frame: the records (CIE and FDE) of the inputs, less those of functions that are not linked, and the table that
+# finds the record of an address (.eh_frame_hdr).
+
+# Frame is a record: size bytes at in piece, at out in the output. An FDE has the index of its CIE in cie (a CIE -1),
+# and from is its first relocation. It is linked when live.
+pub R Frame:
+	piece: *LinkPiece
+	at: u64
+	size: u64
+	out: u64
+	cie: isize
+	from: isize
+	live: bool
+
+pub F read_u32(p: *const u8, at: u64) -> u64:
+	ret cvt(u64, *ptrcast(*const u32, offset(p, cvt(isize, at))))
+
+# link_frames splits the .eh_frame of the inputs into records and gives them their places.
+pub F link_frames(l: *Linker):
+	let i: isize = 0
+	while i < l.files.len:
+		let file = l.files.data[i]
+		i = i + 1
+		let k: isize = 0
+		while k < file.pieces.len:
+			let p = file.pieces.data[k]
+			k = k + 1
+			if p != null && p.frame && !p.discarded && p.bytes != null:
+				# The number of its first record, until that has its place.
+				p.at = cvt(u64, l.frames.len)
+				if !frames_of(l, p):
+					link_error(l, piece_place(l, p), "broken records", "")
+	let size: u64 = 0
+	i = 0
+	while i < l.frames.len:
+		let f = &l.frames.data[i]
+		i = i + 1
+		f.out = size
+		if f.live:
+			size = size + f.size
+			if f.cie >= 0:
+				l.frame_count = l.frame_count + 1
+	if size == 0:
+		ret
+	# The records end with a length of zero.
+	l.frame_piece = piece_made(l, ".eh_frame", 1, SHF_ALLOC, 8, size + 4)
+	l.frame_table = piece_made(l, ".eh_frame_hdr", 1, SHF_ALLOC, 4, 12 + cvt(u64, l.frame_count) * 8)
+	# GCC's crtbeginT.o names the beginning of the records by its own .eh_frame, which is empty.
+	i = 0
+	while i < l.files.len:
+		let file = l.files.data[i]
+		i = i + 1
+		let k: isize = 0
+		while k < file.pieces.len:
+			let p = file.pieces.data[k]
+			k = k + 1
+			if p == null || !p.frame || p.discarded || p.bytes == null:
+				continue
+			p.out = l.frame_piece.out
+			if p.at < cvt(u64, l.frames.len):
+				p.at = (l.frames.data[cvt(isize, p.at)]).out
+			else:
+				p.at = size
+	ret
+
+pub F frames_of(l: *Linker, p: *LinkPiece) -> bool:
+	let first = l.frames.len
+	let r = zero(Rela)
+	let next: isize = 0
+	let at: u64 = 0
+	while at + 4 <= p.size:
+		let length = read_u32(p.bytes, at)
+		if length == 0:
+			at = at + 4
+			continue
+		if length == 4294967295 || length < 4 || p.size - at - 4 < length:
+			ret false
+		let f = Frame{piece: p, at: at, size: length + 4, out: 0, cie: -1, from: 0, live: false}
+		# The relocations are in the order of their places.
+		while next < p.rela_count:
+			if !rela_at(p, next, &r):
+				ret false
+			if r.at >= at:
+				break
+			next = next + 1
+		f.from = next
+		let back = read_u32(p.bytes, at + 4)
+		if back != 0:
+			if back > at + 4:
+				ret false
+			let k = l.frames.len - 1
+			while k >= first && (l.frames.data[k]).at != at + 4 - back:
+				k = k - 1
+			if k < first:
+				ret false
+			f.cie = k
+			if next < p.rela_count && r.at == at + 8:
+				let target = r.sym.piece
+				f.live = target != null && !target.discarded
+			if f.live:
+				(l.frames.data[k]).live = true
+		vec_push(&l.frames, &f)
+		at = at + f.size
+	ret at == p.size
+
+# AddressPair is an entry of the table: the address of a function and that of its record.
+pub R AddressPair:
+	address: u64
+	record: u64
+
+# write_frames writes the records and the table, sorted by address.
+pub F write_frames(l: *Linker):
+	if l.frame_piece == null:
+		ret
+	let to = l.frame_piece.made
+	let base = piece_address(l.frame_piece)
+	let pairs: Vec[AddressPair] = vec_new(l.mem, cvt(isize, sizeof(AddressPair)))
+	let r = zero(Rela)
+	let i: isize = 0
+	while i < l.frames.len:
+		let f = &l.frames.data[i]
+		i = i + 1
+		if !f.live:
+			continue
+		memcpy(offset(to, cvt(isize, f.out)), offset(f.piece.bytes, cvt(isize, f.at)), f.size)
+		if f.cie >= 0:
+			put_u32(offset(to, cvt(isize, f.out + 4)), cvt(u32, f.out + 4 - (l.frames.data[f.cie]).out))
+		let k = f.from
+		while k < f.piece.rela_count && rela_at(f.piece, k, &r) && r.at < f.at + f.size:
+			k = k + 1
+			if r.at < f.at:
+				link_error(l, piece_place(l, f.piece), "its relocations are not in order", "")
+				ret
+			let place = f.out + (r.at - f.at)
+			if f.cie >= 0 && r.at == f.at + 8:
+				let pair = AddressPair{address: sym_address(l, r.sym) + cvt(u64, r.addend), record: base + f.out}
+				vec_push(&pairs, &pair)
+			apply_rela(l, f.piece, &r, offset(to, cvt(isize, place)), base + place)
+	let table = l.frame_table.made
+	let start = piece_address(l.frame_table)
+	put_u32(table, 990059265)
+	put_u32(offset(table, 4), cvt(u32, base - (start + 4)))
+	put_u32(offset(table, 8), cvt(u32, pairs.len))
+	pairs_sort(l.mem, &pairs)
+	i = 0
+	while i < pairs.len:
+		put_u32(offset(table, 12 + i * 8), cvt(u32, (pairs.data[i]).address - start))
+		put_u32(offset(table, 16 + i * 8), cvt(u32, (pairs.data[i]).record - start))
+		i = i + 1
+	ret
+
+# pairs_sort sorts by address, stably, merging runs of doubling length.
+pub F pairs_sort(mem: *Arena, v: *Vec[AddressPair]):
+	let n = v.len
+	let from = v.data
+	let to = ptrcast(*AddressPair, arena_alloc(mem, cvt(usize, n + 1) * sizeof(AddressPair)))
+	let run: isize = 1
+	while run < n:
+		let start: isize = 0
+		while start < n:
+			let middle = imin(start + run, n)
+			let end = imin(start + 2 * run, n)
+			let a = start
+			let b = middle
+			let k = start
+			while k < end:
+				if a < middle && (b >= end || (*offset(from, a)).address <= (*offset(from, b)).address):
+					*offset(to, k) = *offset(from, a)
+					a = a + 1
+				else:
+					*offset(to, k) = *offset(from, b)
+					b = b + 1
+				k = k + 1
+			start = end
+		let swap = from
+		from = to
+		to = swap
+		run = run * 2
+	v.data = from
+	ret

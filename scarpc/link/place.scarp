@@ -1,0 +1,303 @@
+unit
+
+# The sections of an executable and their addresses.
+
+# OutSection is a section of the output: its pieces, in order, and where it goes. rank orders the sections: those that
+# are only read, the code, the ones the dynamic linker writes before they are protected, the data, .bss, and what is
+# not in memory. link and info are of its header.
+pub R OutSection:
+	name: Str
+	kind: u64
+	flags: u64
+	align: u64
+	size: u64
+	rank: isize
+	pieces: Vec[*LinkPiece]
+	address: u64
+	at: u64
+	index: isize
+	link: Str
+	info: u64
+	entsize: u64
+
+pub C RANK_READ: isize = 0
+pub C RANK_CODE: isize = 100
+pub C RANK_GUARDED: isize = 200
+pub C RANK_DATA: isize = 300
+pub C RANK_NONE: isize = 400
+pub C PAGE: u64 = 4096
+
+# output_name is the section of the output that an input's section goes to: .text.f goes to .text.
+pub F output_name(name: Str) -> Str:
+	if str_eq(name, ".data.rel.ro") || str_has_prefix(name, ".data.rel.ro."):
+		ret ".data.rel.ro"
+	let i: isize = 0
+	while i < 10:
+		let base = output_base(i)
+		i = i + 1
+		if str_has_prefix(name, base) && slen(name) > slen(base) && name[base.len] == 46:
+			ret base
+	ret name
+
+pub F output_base(i: isize) -> Str:
+	if i == 0:
+		ret ".text"
+	if i == 1:
+		ret ".rodata"
+	if i == 2:
+		ret ".data"
+	if i == 3:
+		ret ".bss"
+	if i == 4:
+		ret ".tdata"
+	if i == 5:
+		ret ".tbss"
+	if i == 6:
+		ret ".init_array"
+	if i == 7:
+		ret ".fini_array"
+	if i == 8:
+		ret ".gcc_except_table"
+	ret ".preinit_array"
+
+# section_rank places a section by its name, or else by its flags.
+pub F section_rank(l: *Linker, s: *OutSection) -> isize:
+	let name = s.name
+	if (s.flags & SHF_ALLOC) == 0:
+		ret RANK_NONE
+	if (s.flags & SHF_EXECINSTR) != 0:
+		if str_eq(name, ".init"):
+			ret RANK_CODE
+		if str_eq(name, ".plt"):
+			ret RANK_CODE + 1
+		if str_eq(name, ".fini"):
+			ret RANK_CODE + 4
+		if str_eq(name, ".text"):
+			ret RANK_CODE + 2
+		ret RANK_CODE + 3
+	if (s.flags & SHF_WRITE) == 0:
+		if str_eq(name, ".interp"):
+			ret RANK_READ
+		if s.kind == 7:
+			ret RANK_READ + 1
+		if str_eq(name, ".gnu.hash"):
+			ret RANK_READ + 2
+		if str_eq(name, ".dynsym"):
+			ret RANK_READ + 3
+		if str_eq(name, ".dynstr"):
+			ret RANK_READ + 4
+		if str_eq(name, ".gnu.version"):
+			ret RANK_READ + 5
+		if str_eq(name, ".gnu.version_r"):
+			ret RANK_READ + 6
+		if str_eq(name, ".rela.dyn") || str_eq(name, ".rela.iplt"):
+			ret RANK_READ + 7
+		if str_eq(name, ".eh_frame_hdr"):
+			ret RANK_READ + 10
+		if str_eq(name, ".eh_frame"):
+			ret RANK_READ + 11
+		ret RANK_READ + 8
+	if (s.flags & SHF_TLS) != 0:
+		if s.kind == 8:
+			ret RANK_GUARDED + 1
+		ret RANK_GUARDED
+	if str_eq(name, ".preinit_array"):
+		ret RANK_GUARDED + 2
+	if str_eq(name, ".init_array"):
+		ret RANK_GUARDED + 3
+	if str_eq(name, ".fini_array"):
+		ret RANK_GUARDED + 4
+	if str_eq(name, ".data.rel.ro"):
+		ret RANK_GUARDED + 5
+	if str_eq(name, ".dynamic"):
+		ret RANK_GUARDED + 6
+	if str_eq(name, ".got"):
+		ret RANK_GUARDED + 7
+	if s.kind == 8:
+		ret RANK_DATA + 9
+	if str_eq(name, ".data"):
+		ret RANK_DATA
+	ret RANK_DATA + 1
+
+# section_add gives a piece to the section called name of the output.
+pub F section_add(l: *Linker, name: Str, p: *LinkPiece):
+	let s: *OutSection = null
+	let found = table_get_str(&l.by_name, name)
+	if found != null:
+		s = *ptrcast(**OutSection, found)
+	else:
+		s = ptrcast(*OutSection, arena_alloc(l.mem, sizeof(OutSection)))
+		s.name = name
+		s.kind = p.kind
+		s.align = 1
+		s.pieces = vec_new(l.mem, 8)
+		table_put_str(&l.by_name, name, ptrcast(*u8, &s))
+		vec_push(&l.sections, &s)
+	if s.kind == 8 && p.kind != 8:
+		s.kind = p.kind
+	s.flags = s.flags | (p.flags & (SHF_ALLOC | SHF_WRITE | SHF_EXECINSTR | SHF_TLS))
+	if (s.flags & SHF_TLS) != (p.flags & SHF_TLS) || (s.flags & SHF_ALLOC) != (p.flags & SHF_ALLOC):
+		link_error(l, piece_place(l, p), "sections of one name but of different kinds of memory", "")
+	if (s.flags & (SHF_WRITE | SHF_EXECINSTR)) == (SHF_WRITE | SHF_EXECINSTR):
+		link_error(l, piece_place(l, p), "memory that is both written and run", "")
+	if p.align > s.align:
+		s.align = p.align
+	p.out = s
+	vec_push(&s.pieces, &p)
+	ret
+
+pub F section_find(l: *Linker, name: Str) -> *OutSection:
+	let found = table_get_str(&l.by_name, name)
+	if found == null:
+		ret null
+	ret *ptrcast(**OutSection, found)
+
+# array_priority is the priority of a piece of .init_array.N or .fini_array.N; those without come last.
+pub F array_priority(p: *LinkPiece) -> isize:
+	let dot = str_last_index_byte(p.name, 46)
+	if dot <= 0:
+		ret 1000000
+	let value: isize = 0
+	let i = cvt(usize, dot + 1)
+	while i < p.name.len:
+		if p.name[i] < 48 || p.name[i] > 57:
+			ret 1000000
+		value = value * 10 + cvt(isize, p.name[i]) - 48
+		i = i + 1
+	ret value
+
+pub F sort_arrays(s: *OutSection):
+	let i: isize = 1
+	while i < s.pieces.len:
+		let p = s.pieces.data[i]
+		let k = i
+		while k > 0 && array_priority(s.pieces.data[k - 1]) > array_priority(p):
+			s.pieces.data[k] = s.pieces.data[k - 1]
+			k = k - 1
+		s.pieces.data[k] = p
+		i = i + 1
+	ret
+
+pub F align_up(value: u64, align: u64) -> u64:
+	ret (value + align - 1) & ~(align - 1)
+
+# link_sections gives every piece of the inputs its section, sorts the sections and gives the pieces their places in
+# them.
+pub F link_sections(l: *Linker):
+	let i: isize = 0
+	while i < l.files.len:
+		let file = l.files.data[i]
+		i = i + 1
+		let k: isize = 0
+		while k < file.pieces.len:
+			let p = file.pieces.data[k]
+			k = k + 1
+			if p == null || p.discarded || p.frame || p.out != null:
+				continue
+			section_add(l, output_name(p.name), p)
+	i = 0
+	while i < l.sections.len:
+		let s = l.sections.data[i]
+		s.rank = section_rank(l, s)
+		if str_eq(s.name, ".init_array") || str_eq(s.name, ".fini_array"):
+			sort_arrays(s)
+		s.size = 0
+		let k: isize = 0
+		while k < s.pieces.len:
+			let p = s.pieces.data[k]
+			k = k + 1
+			p.at = align_up(s.size, p.align)
+			s.size = p.at + p.size
+		# A stable insertion by rank.
+		let at = i
+		while at > 0 && l.sections.data[at - 1].rank > s.rank:
+			l.sections.data[at] = l.sections.data[at - 1]
+			at = at - 1
+		l.sections.data[at] = s
+		i = i + 1
+	i = 0
+	while i < l.sections.len:
+		l.sections.data[i].index = i + 1
+		i = i + 1
+	ret
+
+# link_place gives the sections their addresses, after headers bytes at the start of the image. The place in the file
+# is the address less the base, up to .bss. Each kind of memory begins on its own page, and so does .data.
+pub F link_place(l: *Linker, headers: u64):
+	let here = l.base + headers
+	let group: isize = 0
+	let i: isize = 0
+	while i < l.sections.len:
+		if (l.sections.data[i].flags & SHF_TLS) != 0 && l.sections.data[i].align > l.tls_align:
+			l.tls_align = l.sections.data[i].align
+		i = i + 1
+	i = 0
+	while i < l.sections.len:
+		let s = l.sections.data[i]
+		i = i + 1
+		if s.rank >= RANK_NONE:
+			break
+		if s.rank / 100 != group:
+			group = s.rank / 100
+			here = align_up(here, PAGE)
+		if (s.flags & SHF_TLS) != 0 && l.tls_end == 0:
+			# The threads' copies are aligned for all of it, .tbss too.
+			here = align_up(here, l.tls_align)
+		s.address = align_up(here, s.align)
+		s.at = s.address - l.base
+		if (s.flags & SHF_TLS) != 0:
+			if l.tls_end == 0:
+				l.tls_start = s.address
+			l.tls_end = s.address + s.size
+			# .tbss is only in each thread's copy.
+			if s.kind == 8:
+				continue
+		here = s.address + s.size
+		if s.kind != 8:
+			l.file_end = here - l.base
+	l.image_end = here
+	link_provided(l)
+	ret
+
+# link_provided gives the linker's own names their values.
+pub F link_provided(l: *Linker):
+	let i: isize = 0
+	while i < l.symbols.len:
+		let s = l.symbols.data[i]
+		i = i + 1
+		if s.provided == 0:
+			continue
+		s.value = l.base
+		if s.provided == PROVIDE_IMAGE_END:
+			s.value = l.image_end
+		elif s.provided == PROVIDE_DATA_END:
+			s.value = l.base + l.file_end
+		elif s.provided == PROVIDE_TEXT_END:
+			let text = section_find(l, ".text")
+			if text != null:
+				s.value = text.address + text.size
+		elif s.provided == PROVIDE_START || s.provided == PROVIDE_END:
+			let section = section_find(l, s.want_version)
+			if section != null:
+				s.value = section.address
+				if s.provided == PROVIDE_END:
+					s.value = section.address + section.size
+	ret
+
+pub F piece_address(p: *LinkPiece) -> u64:
+	ret p.out.address + p.at
+
+pub F plt_address(l: *Linker, s: *Sym) -> u64:
+	ret piece_address(l.plt_piece) + cvt(u64, s.plt - 1) * 16
+
+# sym_address is the address of s in the image: 0 for one outside it.
+pub F sym_address(l: *Linker, s: *Sym) -> u64:
+	if s.plt != 0 && (s.pinned || sym_is_chooser(s)):
+		ret plt_address(l, s)
+	if s.state != SYM_DEFINED:
+		ret 0
+	if s.piece == null:
+		ret s.value
+	if s.piece.out == null:
+		ret 0
+	ret piece_address(s.piece) + s.value

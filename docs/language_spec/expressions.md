@@ -37,7 +37,7 @@ or wider ([operators](operators.md)). No other implicit numeric conversion exist
 Tags: expression, integer, operator, cvt, shift, trap
 
 **Syntax and Types**: [operators](operators.md#整数). Operands must agree in signedness;
-the operation runs in `usize`/`isize` (64 bits on x86-64) or the wider operand type.
+the operation runs in `usize`/`isize` (64 bits on x86-64 and wasm64, 32 on wasm32) or the wider operand type.
 
 **Semantics**
 

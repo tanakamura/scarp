@@ -4,12 +4,6 @@ unit
 # Byte sequences of the Go code ([]byte literals) are
 # Str values whose bytes are the sequence; a single byte of a computed value is a u8.
 
-# The kinds of a relocation: a distance to the target (PC32), to its PLT entry (PLT32, a call or jump to a symbol the
-# object does not define), or to its GOT entry (REX_GOTPCRELX, the mov of such a symbol's address).
-pub C RELOC_PC32: isize = 0
-pub C RELOC_PLT32: isize = 1
-pub C RELOC_GOTPCRELX: isize = 2
-
 # EncodedField is a 4-byte relative field in the instruction bytes that refers to target.
 pub R EncodedField:
 	at: isize
@@ -20,19 +14,6 @@ pub R EncodedField:
 pub R Encoder:
 	code: Buf
 	fields: Vec[EncodedField]
-
-# Relocation is a field of an instruction that stays open after the layout. Of a fragment's field
-# (fragment_targets), callee is 1 + the index of the function whose fragment defines the target, string 1 + the
-# index of the fragment's own string it aims at (0: neither); place_program gives such a string's field rodata, 1 +
-# the string's offset in .rodata.
-pub R Relocation:
-	at: isize
-	target: Str
-	kind: isize
-	distance: isize
-	callee: isize
-	string: isize
-	rodata: isize
 
 pub F encoder_new(mem: *Arena) -> Encoder:
 	ret Encoder{code: buf_new(mem), fields: vec_new(mem, cvt(isize, sizeof(EncodedField)))}

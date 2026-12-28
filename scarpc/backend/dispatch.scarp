@@ -1,0 +1,74 @@
+unit
+
+# The backend of the program's target: every call from the shared parts of the compiler to one architecture's code goes
+# through here. A new architecture adds its case to each function.
+
+# backend_abi is the placement of the arguments and the result of the function type ft (abi.scarp of the IR).
+pub F backend_abi(mem: *Arena, target: *Target, ft: *Type) -> *AbiPlan:
+	if target.arch == ARCH_WASM:
+		ret wasm_abi(mem, target, ft)
+	ret x86_abi(mem, ft)
+
+# backend_start prepares the generation of the program p, on one thread, before any function's: what every function
+# reads.
+pub F backend_start(p: *VProgram):
+	if p.target.arch == ARCH_X86_64:
+		x86_start()
+	p.defined = vdefined_symbols(p)
+	ret
+
+# backend_state makes the backend's own state of the context w (VProgram.backend): x86-64's lists of instructions.
+pub F backend_state(mem: *Arena, w: *VProgram) -> *void:
+	if w.target.arch == ARCH_X86_64:
+		ret ptrcast(*void, x86_state_new(mem))
+	ret null
+
+# backend_function makes the code of function, whose optimized IR is ir, into the fragment out.
+pub F backend_function(w: *VProgram, function: *VFunction, ir: *IrFunc, out: *CodeFragment):
+	if w.target.arch == ARCH_WASM:
+		wasm_function(w, function, ir, out)
+		ret
+	x86_function(w, function, ir, out)
+	ret
+
+# backend_view_free gives back what a fragment's text view holds on the heap.
+pub F backend_view_free(p: *VProgram, f: *CodeFragment):
+	if f.view != null && p.target.arch == ARCH_X86_64:
+		x86_view_free(f)
+	ret
+
+# backend_merge joins the fragments of the functions into the program's output, kept in p.
+pub F backend_merge(p: *VProgram, fragments: *CodeFragment):
+	if p.target.arch == ARCH_WASM:
+		wasm_merge(p, fragments)
+		ret
+	x86_merge(p, fragments)
+	ret
+
+# backend_object is the object file of the merged program: an ELF or a WebAssembly relocatable.
+pub F backend_object(p: *VProgram) -> Buf:
+	if p.target.arch == ARCH_WASM:
+		ret wasm_object(p)
+	ret x86_object(p)
+
+# backend_assembly is the assembly text of the merged program, made with the text view.
+pub F backend_assembly(p: *VProgram) -> Buf:
+	if p.target.arch == ARCH_WASM:
+		ret wasm_assembly(p)
+	ret x86_assembly(p)
+
+# backend_verify_debug checks the debug view of the merged program, on a target that has one (Target.debug_view).
+pub F backend_verify_debug(p: *VProgram) -> Err:
+	if p.target.arch == ARCH_X86_64:
+		ret x86_verify_debug(p)
+	ret err_none()
+
+# backend_link links the merged program p (null: none) and the inputs of o into an executable, on a target whose
+# executables are ELF files (Target.links). start asks for a start without a C library.
+pub F backend_link(mem: *Arena, p: *VProgram, o: *LinkOptions, start: bool, out: *Buf, map: *Buf) -> Err:
+	if start:
+		o.start = x86_start_code(mem)
+	let own: *OwnCode = null
+	if p != null:
+		own = x86_of(p).own
+	ret link_executable(mem, own, o, out, map)

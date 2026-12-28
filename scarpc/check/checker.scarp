@@ -394,7 +394,7 @@ pub F vcheck_expr_core(fc: *VCheckContext, e: AstExpr, want: *Type, out: **Node)
 					*out = null
 					ret vf_fail(context, token, 501, "a generic function has no single type; call it [SPEC-types-generics]")
 				vfate(fc.program, place, fate_folded())
-				let pointer = vpointer(fc.program.lasting, owner, place_type.target.target, token)
+				let pointer = vpointer(fc.program, owner, place_type.target.target, token)
 				let fnode = vnode_struct(fc, NODE_FUNCTION_ADDRESS, pointer, token)
 				as_function(fnode).function = as_function(place).function
 				*out = fnode
@@ -407,7 +407,7 @@ pub F vcheck_expr_core(fc: *VCheckContext, e: AstExpr, want: *Type, out: **Node)
 			if viewed.kind != TYPE_STORAGE:
 				*out = null
 				ret vd_constraint(context, token, "storage", place_type, "SPEC-values-access")
-			let anode = vnode_struct(fc, NODE_ADDRESS, vpointer(fc.program.lasting, owner, viewed.target, token), token)
+			let anode = vnode_struct(fc, NODE_ADDRESS, vpointer(fc.program, owner, viewed.target, token), token)
 			as_unary(anode).value = place
 			*out = anode
 			ret err_none()
@@ -685,7 +685,7 @@ pub F vcheck_measure(fc: *VCheckContext, syntax: AstType, token: *Token, align: 
 	if err_is(e2):
 		*out = null
 		ret e2
-	let node = vnode_struct(fc, NODE_LITERAL, vprim(context, TYPE_U64), token)
+	let node = vnode_struct(fc, NODE_LITERAL, vprim(context, usize_kind(context)), token)
 	as_literal(node).bits = cvt(u64, measured.size)
 	if align:
 		as_literal(node).bits = cvt(u64, measured.alignment)
@@ -724,6 +724,9 @@ pub F vcheck_call(fc: *VCheckContext, e: *Call, want: *Type, out: **Node) -> Err
 		*out = null
 		ret vd_constraint(context, token, "callable function reference", target.type_ref, "SPEC-call-evaluation")
 	let call_type = callee.target
+	if call_type.attributes & 2 != 0 && !context.target.returns_twice:
+		*out = null
+		ret vf_fail(context, e.token, 501, str_cat3(context.lasting, "a call that returns twice has no code on ", context.target.name, " [SPEC-attribute-returns-twice]"))
 	let variadic = call_type.attributes & FN_VARIADIC != 0
 	if e.args.len < call_type.parameters.len || (!variadic && e.args.len != call_type.parameters.len):
 		*out = null
@@ -792,7 +795,7 @@ pub F vcheck_call(fc: *VCheckContext, e: *Call, want: *Type, out: **Node) -> Err
 			vec_push(&as_call(node).arguments, &further_node)
 			vec_push(&further, &further_type)
 			k = k + 1
-		as_call(node).function_type = vcall_signature(fc.program.lasting, call_type, &further)
+		as_call(node).function_type = vcall_signature(fc.program, call_type, &further)
 	if e.inline:
 		ret vexpand_inline(fc, node, token, out)
 	*out = node
@@ -800,8 +803,8 @@ pub F vcheck_call(fc: *VCheckContext, e: *Call, want: *Type, out: **Node) -> Err
 
 # vcall_signature is the function type of one call with ...: the fixed parameters, then the types of the further
 # arguments as they are passed (SPEC-call-variadic). The attributes, the variadic one among them, are the callee's.
-pub F vcall_signature(mem: *Arena, call_type: *Type, further: *Vec[*Type]) -> *Type:
-	let ty = vtype_new(mem, TYPE_FUNCTION, "", call_type.owner, call_type.token)
+pub F vcall_signature(context: *VProgram, call_type: *Type, further: *Vec[*Type]) -> *Type:
+	let ty = vtype_new(context.lasting, TYPE_FUNCTION, "", call_type.owner, call_type.token)
 	ty.attributes = call_type.attributes
 	ty.result = call_type.result
 	let i: isize = 0
@@ -816,8 +819,9 @@ pub F vcall_signature(mem: *Arena, call_type: *Type, further: *Vec[*Type]) -> *T
 		i = i + 1
 	ty.canonical = ty
 	ty.resolve_state = 2
-	ty.size = 8
-	ty.alignment = 8
+	ty.size = context.target.pointer_size
+	ty.alignment = context.target.pointer_size
+	ty.further = further.len
 	ty.layout_state = 2
 	ret ty
 
@@ -1170,7 +1174,7 @@ pub F vcheck_slice_literal(fc: *VCheckContext, e: *SliceLit, out: **Node) -> Err
 			ret e5
 		let product = cvt(u64, e.elems.len) * cvt(u64, plain.size)
 		let high = mul_high(cvt(u64, e.elems.len), cvt(u64, plain.size))
-		if high != 0 || product > 9223372036854775807:
+		if high != 0 || product > context.target.max_object:
 			*out = null
 			ret vf_fail(context, token, 205, "slice literal backing exceeds usize [SPEC-types-layout, SPEC-aggregate-array-literals]")
 		let e6 = vlayout_align(context, cvt(isize, product), 16, token, &backing)
@@ -1347,7 +1351,7 @@ pub F vcheck_variant(fc: *VCheckContext, ty_in: *Type, variant: *VField, args: V
 	let node2 = vnode_struct(fc, NODE_RECORD, ty, token)
 	let tag: *Node = null
 	let tag_v = i128_from_i64(cvt(i64, variant.tag))
-	let e4 = vint_literal(fc, token, tag_v, vprim(context, TYPE_U64), &tag)
+	let e4 = vint_literal(fc, token, tag_v, vprim(context, usize_kind(context)), &tag)
 	if err_is(e4):
 		*out = null
 		ret e4
@@ -1670,7 +1674,7 @@ pub F vbinding_type(fc: *VCheckContext, syntax: AstType, init: AstExpr, out_ty: 
 	ret vinferred_value(fc, init, out_ty, out_node)
 
 # vinferred_value checks an initializer written without a type: its type is the one let infers for it
-# (an integer constant is u64, or i64 when negative; a plain literal such as 1.5 or null has none).
+# (an integer constant is usize, or isize when negative; a plain literal such as 1.5 or null has none).
 pub F vinferred_value(fc: *VCheckContext, init: AstExpr, out_ty: **Type, out_node: **Node) -> Err:
 	let context = fc.program
 	let token = expr_token(init)
@@ -1682,9 +1686,9 @@ pub F vinferred_value(fc: *VCheckContext, init: AstExpr, out_ty: **Type, out_nod
 		*out_node = null
 		ret ce
 	if is_const:
-		let ity = vprim(context, TYPE_U64)
+		let ity = vprim(context, usize_kind(context))
 		if i128_sign(folded) < 0:
-			ity = vprim(context, TYPE_I64)
+			ity = vprim(context, isize_kind(context))
 		let node: *Node = null
 		let e4 = vcheck_expr(fc, init, ity, &node)
 		*out_ty = ity

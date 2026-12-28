@@ -1,0 +1,201 @@
+unit
+
+# Shared libraries: what they define, looked up by name in their own hash table, and what they need.
+
+# place_in gives the place in the file of an address of a loaded segment, or no.
+pub F place_in(data: Str, address: u64, size: u64, out: *u64) -> bool:
+	let at = elf_u64(bytes_at(data, 32))
+	let count = elf_u16(bytes_at(data, 56))
+	let i: u64 = 0
+	while i < count:
+		let h = bytes_at(data, at + i * 56)
+		i = i + 1
+		let from = elf_u64(offset(h, 16))
+		if elf_u32(h) == PT_LOAD && address >= from && address - from <= elf_u64(offset(h, 32)):
+			*out = elf_u64(offset(h, 8)) + (address - from)
+			ret in_range(data.len, *out, size, 1)
+	ret false
+
+# read_shared adds the shared library data to the link. name is what the executable asks for when the library does not
+# say its own name (DT_SONAME).
+pub F read_shared(l: *Linker, path: Str, data: Str, name: Str, as_needed: bool):
+	let s = ptrcast(*Shared, arena_alloc(l.mem, sizeof(Shared)))
+	s.path = path
+	s.name = name
+	s.data = data
+	s.as_needed = as_needed
+	s.versions = vec_new(l.mem, cvt(isize, sizeof(Str)))
+	s.used = vec_new(l.mem, 8)
+	let why = shared_tables(l, s)
+	if slen(why) != 0:
+		link_error(l, path, "broken shared library: ", why)
+		ret
+	if !l.pie:
+		link_error(l, path, "a shared library in an executable without a dynamic linker", "")
+		ret
+	let i: isize = 0
+	while i < l.shared.len:
+		let other = l.shared.data[i]
+		i = i + 1
+		if str_eq(other.name, s.name):
+			other.as_needed = other.as_needed && as_needed
+			ret
+	vec_push(&l.shared, &s)
+	# What the library itself misses: a definition of the executable has to be visible to it.
+	i = 1
+	while i < s.first:
+		let entry = shared_entry(s, i)
+		i = i + 1
+		if elf_u16(offset(entry, 6)) != 0:
+			continue
+		let sym = sym_get(l, shared_name(s, entry))
+		sym.by_shared = true
+		if (*offset(entry, 4) >> 4) != cvt(u8, STB_WEAK):
+			sym.shared_wanted = true
+	ret
+
+pub F shared_tables(l: *Linker, s: *Shared) -> Str:
+	let data = s.data
+	let why = elf_check(data)
+	if slen(why) != 0:
+		ret why
+	let segments = elf_u64(bytes_at(data, 32))
+	let count = elf_u16(bytes_at(data, 56))
+	if elf_u16(bytes_at(data, 54)) != 56 || !in_range(data.len, segments, count, 56):
+		ret "its program headers are outside the file"
+	let from: u64 = 0
+	let size: u64 = 0
+	let i: u64 = 0
+	while i < count:
+		let h = bytes_at(data, segments + i * 56)
+		i = i + 1
+		if elf_u32(h) == PT_DYNAMIC:
+			from = elf_u64(offset(h, 8))
+			size = elf_u64(offset(h, 32))
+	if size == 0 || !in_range(data.len, from, size, 1):
+		ret "it has no dynamic table"
+	let symbols: u64 = 0
+	let strings: u64 = 0
+	let hash: u64 = 0
+	let old_hash: u64 = 0
+	let version_of: u64 = 0
+	let verdef: u64 = 0
+	let verdefs: u64 = 0
+	let soname: u64 = 0
+	i = 0
+	while i + 16 <= size:
+		let tag = elf_u64(bytes_at(data, from + i))
+		let value = elf_u64(bytes_at(data, from + i + 8))
+		i = i + 16
+		if tag == 0:
+			break
+		if tag == DT_SYMTAB:
+			symbols = value
+		elif tag == DT_STRTAB:
+			strings = value
+		elif tag == DT_STRSZ:
+			s.string_size = value
+		elif tag == DT_GNU_HASH:
+			hash = value
+		elif tag == DT_HASH:
+			old_hash = value
+		elif tag == DT_VERSYM:
+			version_of = value
+		elif tag == DT_VERDEF:
+			verdef = value
+		elif tag == DT_VERDEFNUM:
+			verdefs = value
+		elif tag == DT_SONAME:
+			soname = value + 1
+	let at: u64 = 0
+	if !place_in(data, strings, s.string_size, &at) || !string_table(data, at, s.string_size):
+		ret "its names are outside the file"
+	s.strings = bytes_at(data, at)
+	if soname != 0:
+		s.name = elf_string(s.strings, s.string_size, soname - 1)
+	let table: u64 = 0
+	if !place_in(data, symbols, 24, &table):
+		ret "its symbols are outside the file"
+	s.symbols = bytes_at(data, table)
+	if hash != 0:
+		if !place_in(data, hash, 16, &at) || !shared_hash(s, data, at):
+			ret "its table of names is outside the file"
+	elif old_hash != 0 && place_in(data, old_hash, 8, &at):
+		s.count = cvt(isize, elf_u32(bytes_at(data, at + 4)))
+		s.first = s.count
+	else:
+		ret "it has no table of names"
+	if !in_range(data.len, table, cvt(u64, s.count), 24):
+		ret "its symbols are outside the file"
+	if s.hash == null:
+		s.by_name = table_new(l.mem, 1, 16, 8)
+		let k: isize = 1
+		while k < s.count:
+			let entry = shared_entry(s, k)
+			let defined = shared_name(s, entry)
+			if elf_u16(offset(entry, 6)) != 0 && !shared_hidden(s, k):
+				table_put_str(&s.by_name, defined, ptrcast(*u8, &k))
+			k = k + 1
+	if version_of != 0:
+		if !place_in(data, version_of, cvt(u64, s.count) * 2, &at):
+			ret "its versions are outside the file"
+		s.version_of = bytes_at(data, at)
+	if verdef != 0:
+		if !place_in(data, verdef, 20, &at):
+			ret "its versions are outside the file"
+		while verdefs > 0:
+			verdefs = verdefs - 1
+			if !in_range(data.len, at, 20, 1):
+				ret "its versions are outside the file"
+			let h = bytes_at(data, at)
+			let index = cvt(isize, elf_u16(offset(h, 4)) & 32767)
+			let aux = at + elf_u32(offset(h, 12))
+			if !in_range(data.len, aux, 8, 1):
+				ret "its versions are outside the file"
+			let none = str_empty()
+			while s.versions.len <= index:
+				vec_push(&s.versions, &none)
+			s.versions.data[index] = elf_string(s.strings, s.string_size, elf_u32(bytes_at(data, aux)))
+			if elf_u32(offset(h, 16)) == 0:
+				break
+			at = at + elf_u32(offset(h, 16))
+	let k: isize = 0
+	while k < s.versions.len:
+		vec_push_isize(&s.used, 0)
+		k = k + 1
+	ret str_empty()
+
+# shared_hash takes the GNU hash table at, and counts the symbols by its last chain.
+pub F shared_hash(s: *Shared, data: Str, at: u64) -> bool:
+	let h = bytes_at(data, at)
+	s.hash = h
+	s.hash_size = data.len - at
+	s.buckets = elf_u32(h)
+	s.first = cvt(isize, elf_u32(offset(h, 4)))
+	s.bloom_size = elf_u32(offset(h, 8))
+	s.bloom_shift = elf_u32(offset(h, 12))
+	if s.buckets == 0 || s.bloom_size == 0 || (s.bloom_size & (s.bloom_size - 1)) != 0:
+		ret false
+	if !in_range(s.hash_size, 16 + s.bloom_size * 8, s.buckets, 4):
+		ret false
+	let last: u64 = 0
+	let i: u64 = 0
+	while i < s.buckets:
+		let b = elf_u32(offset(h, cvt(isize, 16 + s.bloom_size * 8 + i * 4)))
+		if b > last:
+			last = b
+		i = i + 1
+	s.count = s.first
+	if last == 0:
+		ret true
+	if last < cvt(u64, s.first):
+		ret false
+	while true:
+		let place = shared_chain(s, last)
+		if !in_range(s.hash_size, place, 4, 1):
+			ret false
+		last = last + 1
+		if (elf_u32(offset(h, cvt(isize, place))) & 1) != 0:
+			break
+	s.count = cvt(isize, last)
+	ret true

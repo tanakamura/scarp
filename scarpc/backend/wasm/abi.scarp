@@ -1,0 +1,143 @@
+unit
+
+# The C calling convention of WebAssembly (tool-conventions, BasicCABI.md), which clang follows: a scalar is a
+# parameter of the function, an aggregate of one scalar is that scalar, any other aggregate is the address of a copy
+# the caller made, and one that is the result is written through an address given first. A register of the plan is
+# 1 + the index of the parameter.
+
+# wasm_single is the only scalar an aggregate is made of, or null: a record or a union with one field that holds data,
+# or an array of one element, without padding after it.
+pub F wasm_single(qualified: *Type) -> *Type:
+	let ty = unqualified(qualified)
+	if ty.kind == TYPE_STORAGE:
+		ty = unqualified(ty.target)
+	if !vaggregate(ty):
+		ret ty
+	let found: *Type = null
+	if ty.kind == TYPE_ARRAY:
+		if ty.field_count != 1:
+			ret null
+		found = wasm_single(ty.target)
+	else:
+		let i: isize = 0
+		while i < ty.record_fields.len:
+			let field = unqualified(ty.record_fields.data[i].typ)
+			i = i + 1
+			if field.size == 0:
+				continue
+			if found != null:
+				ret null
+			found = wasm_single(field)
+			if found == null:
+				ret null
+	if found == null || found.size != ty.size:
+		ret null
+	ret found
+
+# wasm_abi is the placement of a function type. The arguments after the fixed ones of a ... function are in a buffer
+# of the caller, each at its own alignment, whose address is the last parameter.
+pub F wasm_abi(mem: *Arena, target: *Target, qualified_ft: *Type) -> *AbiPlan:
+	let ft = unqualified(qualified_ft)
+	let plan = abi_plan_new(mem)
+	let pointer = ir_pointer_kind(target)
+	let word = target.pointer_size
+	let result = unqualified(ft.result)
+	let next: isize = 1
+	if result.kind != TYPE_VOID && result.size > 0:
+		let scalar = wasm_single(result)
+		if scalar == null:
+			plan.result_indirect = true
+			plan.sret_reg = next
+			next = next + 1
+		else:
+			plan.result_value = true
+			abi_piece(&plan.results, 1, 0, scalar.size, ir_type_kind(pointer, scalar))
+	let fixed = ft.parameters.len - ft.further
+	let bytes: isize = 0
+	let i: isize = 0
+	while i < ft.parameters.len:
+		let ty = unqualified(ft.parameters.data[i])
+		let location = abi_location_new(mem, ty)
+		vec_push(&plan.arguments, &location)
+		if i >= fixed:
+			bytes = inline alignTo(bytes, inline imax(ty.alignment, 4))
+			location.place = ABI_STACK
+			location.stack_offset = bytes
+			bytes = bytes + ty.size
+		elif ty.size > 0:
+			let scalar = wasm_single(ty)
+			if scalar == null:
+				location.place = ABI_INDIRECT
+				abi_piece(&location.pieces, next, 0, word, pointer)
+			else:
+				abi_piece(&location.pieces, next, 0, scalar.size, ir_type_kind(pointer, scalar))
+			next = next + 1
+		i = i + 1
+	plan.stack_bytes = inline alignTo(bytes, 16)
+	if ft.attributes & FN_VARIADIC != 0:
+		plan.stack_reg = next
+	ret plan
+
+# A signature is written as text: a letter for each parameter, ':' and the letter of the result, if any: i (i32),
+# l (i64), f (f32), d (f64).
+pub C SIG_I32: u8 = 105
+pub C SIG_I64: u8 = 108
+pub C SIG_F32: u8 = 102
+pub C SIG_F64: u8 = 100
+pub C SIG_RESULT: u8 = 58
+
+pub F wasm_letter(kind: isize) -> u8:
+	if kind == IK_F32:
+		ret SIG_F32
+	if kind == IK_F64:
+		ret SIG_F64
+	if ik_width(kind) == 8:
+		ret SIG_I64
+	ret SIG_I32
+
+# signature_put makes kind the parameter reg of a signature being made.
+pub F signature_put(parts: *Vec[u8], reg: isize, kind: isize):
+	let blank: u8 = 0
+	while parts.len < reg:
+		vec_push(parts, &blank)
+	parts.data[reg - 1] = wasm_letter(kind)
+	ret
+
+pub F signature_text(mem: *Arena, parts: *Vec[u8], result: isize) -> Str:
+	let b = buf_new(mem)
+	let i: isize = 0
+	while i < parts.len:
+		buf_byte(&b, parts.data[i])
+		i = i + 1
+	buf_byte(&b, SIG_RESULT)
+	if result != IK_VOID:
+		buf_byte(&b, wasm_letter(result))
+	ret buf_text(&b)
+
+# wasm_signature is the signature of the function type ft.
+pub F wasm_signature(mem: *Arena, target: *Target, ft: *Type) -> Str:
+	let plan = wasm_abi(mem, target, ft)
+	let pointer = ir_pointer_kind(target)
+	let parts: Vec[u8] = vec_new(mem, 1)
+	if plan.result_indirect:
+		signature_put(&parts, plan.sret_reg, pointer)
+	let i: isize = 0
+	while i < plan.arguments.len:
+		let pieces = &plan.arguments.data[i].pieces
+		i = i + 1
+		if pieces.len > 0:
+			signature_put(&parts, pieces.data[0].reg, pieces.data[0].kind)
+	if plan.stack_reg != 0:
+		signature_put(&parts, plan.stack_reg, pointer)
+	let result = IK_VOID
+	if plan.results.len > 0:
+		result = plan.results.data[0].kind
+	ret signature_text(mem, &parts, result)
+
+# wasm_name is the symbol of a function in the object. A C runtime calls main by a name that tells its parameters.
+pub F wasm_name(mem: *Arena, target: *Target, function: *VFunction) -> Str:
+	if slen(function.export_symbol) == 0:
+		ret function.label
+	if str_eq(function.export_symbol, "main") && function.signature.parameters.len == 2:
+		ret "__main_argc_argv"
+	ret function.export_symbol

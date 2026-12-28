@@ -67,9 +67,6 @@ pub F isel_mov_op(s: *ISel, r: isize, w: isize) -> isize:
 		ret VM_MOVQ
 	ret VM_MOV
 
-pub F isel_fits32(v: i64) -> bool:
-	ret v >= -2147483648 && v <= 2147483647
-
 # isel_remat reports values made at each of their uses instead of where they stand.
 pub F isel_remat(v: *IrValue) -> bool:
 	ret v.op == IR_CONST || v.op == IR_SLOT_ADDR || v.op == IR_SYM_ADDR || v.op == IR_OFF_PTR
@@ -103,14 +100,35 @@ pub F isel_reg(s: *ISel, v: *IrValue) -> isize:
 	let d = isel_new_reg(s)
 	if v.op == IR_CONST:
 		isel_emit(s, VM_MOV, lreg(s.lf.arena, d, 8), limm(s.lf.arena, cvt(u64, v.aux)))
-	elif v.op == IR_SYM_ADDR && v.sym.got:
+	elif v.op == IR_SYM_ADDR && v.sym.external:
 		# The address of a symbol outside the object, read from its GOT entry.
 		let m = lmem(s.lf.arena, -1, 0, 8)
-		m.sym = v.sym
+		m.sym = isel_symbol(s, v.sym)
 		isel_emit(s, VM_MOV, lreg(s.lf.arena, d, 8), m)
 	else:
 		isel_emit(s, VM_LEA, lreg(s.lf.arena, d, 8), isel_addr(s, v, 0, 0))
 	ret d
+
+# isel_symbol is the operand that names what sym names; a symbol the program does not define is read through the GOT.
+pub F isel_symbol(s: *ISel, sym: *IrSymbol) -> *Operand:
+	let mem = s.f.program.lasting
+	if sym.kind == IR_SYMBOL_STRING:
+		ret vm_label(mem, VM_LABEL_STRING, cvt(u64, sym.index), 0)
+	if sym.kind == IR_SYMBOL_CONST:
+		ret vm_label(mem, VM_LABEL_CONST, cvt(u64, sym.index), 0)
+	if sym.external:
+		ret vm_got_symbol(mem, sym.name)
+	ret vm_symbol(mem, sym.name)
+
+# isel_strings puts the strings the function names in its data, each at the label of its index: they are the
+# function's first labels.
+pub F isel_strings(f: *IrFunc):
+	let program = f.program
+	let i: isize = 0
+	while i < f.strings.len:
+		vm_data(program, vm_label(program.lasting, VM_LABEL_STRING, cvt(u64, valabel(program)), 0), f.strings.data[i])
+		i = i + 1
+	ret
 
 # isel_fconst is the label of the 8 bytes bits in .rodata, made at its first use in the function.
 pub F isel_fconst(s: *ISel, bits: u64) -> *Operand:
@@ -129,11 +147,11 @@ pub F isel_addr(s: *ISel, p: *IrValue, off: i64, w: isize) -> *LOp:
 		let m = lmem(s.lf.arena, VM_REG_RBP, off, w)
 		m.slot = p.slot
 		ret m
-	if p.op == IR_SYM_ADDR && off == 0 && !p.sym.got:
+	if p.op == IR_SYM_ADDR && off == 0 && !p.sym.external:
 		let m = lmem(s.lf.arena, -1, 0, w)
-		m.sym = p.sym
+		m.sym = isel_symbol(s, p.sym)
 		ret m
-	if p.op == IR_OFF_PTR && isel_fits32(off + p.aux):
+	if p.op == IR_OFF_PTR && ir_fits32(off + p.aux):
 		ret isel_addr(s, inline ir_arg(p, 0), off + p.aux, w)
 	if p.op == IR_ADD && s.folded.data[p.id]:
 		# base + index * scale: the index scaled by a folded shift, or as it is.
@@ -247,7 +265,7 @@ pub F isel_scaled(s: *ISel, y: *IrValue) -> bool:
 
 # isel_src is v as the source operand of an instruction: an immediate when it fits, else a register.
 pub F isel_src(s: *ISel, v: *IrValue) -> *LOp:
-	if v.op == IR_CONST && isel_fits32(v.aux):
+	if v.op == IR_CONST && ir_fits32(v.aux):
 		ret limm(s.lf.arena, cvt(u64, v.aux))
 	ret lreg(s.lf.arena, isel_reg(s, v), 8)
 
@@ -599,7 +617,7 @@ pub F isel_value(s: *ISel, v: *IrValue):
 		let source: *LOp = null
 		let destination = isel_addr(s, inline ir_arg(v, 0), v.aux, w)
 		# An immediate to [rip+label] would have no size in the spelling: it goes through a register.
-		if value.op == IR_CONST && isel_fits32(value.aux) && destination.base >= 0:
+		if value.op == IR_CONST && ir_fits32(value.aux) && destination.base >= 0:
 			let bits = cvt(u64, value.aux)
 			if w < 8:
 				bits = bits & ((cvt(u64, 1) << cvt(u64, w * 8)) - 1)
@@ -686,7 +704,7 @@ pub F isel_call(s: *ISel, v: *IrValue):
 		first = 1
 	else:
 		target = lop_new(s.lf.arena, LO_SYM)
-		target.sym = call.target
+		target.sym = vm_symbol(s.f.program.lasting, call.target.name)
 	let lc = ptrcast(*LCall, arena_alloc(s.lf.arena, sizeof(LCall)))
 	# rax and rdx carry the results; the other caller-saved registers are lost.
 	lc.uses = vec_new(s.lf.arena, cvt(isize, sizeof(isize)))
@@ -956,6 +974,7 @@ pub F isel_function(f: *IrFunc) -> *LFunc:
 		vec_push(&s.blocks, &lb)
 		vec_push(&lf.blocks, &lb)
 		k = k + 1
+	isel_strings(f)
 	isel_count_uses(&s)
 	isel_fold_addresses(&s)
 	isel_fold_loads(&s)

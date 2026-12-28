@@ -1,0 +1,231 @@
+unit
+
+# The fields of the inputs filled with the addresses.
+
+pub F put_u64(p: *u8, value: u64):
+	*ptrcast(*u64, p) = value
+	ret
+
+# thread_offset is the offset of an address of the thread-local data from the thread pointer.
+pub F thread_offset(l: *Linker, address: u64) -> u64:
+	ret address - (l.tls_start + align_up(l.tls_end - l.tls_start, l.tls_align))
+
+pub F got_address(l: *Linker, index: isize) -> u64:
+	ret piece_address(l.got_piece) + (l.got.data[index - 1]).at
+
+# apply_rela fills the field at of r, whose address is place.
+pub F apply_rela(l: *Linker, p: *LinkPiece, r: *Rela, at: *u8, place: u64):
+	let kind = r.kind
+	let s = r.sym
+	let width = rela_width(kind)
+	if !l.pie && kind == R_X86_64_TLSDESC_CALL && r.at + 2 <= p.size && *at == 255 && *offset(at, 1) == 16:
+		# call [rax] becomes a nop (is_descriptor_load).
+		*at = 102
+		*offset(at, 1) = 144
+	if width == 0:
+		ret
+	let gone = s.piece != null && s.piece.discarded && s.piece.size != 0
+	let target = sym_address(l, s)
+	let addend = cvt(u64, r.addend)
+	let value = target + addend
+	# 1: the field takes the value as a signed number, 2: as an unsigned one.
+	let range: isize = 1
+	if kind == R_X86_64_64:
+		if (p.flags & SHF_ALLOC) == 0 && gone:
+			# A range that begins at 0 would end the list it is in.
+			value = 0
+			if str_eq(p.name, ".debug_ranges") || str_eq(p.name, ".debug_loc"):
+				value = 1
+	elif kind == R_X86_64_32:
+		range = 2
+		if gone:
+			value = 0
+	elif kind == R_X86_64_PC32 || kind == R_X86_64_PLT32 || kind == R_X86_64_PC64 || kind == R_X86_64_PC16 || kind == R_X86_64_PC8:
+		if s.plt != 0:
+			value = plt_address(l, s) + addend
+		elif s.state == SYM_UNDEFINED && kind == R_X86_64_PLT32:
+			# A call of a weak function nobody defines, which the program does not make.
+			value = place
+		value = value - place
+	elif kind == R_X86_64_GOTPCREL || kind == R_X86_64_GOTPCRELX || kind == R_X86_64_REX_GOTPCRELX || kind == R_X86_64_GOTPCREL64:
+		if got_direct(s, kind, p.bytes, r.at):
+			# mov becomes lea, and call [slot] an addr32 call.
+			if kind == R_X86_64_REX_GOTPCRELX:
+				*offset(at, -2) = 141
+			else:
+				*offset(at, -2) = 103
+				*offset(at, -1) = 232
+			value = value - place
+		else:
+			value = got_address(l, s.got) + addend - place
+	elif kind == R_X86_64_GOTPC32 || kind == R_X86_64_GOTPC64:
+		value = piece_address(l.got_piece) + addend - place
+	elif kind == R_X86_64_GOTOFF64:
+		value = value - piece_address(l.got_piece)
+	elif kind == R_X86_64_TLSGD:
+		value = got_address(l, s.tls_pair) + addend - place
+	elif kind == R_X86_64_TLSLD:
+		value = got_address(l, l.module_got) + addend - place
+	elif kind == R_X86_64_GOTTPOFF:
+		value = got_address(l, s.tls_got) + addend - place
+	elif !l.pie && kind == R_X86_64_GOTPC32_TLSDESC:
+		let rex = *offset(at, -3)
+		*offset(at, -3) = cvt(u8, 72 | (rex >> 2 & 1))
+		*offset(at, -2) = 199
+		*offset(at, -1) = cvt(u8, 192 | (*offset(at, -1) >> 3 & 7))
+		value = tls_offset(l, s, addend + 4)
+	elif kind == R_X86_64_GOTPC32_TLSDESC:
+		value = got_address(l, s.tls_desc) + addend - place
+	elif kind == R_X86_64_TPOFF32 || kind == R_X86_64_TPOFF64:
+		value = tls_offset(l, s, addend)
+	elif kind == R_X86_64_DTPOFF32 || kind == R_X86_64_DTPOFF64:
+		value = value - l.tls_start
+		if !l.pie && (p.flags & SHF_ALLOC) != 0:
+			# What it is added to is the thread pointer now (write_tls_call).
+			value = tls_offset(l, s, addend)
+	elif kind == R_X86_64_SIZE32 || kind == R_X86_64_SIZE64:
+		value = s.size + addend
+		range = 2
+	if width == 8:
+		put_u64(at, value)
+		ret
+	if width == 4:
+		if (range == 1 && cvt(u64, cvt(i64, cvt(i32, value))) != value) || (range == 2 && value > 4294967295):
+			link_error(l, piece_place(l, p), "too far for a field of 32 bits: ", s.name)
+		put_u32(at, cvt(u32, value))
+		ret
+	let high = cvt(i64, value) >> (width * 8 - 1)
+	if high != 0 && high != -1 && (kind == R_X86_64_PC16 || kind == R_X86_64_PC8 || high != 1):
+		link_error(l, piece_place(l, p), "too far for a short field: ", s.name)
+	*at = cvt(u8, value)
+	if width == 2:
+		*offset(at, 1) = cvt(u8, value >> 8)
+	ret
+
+# write_tls_call writes size bytes in place of a call of __tls_get_addr whose first field is at (tls_call).
+pub F write_tls_call(l: *Linker, p: *LinkPiece, r: *Rela, at: *u8, size: isize):
+	# mov rax, fs:0; after it, for the address of one variable, lea rax, [rax+offset].
+	let start = offset(at, -3)
+	if r.kind == R_X86_64_TLSGD:
+		start = offset(at, -4)
+		memcpy(start, "\x64\x48\x8b\x04\x25\x00\x00\x00\x00\x48\x8d\x80".data, 12)
+		let value = tls_offset(l, r.sym, 0)
+		if cvt(u64, cvt(i64, cvt(i32, value))) != value:
+			link_error(l, piece_place(l, p), "too far for a field of 32 bits: ", r.sym.name)
+		put_u32(offset(start, 12), cvt(u32, value))
+		ret
+	memset(start, 102, cvt(usize, size - 9))
+	memcpy(offset(start, size - 9), "\x64\x48\x8b\x04\x25\x00\x00\x00\x00".data, 9)
+	ret
+
+# tls_offset is the offset of s, and addend, from the thread pointer; 0 for a weak name nobody defines.
+pub F tls_offset(l: *Linker, s: *Sym, addend: u64) -> u64:
+	if s.state != SYM_DEFINED:
+		ret 0
+	ret thread_offset(l, sym_address(l, s) + addend)
+
+# write_piece writes a piece of an input at its place to, with its fields filled.
+pub F write_piece(l: *Linker, p: *LinkPiece, to: *u8):
+	if p.bytes == null || p.size == 0:
+		ret
+	memcpy(to, p.bytes, p.size)
+	if p.rela_count == 0:
+		ret
+	let place = piece_address(p)
+	let r = zero(Rela)
+	let i: isize = 0
+	while i < p.rela_count:
+		if !rela_at(p, i, &r) || !rela_known(r.kind):
+			link_error(l, piece_place(l, p), "broken relocations", "")
+			ret
+		i = i + 1
+		if !l.pie && (r.kind == R_X86_64_TLSGD || r.kind == R_X86_64_TLSLD):
+			write_tls_call(l, p, &r, offset(to, cvt(isize, r.at)), tls_call(p, &r, i))
+			i = i + 1
+			continue
+		apply_rela(l, p, &r, offset(to, cvt(isize, r.at)), place + r.at)
+	ret
+
+# write_own writes the compiler's program into the image (file is its first byte): straight from the fragments, and
+# each field once.
+pub F write_own(l: *Linker, file: *u8):
+	let own = l.own
+	let at = zero([4]*u8)
+	let i: usize = 0
+	while i < 4:
+		let p = l.own_file.pieces.data[cvt(isize, i)]
+		if p.out != null:
+			at[i] = offset(file, cvt(isize, p.out.at + p.at))
+		i = i + 1
+	own_write(own, at[0], at[1], at[2])
+	own_fields(own, at[0], null)
+	if own.text_size == 0:
+		ret
+	let base = piece_address(l.own_file.pieces.data[OWN_TEXT - 1])
+	let k: isize = 0
+	while k < own.relocs.len:
+		let reloc = &own.relocs.data[k]
+		k = k + 1
+		let field = own_field(l, reloc)
+		let to = offset(at[0], reloc.at)
+		let target: u64 = 0
+		if field.sym == null:
+			target = piece_address(field.piece) + field.at
+		elif reloc.kind == RELOC_GOTPCRELX:
+			if field.sym.got != 0:
+				target = got_address(l, field.sym.got)
+			else:
+				*offset(to, -2) = 141
+				target = sym_address(l, field.sym)
+		elif field.sym.plt != 0:
+			target = plt_address(l, field.sym)
+		else:
+			target = sym_address(l, field.sym)
+		let value = target - (base + cvt(u64, reloc.at + reloc.distance))
+		if cvt(u64, cvt(i64, cvt(i32, value))) != value:
+			link_error(l, l.own_file.name, "too far for a field of 32 bits: ", reloc.target)
+		put_u32(to, cvt(u32, value))
+	ret
+
+# write_tables writes the GOT, with what is known now, the PLT and the table of link_choosers.
+pub F write_tables(l: *Linker):
+	let i: isize = 0
+	while l.chooser_piece != null && i < l.fixes.len:
+		let fix = &l.fixes.data[i]
+		let to = offset(l.chooser_piece.made, i * 24)
+		put_u64(to, piece_address(fix.piece) + fix.at)
+		put_u64(offset(to, 8), cvt(u64, fix.kind))
+		put_u64(offset(to, 16), piece_address(fix.target.piece) + fix.target.value)
+		i = i + 1
+	i = 0
+	while i < l.got.len:
+		let g = &l.got.data[i]
+		i = i + 1
+		let to = offset(l.got_piece.made, cvt(isize, g.at))
+		let s = g.sym
+		let inside = s != null && s.state == SYM_DEFINED
+		if g.kind == GOT_MODULE:
+			put_u64(to, 1)
+		elif !inside:
+			continue
+		elif g.kind == GOT_ADDRESS:
+			put_u64(to, sym_address(l, s))
+		elif g.kind == GOT_THREAD:
+			put_u64(to, thread_offset(l, sym_address(l, s)))
+		elif g.kind == GOT_PAIR:
+			put_u64(to, 1)
+			put_u64(offset(to, 8), sym_address(l, s) - l.tls_start)
+	i = 0
+	while i < l.got.len:
+		let g = &l.got.data[i]
+		i = i + 1
+		if g.kind != GOT_CALL:
+			continue
+		# jmp [rip + slot], then int3 up to the next entry.
+		let to = offset(l.plt_piece.made, (g.sym.plt - 1) * 16)
+		let slot = piece_address(l.got_piece) + g.at
+		*to = 255
+		*offset(to, 1) = 37
+		put_u32(offset(to, 2), cvt(u32, slot - (plt_address(l, g.sym) + 6)))
+		memset(offset(to, 6), 204, 10)
+	ret

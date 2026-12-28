@@ -1,0 +1,64 @@
+unit
+
+# How a function type's arguments and result travel, as the backend of the target places them (backend_abi): what the
+# IR of a call, of a function's entry and of its returns is made from. A register is a number of the backend's own;
+# the IR only carries it.
+
+# AbiPiece is a part of a value that travels in one register: size bytes at offset of the value, held as a value of
+# kind. The kind is wider than size for the last piece of an aggregate that does not fill it.
+pub R AbiPiece:
+	reg: isize
+	offset: isize
+	size: isize
+	kind: isize
+
+# Where an argument travels: in registers (its pieces), in the caller's stack area at stack_offset, or as the address
+# of a copy the caller made (one piece, the address).
+pub C ABI_DIRECT: isize = 0
+pub C ABI_STACK: isize = 1
+pub C ABI_INDIRECT: isize = 2
+
+pub R AbiLocation:
+	place: isize
+	stack_offset: isize
+	pieces: Vec[AbiPiece]
+	typ: *Type
+
+# AbiPlan is the placement of one function type. result_indirect: the caller passes the address of the object the
+# result goes to, in sret_reg; the callee gives that address back in sret_result unless it is -1. Otherwise results are
+# the pieces of the result; result_value says that the only one of an aggregate is the value of the call itself, as a
+# scalar's always is. stack_bytes is the size of the stack area, aligned to stack_align; stack_reg is the register
+# that carries its address (0: none, the callee finds it by the stack pointer). vectors is the number of vector
+# registers a call of ... passes arguments in, -1 when the convention does not ask for it.
+pub R AbiPlan:
+	arguments: Vec[*AbiLocation]
+	stack_bytes: isize
+	stack_align: isize
+	stack_reg: isize
+	result_indirect: bool
+	result_value: bool
+	results: Vec[AbiPiece]
+	sret_reg: isize
+	sret_result: isize
+	vectors: isize
+
+pub F abi_plan_new(mem: *Arena) -> *AbiPlan:
+	let plan = ptrcast(*AbiPlan, arena_alloc(mem, sizeof(AbiPlan)))
+	plan.arguments = vec_new(mem, cvt(isize, sizeof(*AbiLocation)))
+	plan.results = vec_new(mem, cvt(isize, sizeof(AbiPiece)))
+	plan.stack_align = 16
+	plan.sret_result = -1
+	plan.vectors = -1
+	ret plan
+
+pub F abi_location_new(mem: *Arena, ty: *Type) -> *AbiLocation:
+	let location = ptrcast(*AbiLocation, arena_alloc(mem, sizeof(AbiLocation)))
+	location.place = ABI_DIRECT
+	location.pieces = vec_new(mem, cvt(isize, sizeof(AbiPiece)))
+	location.typ = ty
+	ret location
+
+pub F abi_piece(pieces: *Vec[AbiPiece], reg: isize, at: isize, size: isize, kind: isize):
+	let piece = AbiPiece{reg: reg, offset: at, size: size, kind: kind}
+	vec_push(pieces, &piece)
+	ret

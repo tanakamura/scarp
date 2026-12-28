@@ -6,6 +6,7 @@ out/scarpc check main.scarp            # 検査だけ。成功すると何も出
 out/scarpc main.scarp -o prog.o        # ELF object を直接書く（as・ld は使わない）
 out/scarpc main.scarp -S -o prog.s     # 同じコードの assembly
 cc prog.o -o prog                       # C の linker で実行ファイルにする
+out/scarp-driver main.scarp -lm -o prog # 1 回で実行ファイルまで作る（cc・ld は使わない）
 out/scarpc fmt a.scarp                 # 標準の整形で出力する
 ```
 
@@ -15,7 +16,33 @@ out/scarpc fmt a.scarp                 # 標準の整形で出力する
   どちらも、その行と前の 2 行に、桁を指す `^` を付けて出す（JSON では `context`）。
 - 同じ名前の unknown name は、最初の使用に 1 件だけ出し、`used N times` と使用の数を書く。
 - runtime の出力関数を使うときは `python3 runtime/build.py --out out/scarp_rt.o` で作った object も link する。
-- `libm` の関数（`sqrt` など）は extern で宣言し、`cc ... -lm` で link する。
+- `libm` の関数（`sqrt` など）は extern で宣言し、`-lm` を付けて link する。
+- `scarp-driver` と、scarpc に実行ファイルを書かせる `--emit=exe` は [実行ファイルを作る](linking.md)。
+
+## target
+
+`--target` で、コードを作る対象を選ぶ。`check` にも付けられる（`usize` の幅で結果が変わるため）。
+
+| `--target` | 出力 | pointer・`usize` |
+|---|---|---|
+| `x86_64-linux`（既定） | ELF object、`-S` は GNU as の Intel 記法 | 64 bit |
+| `wasm32` | wasm の relocatable object、`-S` は LLVM の記法 | 32 bit |
+| `wasm64` | 同上（memory64） | 64 bit |
+
+```sh
+out/scarpc main.scarp --target wasm32 -o prog.o
+clang --target=wasm32 -nostdlib -Wl,--no-entry -Wl,--export=f prog.o -o prog.wasm   # export "f" の関数を外へ出す
+```
+
+- C の library を使うプログラムは、その target 用の libc（wasi-libc など）と link する。`main` の symbol は clang と同じで、
+  引数が 2 個なら `__main_argc_argv`、0 個なら `main` と `__main_void`。結果の型は `i32` にする。
+- wasm の関数は型まで一致しないと link できない。extern の宣言は C の宣言と同じ幅にする（`size_t` は `usize`。wasm32 で `u64` にすると誤り）。
+- wasm32 では `usize` は `u32` と同じ型になる。`u64` の値を `usize` の所に置くには `cvt` が要る。
+- `returns_twice` の関数（`setjmp`）の呼び出しは、wasm では誤りになる。
+- `scarpc debug`・`refs`・`stmt` と `--verify-debug` は x86-64 だけ。wasm の object に DWARF は付かない。
+- `call_indirect` を含む wasm64 の `-S` は、LLVM 23 の assembler では組み立てられない（clang 自身の `-S` も同じ）。object を使う。
+
+配置と呼び出し規約は [target ABI](../implementation_note/target-abi.md)。
 
 ## 作り方と option
 
@@ -24,6 +51,7 @@ out/scarpc fmt a.scarp                 # 標準の整形で出力する
 
 | option | 意味 |
 |---|---|
+| `--target NAME` | コードを作る対象（[target](#target)） |
 | `--jobs N` | 使う thread の数。既定は CPU の数 |
 | `--cache-dir DIR` | compile cache の置き場所。既定は `$XDG_CACHE_HOME/scarpc`、なければ `~/.cache/scarpc` |
 | `--no-cache` | cache を読まず、書かない |
@@ -44,5 +72,5 @@ out/scarpc fmt a.scarp                 # 標準の整形で出力する
 
 ```sh
 make test   # out/scarpc で、実行 fixture、整数・浮動小数の変換、object 形式、examples、仕様の例、refs・stmt・debug、
-            # c2scarp。thread・task の順・cache で出力が変わらないこと、memory をすべて返すことも確かめる
+            # c2scarp、実行ファイルの link（cc の結果との比較）、wasm32・wasm64（clang・wasm-ld・llvm-objdump・wasmtime があるときだけ）。thread・task の順・cache で出力が変わらないこと、memory をすべて返すことも確かめる
 ```

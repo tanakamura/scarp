@@ -1,0 +1,65 @@
+unit
+
+# The numbers the linker's rules are written in: the flags of a section, the kinds of a symbol and the relocations of
+# the x86-64 psABI.
+
+pub C SHF_WRITE: u64 = 1
+pub C SHF_ALLOC: u64 = 2
+pub C SHF_EXECINSTR: u64 = 4
+pub C SHF_INFO_LINK: u64 = 64
+pub C SHF_TLS: u64 = 1024
+
+pub C STT_NOTYPE: isize = 0
+pub C STT_OBJECT: isize = 1
+pub C STT_FUNC: isize = 2
+pub C STT_SECTION: isize = 3
+pub C STT_FILE: isize = 4
+pub C STT_TLS: isize = 6
+pub C STT_GNU_IFUNC: isize = 10
+
+pub C R_X86_64_NONE: isize = 0
+pub C R_X86_64_64: isize = 1
+pub C R_X86_64_PC32: isize = 2
+pub C R_X86_64_PLT32: isize = 4
+pub C R_X86_64_COPY: isize = 5
+pub C R_X86_64_GLOB_DAT: isize = 6
+pub C R_X86_64_JUMP_SLOT: isize = 7
+pub C R_X86_64_RELATIVE: isize = 8
+pub C R_X86_64_GOTPCREL: isize = 9
+pub C R_X86_64_32: isize = 10
+pub C R_X86_64_32S: isize = 11
+pub C R_X86_64_16: isize = 12
+pub C R_X86_64_PC16: isize = 13
+pub C R_X86_64_8: isize = 14
+pub C R_X86_64_PC8: isize = 15
+pub C R_X86_64_DTPMOD64: isize = 16
+pub C R_X86_64_DTPOFF64: isize = 17
+pub C R_X86_64_TPOFF64: isize = 18
+pub C R_X86_64_TLSGD: isize = 19
+pub C R_X86_64_TLSLD: isize = 20
+pub C R_X86_64_DTPOFF32: isize = 21
+pub C R_X86_64_GOTTPOFF: isize = 22
+pub C R_X86_64_TPOFF32: isize = 23
+pub C R_X86_64_PC64: isize = 24
+pub C R_X86_64_GOTOFF64: isize = 25
+pub C R_X86_64_GOTPC32: isize = 26
+pub C R_X86_64_GOTPCREL64: isize = 28
+pub C R_X86_64_GOTPC64: isize = 29
+pub C R_X86_64_SIZE32: isize = 32
+pub C R_X86_64_SIZE64: isize = 33
+pub C R_X86_64_GOTPC32_TLSDESC: isize = 34
+pub C R_X86_64_TLSDESC_CALL: isize = 35
+pub C R_X86_64_TLSDESC: isize = 36
+pub C R_X86_64_IRELATIVE: isize = 37
+pub C R_X86_64_GOTPCRELX: isize = 41
+pub C R_X86_64_REX_GOTPCRELX: isize = 42
+
+# Reads of little-endian fields.
+pub F elf_u16(b: *const u8) -> u64:
+	ret cvt(u64, *b) | (cvt(u64, *offset(b, 1)) << 8)
+
+pub F elf_u32(b: *const u8) -> u64:
+	ret elf_u16(b) | (elf_u16(offset(b, 2)) << 16)
+
+pub F elf_u64(b: *const u8) -> u64:
+	ret elf_u32(b) | (elf_u32(offset(b, 4)) << 32)

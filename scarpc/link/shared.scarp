@@ -1,0 +1,106 @@
+unit
+
+# The symbols of the shared libraries (Shared, read by elf), looked up by name.
+
+# elf_string is the text at in the table of strings of size bytes, which ends in a zero byte (string_table).
+pub F elf_string(table: *const u8, size: u64, at: u64) -> Str:
+	if at >= size:
+		ret str_empty()
+	ret from_cstr(ptrcast(*u8, offset(table, cvt(isize, at))))
+
+# shared_chain is the place of the symbol index in the chains of the hash table.
+pub F shared_chain(s: *Shared, index: u64) -> u64:
+	ret 16 + s.bloom_size * 8 + s.buckets * 4 + (index - cvt(u64, s.first)) * 4
+
+pub F shared_entry(s: *Shared, index: isize) -> *const u8:
+	ret offset(s.symbols, index * 24)
+
+pub F shared_name(s: *Shared, entry: *const u8) -> Str:
+	ret elf_string(s.strings, s.string_size, elf_u32(entry))
+
+# shared_hidden tells whether the symbol index is of a version that only a name with its version means.
+pub F shared_hidden(s: *Shared, index: isize) -> bool:
+	if s.version_of == null:
+		ret false
+	let v = elf_u16(offset(s.version_of, index * 2))
+	ret v >= 32768 || v == 0
+
+pub F gnu_hash(name: Str) -> u64:
+	let h: u64 = 5381
+	let i: usize = 0
+	while i < name.len:
+		h = (h * 33 + cvt(u64, cvt(u8, name[i]))) & 4294967295
+		i = i + 1
+	ret h
+
+# shared_matches tells whether the symbol index is a definition of name, of the version asked for or else the default.
+pub F shared_matches(s: *Shared, index: isize, name: Str, version: Str) -> bool:
+	let entry = shared_entry(s, index)
+	if elf_u16(offset(entry, 6)) == 0 || !str_eq(shared_name(s, entry), name):
+		ret false
+	if slen(version) == 0:
+		ret !shared_hidden(s, index)
+	if s.version_of == null:
+		ret false
+	let v = cvt(isize, elf_u16(offset(s.version_of, index * 2)) & 32767)
+	ret v < s.versions.len && str_eq(s.versions.data[v], version)
+
+# shared_find is the index of the definition of name in s, or 0. hash is gnu_hash of name.
+pub F shared_find(s: *Shared, name: Str, version: Str, hash: u64) -> isize:
+	if s.hash == null:
+		let found = table_get_str(&s.by_name, name)
+		if found == null:
+			ret 0
+		ret *ptrcast(*isize, found)
+	let word = elf_u64(offset(s.hash, cvt(isize, 16 + (hash / 64 & (s.bloom_size - 1)) * 8)))
+	if ((word >> (hash & 63)) & (word >> ((hash >> s.bloom_shift) & 63)) & 1) == 0:
+		ret 0
+	let index = elf_u32(offset(s.hash, cvt(isize, 16 + s.bloom_size * 8 + hash % s.buckets * 4)))
+	if index < cvt(u64, s.first):
+		ret 0
+	while index < cvt(u64, s.count):
+		let link = elf_u32(offset(s.hash, cvt(isize, shared_chain(s, index))))
+		if (link | 1) == (hash | 1) && shared_matches(s, cvt(isize, index), name, version):
+			ret cvt(isize, index)
+		if (link & 1) != 0:
+			break
+		index = index + 1
+	ret 0
+
+# shared_defines gives the undefined symbol s the definition of the first shared library that has one.
+pub F shared_defines(l: *Linker, s: *Sym) -> bool:
+	if s.state == SYM_SHARED:
+		ret true
+	if s.state != SYM_UNDEFINED || s.hidden || s.looked == l.shared.len:
+		ret false
+	let name = s.name
+	if slen(s.want_version) > 0:
+		name = str_sub(name, 0, str_index_byte(name, 64))
+	let hash = gnu_hash(name)
+	while s.looked < l.shared.len:
+		let lib = l.shared.data[s.looked]
+		s.looked = s.looked + 1
+		let index = shared_find(lib, name, s.want_version, hash)
+		if index == 0:
+			continue
+		let entry = shared_entry(lib, index)
+		s.state = SYM_SHARED
+		s.shared = lib
+		s.index = index
+		s.kind = cvt(isize, *offset(entry, 4) & 15)
+		if s.kind == STT_GNU_IFUNC:
+			s.kind = STT_FUNC
+		s.value = elf_u64(offset(entry, 8))
+		s.size = elf_u64(offset(entry, 16))
+		if lib.version_of != null:
+			s.version = cvt(isize, elf_u16(offset(lib.version_of, index * 2)) & 32767)
+		ret true
+	ret false
+
+# shared_align is the alignment the data at the symbol s of a library may count on: that of its address, within its
+# segment's.
+pub F shared_align(s: *Sym) -> u64:
+	let align: u64 = 4096
+	while align > 1 && s.value % align != 0:
+		align = align / 2
+	ret align

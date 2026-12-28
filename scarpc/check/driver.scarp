@@ -14,8 +14,6 @@ pub F vprogram_new(mem: *Arena) -> *VProgram:
 	p.inline_expansions = vec_new(mem, cvt(isize, sizeof(*VFunction)))
 	p.constants = vec_new(mem, cvt(isize, sizeof(*VConstant)))
 	p.sources = vec_new(mem, cvt(isize, sizeof(*VSource)))
-	p.machine = vec_new(mem, cvt(isize, sizeof(Instruction)))
-	p.rodata = vec_new(mem, cvt(isize, sizeof(Data)))
 	p.modules = vec_new(mem, cvt(isize, sizeof(*VModule)))
 	p.primitives = vec_new(mem, cvt(isize, sizeof(*Type)))
 	p.external_data = vec_new(mem, cvt(isize, sizeof(*VExternalData)))
@@ -25,17 +23,25 @@ pub F vprogram_new(mem: *Arena) -> *VProgram:
 	p.references = table_new(mem, 0, 8, 8)
 	p.visited = table_new(mem, 0, 8, 1)
 	p.fates = table_new(mem, 0, 8, 16)
-	p.traps = vec_new(mem, cvt(isize, sizeof(Trap)))
 	p.assembly = buf_new(mem)
 	ret p
 
 pub F sizeof_pair() -> isize:
 	ret cvt(isize, sizeof(Pair))
 
-# vcontext creates a program with its primitive types and single namespace.
-pub F vcontext(mem: *Arena, out: **VProgram) -> Err:
+# span_mark ends the phase name of the task p's worker runs, begun at start, and gives the time it ended.
+pub F span_mark(p: *VProgram, name: Str, start: u64) -> u64:
+	let now = clock_ns()
+	if p.spans != null:
+		let span = TaskSpan{name: name, start: start, end: now}
+		vec_push(p.spans, &span)
+	ret now
+
+# vcontext creates a program for target with its primitive types and single namespace.
+pub F vcontext(mem: *Arena, target: *Target, out: **VProgram) -> Err:
 	type_lock_init()
 	let p = vprogram_new(mem)
+	p.target = target
 	*out = p
 	let i: isize = 0
 	while i < 20:

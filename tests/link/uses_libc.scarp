@@ -1,0 +1,28 @@
+unit uses_libc
+
+# The C library's data and functions by address: stdout, environ, qsort with a function of the program, errno.
+
+F printf(format: *const u8, ...) -> i32 extern "printf"
+F fprintf(file: *u8, format: *const u8, ...) -> i32 extern "fprintf"
+F qsort(base: *u8, n: usize, size: usize, compare: *fn(*const u8, *const u8) -> i32) extern "qsort"
+F errno_at() -> *i32 extern "__errno_location"
+F close(fd: i32) -> i32 extern "close"
+V stdout: *u8 extern "stdout"
+V environ: **u8 extern "environ"
+
+F compare(a: *const u8, b: *const u8) -> i32:
+	ret cvt(i32, *ptrcast(*const i32, a) - *ptrcast(*const i32, b))
+
+F main() -> i32 export "main":
+	let v = zero([4]i32)
+	v[0] = 9
+	v[1] = 3
+	v[2] = 7
+	v[3] = 1
+	qsort(ptrcast(*u8, &v[0]), 4, 4, &compare)
+	fprintf(stdout, "%d %d %d %d\n\0".data, v[0], v[1], v[2], v[3])
+	close(-1)
+	printf("errno %d\n\0".data, *errno_at())
+	if environ != null:
+		printf("environ\n\0".data)
+	ret 5

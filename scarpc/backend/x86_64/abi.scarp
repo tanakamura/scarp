@@ -2,6 +2,13 @@ unit
 
 # Port of bootstrap/go/backend/abi.go: System V AMD64 classification and placement.
 
+# The class of an eightbyte, and the numbers of the argument registers: the integer ones 1 to 6 in the convention's
+# order, xmm from VABI_FP_REGISTER_BASE.
+pub C VABI_CLASS_NONE: isize = 0
+pub C VABI_CLASS_INTEGER: isize = 1
+pub C VABI_CLASS_SSE: isize = 2
+pub C VABI_FP_REGISTER_BASE: isize = 100
+
 # vabi_values is a zeroed class list of count entries.
 pub F vabi_values(mem: *Arena, count: isize) -> Vec[isize]:
 	let v: Vec[isize] = vec_new(mem, cvt(isize, sizeof(isize)))
@@ -82,33 +89,60 @@ pub F vabi_memory(qualified_ty: *Type, offset_value: isize) -> bool:
 			ai = ai + 1
 	ret false
 
-# vabi is the SysV argument and result placement of a function type.
-pub F vabi(mem: *Arena, qualified_ft: *Type) -> *VABIPlan:
+# x86_piece adds eightbyte index of a value of type ty, held in register reg: a scalar as its own kind, a part of an
+# aggregate as the 64-bit image of its bytes.
+pub F x86_piece(pieces: *Vec[AbiPiece], ty: *Type, index: isize, reg: isize):
+	if !vaggregate(ty):
+		abi_piece(pieces, reg, 0, ty.size, ir_type_kind(IK_PTR, ty))
+		ret
+	let at = index * 8
+	abi_piece(pieces, reg, at, imin(ty.size - at, 8), IK_U64)
+	ret
+
+# x86_results are the pieces of a result in registers, in LIR registers: rax then rdx for the integer eightbytes,
+# xmm0 then xmm1 for the SSE ones.
+pub F x86_results(mem: *Arena, result: *Type, pieces: *Vec[AbiPiece]):
+	let classes = vabi_values(mem, (result.size + 7) / 8)
+	vclassify(result, &classes, 0)
+	let gp: isize = 0
+	let fp: isize = 0
+	let i: isize = 0
+	while i < classes.len:
+		let class = vabi_value_at(&classes, i)
+		if class == VABI_CLASS_SSE:
+			x86_piece(pieces, result, i, LREG_XMM + fp)
+			fp = fp + 1
+		elif class == VABI_CLASS_INTEGER:
+			let reg = VM_REG_RAX
+			if gp > 0:
+				reg = VM_REG_RDX
+			x86_piece(pieces, result, i, reg)
+			gp = gp + 1
+		i = i + 1
+	ret
+
+# x86_abi is the SysV argument and result placement of a function type.
+pub F x86_abi(mem: *Arena, qualified_ft: *Type) -> *AbiPlan:
 	let ft = unqualified(qualified_ft)
-	let plan = ptrcast(*VABIPlan, arena_alloc(mem, sizeof(VABIPlan)))
-	plan.arguments = vec_new(mem, cvt(isize, sizeof(*VABILocation)))
-	plan.result_classes = vabi_values(mem, 2)
+	let plan = abi_plan_new(mem)
 	let result = unqualified(ft.result)
 	let gp: isize = 0
 	let fp: isize = 0
 	let stack_bytes: isize = 0
 	let stack_alignment: isize = 16
-	plan.result_by_ref = VABI_RESULT_DIRECT
-	plan.stack_bytes = 0
 	if result.kind != TYPE_VOID && vabi_memory(result, 0):
+		# The address of the result object: in rdi, and back in rax.
 		gp = 1
-		plan.result_by_ref = VABI_RESULT_INDIRECT
-	if plan.result_by_ref == VABI_RESULT_DIRECT && result.kind != TYPE_VOID:
-		vclassify(result, &plan.result_classes, 0)
+		plan.result_indirect = true
+		plan.sret_reg = 1
+		plan.sret_result = VM_REG_RAX
+	elif result.kind != TYPE_VOID:
+		x86_results(mem, result, &plan.results)
 	let pi: isize = 0
 	while pi < ft.parameters.len:
 		let ty = unqualified(ft.parameters.data[pi])
 		pi = pi + 1
-		let location = ptrcast(*VABILocation, arena_alloc(mem, sizeof(VABILocation)))
-		location.is_stack = VABI_REGISTER
-		location.stack_offset = 0
-		location.typ = ty
-		location.registers = vec_new(mem, cvt(isize, sizeof(isize)))
+		let location = abi_location_new(mem, ty)
 		vec_push(&plan.arguments, &location)
 		let size = ty.size
 		let classes = vabi_values(mem, (size + 7) / 8)
@@ -118,7 +152,7 @@ pub F vabi(mem: *Arena, qualified_ft: *Type) -> *VABIPlan:
 		if !use_stack:
 			vclassify(ty, &classes, 0)
 			let ci: isize = 0
-			while ci < (size + 7) / 8:
+			while ci < classes.len:
 				if vabi_value_at(&classes, ci) == VABI_CLASS_INTEGER:
 					need_gp = need_gp + 1
 				if vabi_value_at(&classes, ci) == VABI_CLASS_SSE:
@@ -126,27 +160,26 @@ pub F vabi(mem: *Arena, qualified_ft: *Type) -> *VABIPlan:
 				ci = ci + 1
 			use_stack = gp + need_gp > 6 || fp + need_fp > 8
 		if use_stack:
-			let argument_alignment = ty.alignment
-			if argument_alignment < 8:
-				argument_alignment = 8
-			if argument_alignment > stack_alignment:
-				stack_alignment = argument_alignment
+			let argument_alignment = inline imax(ty.alignment, 8)
+			stack_alignment = inline imax(stack_alignment, argument_alignment)
 			stack_bytes = inline alignTo(stack_bytes, argument_alignment)
-			location.is_stack = VABI_STACK
+			location.place = ABI_STACK
 			location.stack_offset = stack_bytes
 			stack_bytes = stack_bytes + inline alignTo(size, 8)
-		else:
-			let cj: isize = 0
-			while cj < (size + 7) / 8:
-				let reg: isize = 0
-				if vabi_value_at(&classes, cj) == VABI_CLASS_INTEGER:
-					gp = gp + 1
-					reg = gp
-				if vabi_value_at(&classes, cj) == VABI_CLASS_SSE:
-					reg = fp + VABI_FP_REGISTER_BASE
-					fp = fp + 1
-				vec_push(&location.registers, &reg)
-				cj = cj + 1
+			continue
+		let cj: isize = 0
+		while cj < classes.len:
+			let class = vabi_value_at(&classes, cj)
+			if class == VABI_CLASS_INTEGER:
+				gp = gp + 1
+				x86_piece(&location.pieces, ty, cj, gp)
+			elif class == VABI_CLASS_SSE:
+				x86_piece(&location.pieces, ty, cj, fp + VABI_FP_REGISTER_BASE)
+				fp = fp + 1
+			cj = cj + 1
 	plan.stack_align = stack_alignment
 	plan.stack_bytes = inline alignTo(stack_bytes, stack_alignment)
+	if ft.attributes & FN_VARIADIC != 0:
+		# al bounds the vector registers that carry arguments (SPEC-call-variadic, the System V convention).
+		plan.vectors = fp
 	ret plan

@@ -1,0 +1,43 @@
+unit
+
+# The files a link reads: mapped into memory, and told apart by what they begin with.
+
+F open_c(path: *const u8, flags: i32, mode: u32) -> i32 extern "open"
+F close_c(fd: i32) -> i32 extern "close"
+
+# map_file gives the bytes of the file path, mapped for reading only.
+pub F map_file(mem: *Arena, path: Str, out: *Str) -> Err:
+	*out = str_empty()
+	let info = zero([18]u64)
+	if stat_path(cstr(mem, path), &info[0]) != 0:
+		ret str_cat3(mem, "FileOpen: ", path, ": no such file")
+	if (info[3] & 61440) != 32768:
+		ret str_cat3(mem, "FileOpen: ", path, ": not a regular file")
+	let size = info[6]
+	if size == 0:
+		ret err_none()
+	let fd = open_c(cstr(mem, path), 0, 0)
+	if fd < 0:
+		ret str_cat3(mem, "FileOpen: ", path, ": cannot be read")
+	let p = mmap(null, size, 1, 2, fd, 0)
+	close_c(fd)
+	if cvt(isize, cvt(usize, p)) == -1:
+		ret str_cat3(mem, "FileOpen: ", path, ": cannot be read")
+	*out = []const char{len: size, data: ptrcast(*const char, p)}
+	ret err_none()
+
+pub F file_is_elf(data: Str) -> bool:
+	ret str_has_prefix(data, "\x7fELF")
+
+pub F file_is_archive(data: Str) -> bool:
+	ret str_has_prefix(data, "!<arch>\n") || str_has_prefix(data, "!<thin>\n")
+
+# bytes_at is the place at in data.
+pub F bytes_at(data: Str, at: u64) -> *const u8 attr(inline):
+	ret offset(ptrcast(*const u8, data.data), cvt(isize, at))
+
+# in_range tells whether count items of size bytes from at lie within limit bytes.
+pub F in_range(limit: u64, at: u64, count: u64, size: u64) -> bool:
+	if at > limit:
+		ret false
+	ret size == 0 || count <= (limit - at) / size

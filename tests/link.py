@@ -1,0 +1,633 @@
+#!/usr/bin/env python3
+"""The link of x86-64 executables: scarpc --emit=exe and static-exe, and scarp-driver. What they make runs as what cc
+makes of the same inputs does. A case that needs a tool the machine does not have (g++, musl, strace, gdb) is named as
+skipped."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import re
+import shutil
+import struct
+import subprocess
+import tempfile
+import time
+
+from spec_examples import companion_path, load_examples
+from support import ROOT, BOOTSTRAP
+
+HERE = ROOT/'tests/link'
+CASES = []
+
+
+class Skip(Exception):
+    pass
+
+
+def case(f):
+    CASES.append((f.__name__, f))
+    return f
+
+
+def need(*tools):
+    for tool in tools:
+        if not shutil.which(tool):
+            raise Skip(tool)
+
+
+class Tools:
+    def __init__(self, compiler, driver, work):
+        self.scarpc, self.driver_path, self.top = compiler, driver, work
+
+    def at(self, name):
+        t = Tools(self.scarpc, self.driver_path, self.top)
+        t.work = self.top/re.sub(r'\W', '_', name)
+        t.work.mkdir()
+        return t
+
+    def run(self, *args, status=0, env=None, data=None, cwd=None):
+        p = subprocess.run(list(map(str, args)), cwd=cwd or self.work, env=env, input=data, capture_output=True, timeout=60)
+        if status is not None and p.returncode != status:
+            raise AssertionError(f'{" ".join(map(str, args))}\nexit {p.returncode}, not {status}\n'
+                                 + (p.stdout+p.stderr).decode(errors='replace')[-3000:])
+        return p
+
+    def driver(self, *args, **options):
+        return self.run(self.driver_path, '--scarpc', self.scarpc, *args, **options)
+
+    def cc(self, source, *flags, out=None, text=None):
+        """Compile C or C++ (text: the source itself) to an object."""
+        path = self.work/source if text is not None else HERE/source
+        if text is not None:
+            path.write_text(text)
+        out = self.work/(out or path.stem+'.o')
+        self.run('g++' if path.suffix == '.cc' else 'cc', '-w', *flags, '-c', path, '-o', out)
+        return out
+
+    def scarp(self, source, out='main.o', text=None):
+        path = self.work/source if text is not None else source
+        if text is not None:
+            path.write_text(text)
+        self.run(self.scarpc, path, '-o', self.work/out, '--no-cache')
+        return self.work/out
+
+    def fails(self, *words, args):
+        """The driver or scarpc stops with a diagnostic that has the words, and leaves no output."""
+        out = self.work/'refused'
+        p = self.driver(*args, '-o', out, status=None)
+        assert p.returncode in (1, 2), p
+        text = p.stderr.decode()
+        for word in words:
+            assert word in text, f'{word!r} is not in: {text}'
+        assert not out.exists(), 'an output was left'
+        return text
+
+
+def result(t, *command, data=None, cwd=None):
+    p = t.run(*command, status=None, data=data, cwd=cwd)
+    return p.returncode, p.stdout, p.stderr
+
+
+def same(t, inputs, *, reference=(), run=(), data=None, driver=None, cwd=None):
+    """Link the inputs with the driver and with cc; both programs do the same."""
+    mine, other = t.work/'mine'/'program', t.work/'other'/'program'
+    mine.parent.mkdir(exist_ok=True), other.parent.mkdir(exist_ok=True)
+    t.driver(*(driver or inputs), '--no-cache', '-o', mine)
+    t.run('g++' if '-lstdc++' in inputs else 'cc', *inputs, *reference, '-o', other)
+    a, b = result(t, mine, *run, data=data, cwd=cwd), result(t, other, *run, data=data, cwd=cwd)
+    assert a == b, f'{a}\n is not what cc gives:\n{b}'
+    well_formed(t, mine)
+    return mine
+
+
+def well_formed(t, path):
+    p = t.run('readelf', '-aW', path, env={**os.environ, 'LC_ALL': 'C'})
+    text = p.stdout.decode(errors='replace')
+    assert not re.search('warning|error', p.stderr.decode(), re.I), p.stderr.decode()
+    loads = re.findall(r'^\s+LOAD\s+(\S+)\s+(\S+)\s+\S+\s+\S+\s+\S+\s+(R?)\s?(W?)\s?(E?)\s+(\S+)$', text, re.M)
+    assert loads, text
+    for at, address, _, w, x, align in loads:
+        assert not (w and x), 'a segment that is written and run'
+        assert (int(at, 16)-int(address, 16)) % int(align, 16) == 0
+    assert re.search(r'GNU_STACK.*RW ', text), 'the stack can be run'
+    return text
+
+
+# ---- against cc
+
+def fixture(name):
+    def f(t):
+        source = ROOT/f'tests/run/{name}.scarp'
+        t.run('python3', ROOT/'runtime/build.py', '--compiler', t.scarpc, '--out', t.work/'runtime.o')
+        inputs = [t.scarp(source)]
+        if source.with_suffix('.c').is_file():
+            t.run('cc', '-std=c11', '-O1', '-c', source.with_suffix('.c'), '-o', t.work/'companion.o')
+            inputs.append(t.work/'companion.o')
+        inputs.append(t.work/'runtime.o')
+        same(t, inputs, driver=[source, *inputs[1:]])
+    return f
+
+
+for path in sorted((ROOT/'tests/run').glob('*.scarp')):
+    CASES.append(('run/'+path.stem, fixture(path.stem)))
+
+
+def example(e):
+    def f(t):
+        inputs = [t.scarp(e['path'])]
+        if companion_path(e):
+            t.run('cc', '-std=c11', '-O2', '-c', companion_path(e), '-o', t.work/'companion.o')
+            inputs.append(t.work/'companion.o')
+        same(t, inputs, driver=[e['path'], *inputs[1:]])
+    return f
+
+
+for e in load_examples():
+    if not e['fixture'] and e['metadata']['Expect'] in ('run', 'trap'):
+        CASES.append(('spec/'+e['id'], example(e)))
+
+
+@case
+def aobench(t):
+    main = ROOT/'examples/aobench/main.scarp'
+    same(t, [t.scarp(main), '-lm'], driver=[main, '-lm'])
+
+
+@case
+def json(t):
+    main = ROOT/'examples/json/scarp/main.scarp'
+    for f in sorted((ROOT/'examples/json/fixtures').iterdir())[:4]:
+        shutil.rmtree(t.work/'mine', ignore_errors=True)
+        same(t, [t.scarp(main)], driver=[main], run=[f])
+
+
+@case
+def clox(t):
+    main = ROOT/'examples/clox/scarp/main.scarp'
+    for f in sorted((ROOT/'examples/clox/scarp/fixtures').rglob('*.lox'))[:4]:
+        same(t, [t.scarp(main)], driver=[main], run=[f])
+
+
+@case
+def libc_by_address(t):
+    same(t, [t.scarp(HERE/'uses_libc.scarp')], driver=[HERE/'uses_libc.scarp'])
+
+
+@case
+def source_and_object(t):
+    """A source linked at once and its object linked later have the same bytes in memory."""
+    for i, main in enumerate((ROOT/'examples/aobench/main.scarp', HERE/'uses_libc.scarp', ROOT/'scarpc/driver.scarp')):
+        a, b = t.work/f'{i}.a', t.work/f'{i}.b'
+        t.driver(main, '-lm', '-o', a)
+        t.driver(t.scarp(main), '-lm', '-o', b)
+        assert loaded(a) == loaded(b)
+
+
+def loaded(path):
+    data = path.read_bytes()
+    at, count = struct.unpack_from('<Q', data, 32)[0], struct.unpack_from('<H', data, 56)[0]
+    result = []
+    for i in range(count):
+        kind, flags, offset, address, _, size, memory, _ = struct.unpack_from('<IIQQQQQQ', data, at+i*56)
+        if kind == 1:
+            # The header says where the table of sections is, which is after the symbols.
+            bytes_ = data[offset:offset+size]
+            result.append((flags, address, memory, bytes_[64:] if offset == 0 else bytes_))
+    return result
+
+
+@case
+def itself(t):
+    """scarpc linked by scarpc compiles scarpc as scarpc does."""
+    main = ROOT/'scarpc/main.scarp'
+    t.driver(main, '-lm', '-o', t.work/'scarpc')
+    well_formed(t, t.work/'scarpc')
+    t.run(t.scarpc, main, '--no-cache', '-o', t.work/'a.o')
+    t.run(t.work/'scarpc', main, '--no-cache', '-o', t.work/'b.o')
+    assert (t.work/'a.o').read_bytes() == (t.work/'b.o').read_bytes()
+    t.run(t.work/'scarpc', '--emit=exe', '--interp', '/x', main, '-o', t.work/'c', status=2)
+
+
+# ---- C and C++
+
+FLAGS = (['-O0'], ['-O2', '-g'], ['-O2', '-fno-plt'], ['-O2', '-fPIC', '-mtls-dialect=gnu2'], ['-O1', '-fPIC', '-mtls-dialect=gnu'],
+         ['-O2', '-g', '-gz=none', '-ffunction-sections', '-fdata-sections'], ['-O1', '-fcommon', '-fno-asynchronous-unwind-tables'])
+
+
+def c_program(flags):
+    def f(t):
+        t.run('cc', '-shared', '-fPIC', HERE/'c_library.c', '-o', t.work/'liblib.so')
+        o = t.cc('c_program.c', *flags)
+        same(t, [o, '-L.', '-llib'], driver=['--rpath', t.work, o, '-L', t.work, '-llib'], reference=[f'-Wl,-rpath,{t.work}'])
+    return f
+
+
+def cpp_program(flags):
+    def f(t):
+        need('g++')
+        same(t, [t.cc('exceptions.cc', *flags), t.cc('thrower.cc', *flags), '-lstdc++', '-lm'])
+    return f
+
+
+def static_libc():
+    if not Path(subprocess.run(['cc', '-print-file-name=libc.a'], capture_output=True, text=True).stdout.strip()).is_absolute():
+        raise Skip('libc.a')
+
+
+def static(t, inputs, **options):
+    program = same(t, ['-static', *inputs], **options)
+    text = well_formed(t, program)
+    assert 'NEEDED' not in text and 'INTERP' not in text, text
+    return program
+
+
+def static_c(flags):
+    def f(t):
+        static_libc()
+        static(t, [t.cc('c_program.c', *flags), t.cc('c_library.c', *flags)])
+        aligned = t.cc('tls_alignment.c', *flags)
+        static(t, [aligned])
+        same(t, [aligned])
+    return f
+
+
+def static_cpp(flags):
+    def f(t):
+        need('g++')
+        static_libc()
+        static(t, [t.cc('exceptions.cc', *flags), t.cc('thrower.cc', *flags), '-lstdc++', '-lm'])
+    return f
+
+
+@case
+def static_standard_library(t):
+    need('g++')
+    static_libc()
+    o = t.cc('standard_library.cc', '-O2')
+    static(t, [o, '-lstdc++', '-lm'])
+    same(t, [o, '-lstdc++', '-lm'])
+
+
+@case
+def static_scarp(t):
+    static_libc()
+    main = HERE/'uses_libc.scarp'
+    static(t, [t.scarp(main)], driver=['-static', main])
+    main = ROOT/'scarpc/main.scarp'
+    t.driver('-static', main, '-lm', '-o', 'scarpc')
+    for i, compiler in enumerate((t.scarpc, t.work/'scarpc')):
+        t.run(compiler, main, '--no-cache', '-o', f'{i}.o')
+    assert (t.work/'0.o').read_bytes() == (t.work/'1.o').read_bytes()
+
+
+for flags in FLAGS:
+    CASES.append(('c '+' '.join(flags), c_program(flags)))
+    CASES.append(('static c '+' '.join(flags), static_c(flags)))
+    if '-fno-asynchronous-unwind-tables' not in flags:
+        CASES.append(('c++ '+' '.join(flags), cpp_program(flags)))
+        CASES.append(('static c++ '+' '.join(flags), static_cpp(flags)))
+
+
+@case
+def archives(t):
+    """Two archives that need each other, a member with a long name, a weak reference that takes no member, a member that
+    is taken once, and all of an archive."""
+    main = t.cc('main.c', text='''#include <stdio.h>
+int a(int); __attribute__((weak)) int only_weak(void);
+int main(void){ printf("%d %d\\n", a(3), only_weak!=0); return 0; }''')
+    a = t.cc('a.c', text='int b(int); int a(int x){ return x ? b(x-1)+1 : 100; }')
+    b = t.cc('a_member_with_a_name_longer_than_sixteen.c', text='int a(int); int b(int x){ return a(x)+10; }')
+    c = t.cc('c.c', text='#include <stdio.h>\nint only_weak(void){ return 1; }\n__attribute__((constructor)) static void k(void){ puts("whole"); }')
+    for kind in ('rcs', 'rcsT'):
+        for name, members in (('one', [a]), ('two', [b, c])):
+            (t.work/f'lib{name}.a').unlink(missing_ok=True)
+            t.run('ar', kind, f'lib{name}.a', *(m.name for m in members))
+        same(t, [main, '-L.', '-Wl,--start-group', '-lone', '-ltwo', '-Wl,--end-group'],
+             driver=[main, '-L.', '--start-group', '-lone', '-ltwo', '--end-group'])
+        same(t, [main, '-L.', '-Wl,--whole-archive', '-lone', '-ltwo', '-Wl,--no-whole-archive'],
+             driver=[main, '-L.', '--whole-archive', '-lone', '-ltwo', '--no-whole-archive'])
+    t.fails('undefined symbol a', args=['-L.', '-lone', '-ltwo', main])
+
+
+@case
+def plugins(t):
+    """A library opened by the program calls it back: --export-dynamic."""
+    t.run('cc', '-shared', '-fPIC', '-x', 'c', '-', '-o', t.work/'plugin.so', data=b'int host(int); int plug(int x){ return host(x)*2; }')
+    main = t.cc('main.c', text='''#include <dlfcn.h>
+#include <stdio.h>
+int host(int x){ return x+1; }
+int main(void){ void*h=dlopen("./plugin.so",RTLD_NOW); if(!h){ puts("no"); return 1; }
+ int(*f)(int)=dlsym(h,"plug"); printf("%d\\n", f(20)); return 0; }''')
+    same(t, [main], reference=['-rdynamic'], driver=['--export-dynamic', main])
+
+
+@case
+def shared_libraries(t):
+    """A library with versions, one without a soname, one as needed that nothing needs, and RUNPATH."""
+    (t.work/'v.map').write_text('V1 { global: f; local: *; }; V2 { global: g; } V1;')
+    t.run('cc', '-shared', '-fPIC', '-x', 'c', '-', '-Wl,--version-script=v.map', '-o', 'libv.so', '-Wl,-soname,libv.so.1',
+          data=b'int f(void){return 1;} int g(void){return 2;}')
+    shutil.copy(t.work/'libv.so', t.work/'libv.so.1')
+    t.run('cc', '-shared', '-fPIC', '-x', 'c', '-', '-o', 'libplain.so', data=b'int p[2]={3,4};')
+    t.run('cc', '-shared', '-fPIC', '-x', 'c', '-', '-o', 'libunused.so', data=b'int unused(void){return 1;}')
+    main = t.cc('main.c', '-fPIE', text='extern int p[2]; int f(void),g(void); int main(void){ return f()+g()*10+p[1]*20; }')
+    names = ['-lv', '-lplain']
+    program = same(t, [main, '-L.', *names], reference=[f'-Wl,-rpath,{t.work}'],
+                   driver=[main, '-L.', *names, '--as-needed', '-lunused', '--no-as-needed', '--rpath', t.work])
+    text = well_formed(t, program)
+    assert re.findall(r'\(NEEDED\).*\[(.*)\]', text) == ['libv.so.1', 'libplain.so', 'libc.so.6'], text
+    assert f'[{t.work}]' in text and 'V2' in text
+
+
+@case
+def musl(t):
+    lib = Path('/usr/lib/musl/lib')
+    if not (lib/'Scrt1.o').is_file():
+        raise Skip('musl')
+    main = t.scarp('main.scarp', text='unit main\n\nF puts(s: *const u8) -> i32 extern "puts"\n\nF main() -> i32 export "main":\n\tputs("musl\\0".data)\n\tret 3\n')
+    t.driver(main, '--crt-dir', lib, '--dynamic-linker', '/lib/ld-musl-x86_64.so.1', '-o', t.work/'program')
+    assert result(t, t.work/'program') == (3, b'musl\n', b'')
+    assert re.findall(r'\(NEEDED\).*\[(.*)\]', well_formed(t, t.work/'program')) == ['libc.so']
+    t.driver('-static', main, '--crt-dir', lib, '-o', 'program')
+    assert result(t, t.work/'program') == (3, b'musl\n', b'') and 'NEEDED' not in well_formed(t, t.work/'program')
+    need('musl-gcc')
+    for flags in ([], ['-fPIC', '-mtls-dialect=gnu2'], ['-fPIC', '-mtls-dialect=gnu']):
+        t.run('musl-gcc', '-O2', *flags, '-c', HERE/'tls_alignment.c', '-o', 'tls.o')
+        t.driver('-static', 'tls.o', '--crt-dir', lib, '-o', 'mine')
+        t.run('musl-gcc', '-static', 'tls.o', '-o', 'other')
+        assert result(t, t.work/'mine') == result(t, t.work/'other')
+
+
+# ---- the program without a C library
+
+@case
+def no_libc(t):
+    out = t.work/'program'
+    t.driver('--no-libc', HERE/'nolibc.scarp', '-o', out)
+    assert t.run(out, 'a', 'bcd', status=42, env={'X': '1'}).stdout == b'hello\na\nbcd\n'
+    text = well_formed(t, out)
+    assert 'NEEDED' not in text and 'INTERP' not in text and 'EXEC (' in text, text
+    # Objects and archives go along; C needs only what it calls.
+    c = t.cc('extra.c', '-O2', '-fno-stack-protector', text='static int k=4; int twice(int x){ return x*2+k; }')
+    t.run('ar', 'rcs', 'libextra.a', c)
+    main = 'unit main\n\nF twice(x: i32) -> i32 extern "twice"\n\nF main() -> i32 export "main":\n\tret twice(5)\n'
+    (t.work/'main.scarp').write_text(main)
+    t.driver('--no-libc', t.work/'main.scarp', '-L.', '-lextra', '-o', out)
+    t.run(out, status=14)
+    t.fails('needs a C library', args=['--no-libc', t.cc('tls.c', text='__thread int k; int main(void){ return k; }')])
+    t.run(t.scarpc, '--emit=static-exe', '--builtin-start', c, '-o', 'never', status=2)
+
+
+# ---- the driver
+
+@case
+def order_of_cc(t):
+    """The start files and libraries are those of cc, in its order."""
+    start_files(t)
+    static_libc()
+    start_files(t, '-static')
+
+
+def start_files(t, *mode):
+    main = t.cc('main.c', text='int main(void){return 0;}')
+    text = t.run('cc', *mode, '-###', main, '-lm', '-o', 'x', env={**os.environ, 'LC_ALL': 'C'}).stderr.decode().splitlines()
+    text = next((x for x in text if 'crti.o' in x), None)
+    if text is None:
+        raise Skip('cc -###')
+    words = {'-lm': 'libm', '-lc': 'libc', '-lgcc': 'libgcc.a', '-lgcc_s': 'libgcc_s',
+             '-lgcc_s_asneeded': 'libgcc_s', '-lgcc_eh': 'libgcc_eh'}
+    theirs = [words.get(w) or Path(w).name for w in text.replace('"', '').split() if w in words or w.endswith('.o')]
+    mine = []
+    for w in t.driver(*mode, '--dry-run', main, '-lm', '-o', 'x').stdout.decode().split():
+        name = Path(w).name
+        word = name if name.endswith('.o') or name == 'libgcc.a' else re.split(r'[.-]', name)[0]
+        if word in ('libm', 'libc', 'libgcc_s', 'libgcc_eh') or word == name and (name.endswith('.o') or name == 'libgcc.a'):
+            mine.append(word)
+    # How often libgcc is named is not compared: libgcc_s.so is a script that names libgcc.a too, and cc names libgcc_s
+    # again after libc, which means nothing to scarpc: it looks in the shared libraries once, after every input.
+    squeeze = lambda v: [w for i, w in enumerate(v) if not w.startswith('libgcc') or w not in v[:i]]
+    assert squeeze(mine) == squeeze(theirs), f'{mine}\n{theirs}'
+
+
+@case
+def driver_options(t):
+    show = lambda *args, **o: t.driver('--dry-run', *args, **o).stdout.decode().split()
+    o = t.cc('one.c', text='int one(void){return 1;}')
+    t.run('ar', 'rcs', 'libone.a', o)
+    t.run('cc', '-shared', o, '-o', 'libone.so')
+    assert './libone.so' in show('-L.', '-lone', '-o', 'x')
+    assert './libone.a' in show('-L.', '-Bstatic', '-lone', '-Bdynamic', '-o', 'x')
+    assert './libone.a' in show('-L', '.', '-l:libone.a', '-o', 'x')
+    assert './libone.a' in show('-L.', '-l', 'one', '--no-libc', '-o', 'x')
+    # What the driver does not know goes to scarpc where it stands.
+    line = show('a.scarp', '--jobs=3', 'b.o', '--link-map', 'm', '-o', '-strange')
+    at = line.index('a.scarp')
+    assert line[at:at+7] == ['a.scarp', '--jobs=3', 'b.o', '--link-map', 'm', '-o', '-strange'], line
+    # A linker script that is broken, or that loops.
+    (t.work/'libloop.so').write_text('INPUT ( libloop.so )')
+    (t.work/'libopen.so').write_text('/* a comment */ GROUP ( libone.a')
+    (t.work/'libodd.so').write_text('SECTIONS { }')
+    for name, word in (('loop', 'name each other'), ('open', 'without its end'), ('odd', 'SECTIONS'), ('missing', 'no library')):
+        t.fails(word, args=['-L.', f'-l{name}'])
+    t.fails('--no-libc', args=['--crt-dir', t.work, o])
+    p = t.driver('-v', '--no-libc', HERE/'nolibc.scarp', '-o', 'x')
+    assert b'--builtin-start' in p.stderr
+
+
+@case
+def sysroot(t):
+    """A system without GCC's start files, and without cc and ld on the PATH."""
+    lib = t.work/'root/usr/lib'
+    lib.mkdir(parents=True)
+    found = {Path(w).name: w for w in t.driver('--dry-run', 'x.o', '-o', 'x').stdout.decode().split()}
+    for name in ('Scrt1.o', 'crti.o', 'crtn.o', 'libc.so.6', 'libc_nonshared.a', 'ld-linux-x86-64.so.2'):
+        shutil.copy(found[name], lib/name)
+    (lib/'libc.so').write_text('OUTPUT_FORMAT(elf64-x86-64)\nGROUP ( /usr/lib/libc.so.6 /usr/lib/libc_nonshared.a  AS_NEEDED ( /usr/lib/ld-linux-x86-64.so.2 ) )\n')
+    p = t.driver('-v', '--sysroot', t.work/'root', HERE/'uses_libc.scarp', '-o', 'program', env={'PATH': '/none', 'HOME': str(t.work)})
+    assert b'crtbegin' not in p.stderr and b' /usr/lib/' not in p.stderr, p.stderr
+    assert result(t, t.work/'program')[0] == 5
+
+
+@case
+def status_of_scarpc(t):
+    """A program that does not compile: scarpc's own diagnostics and status."""
+    (t.work/'bad.scarp').write_text('unit bad\n\nF main() -> i32 export "main":\n\tret nothing\n')
+    a = t.run(t.scarpc, 'bad.scarp', '-o', 'x.o', status=None)
+    b = t.driver('bad.scarp', '-o', 'x', status=None)
+    assert a.returncode == b.returncode != 0 and a.stderr == b.stderr, (a, b)
+    assert not (t.work/'x').exists()
+
+
+@case
+def roles(t):
+    """The driver uses base only, and scarpc opens only the files it is given."""
+    text = (ROOT/'scarpc/driver.scarp').read_text()
+    assert set(re.findall(r'^(?:use|mod) (\w+)', text, re.M)) == {'base'}
+    need('strace')
+    o = t.cc('main.c', text='#include <stdio.h>\nint main(void){puts("x");return 0;}')
+    line = t.driver('--dry-run', o, '-lm', '-o', t.work/'x').stdout.decode().split()
+    t.run('strace', '-f', '-e', 'trace=open,openat', '-o', 'trace', *line)
+    opened = set(re.findall(r'open(?:at)?\((?:AT_FDCWD, )?"([^"]+)"', (t.work/'trace').read_text()))
+    given = {w for w in line if w.startswith('/')}
+    for path in opened-given:
+        assert path.startswith((str(t.work)+'/', '/etc/ld.so', '/proc/', '/sys/', '/dev/')) or re.match(r'(/usr)?/lib(64)?/lib[cm]\.so\.6$', path), path
+
+
+# ---- what is refused
+
+@case
+def symbols_refused(t):
+    a = t.cc('a.c', text='int gone(void), lost(void); int two(void){return 1;} int main(void){ return gone()+lost(); }')
+    b = t.cc('b.c', text='int two(void){return 2;}')
+    text = t.fails('undefined symbol gone', 'undefined symbol lost', 'a.o', args=[a])
+    t.fails('two', 'a.o', 'b.o', args=[a, b])
+    t.fails('undefined symbol main', args=[b])
+    (t.work/'main.scarp').write_text('unit main\n\nF gone() extern "gone_c"\n\nF main() -> i32 export "main":\n\tgone()\n\tret 0\n')
+    t.fails('undefined symbol gone_c', args=[t.work/'main.scarp'])
+    assert text.count('undefined symbol') == 2, text
+
+
+@case
+def inputs_refused(t):
+    main = t.cc('main.c', text='int main(void){return 0;}')
+    t.fails('-fPIE', args=[t.cc('fixed.c', '-fno-pie', text='int v; int *f(void){ return &v; } int main(void){return f()==0;}')])
+    t.fails('link-time', args=[t.cc('lto.c', '-flto', text='int k;'), main])
+    if t.run('cc', '-m32', '-c', 'main.c', '-o', 'm32.o', status=None).returncode == 0:
+        t.fails('m32.o', args=[t.work/'m32.o'])
+    (t.work/'text.o').write_text('not an object')
+    t.fails('text.o', args=[main, t.work/'text.o'])
+    t.fails('absent.o', args=[main, t.work/'absent.o'])
+    t.fails('NoExecutable', args=['--target', 'wasm32', HERE/'nolibc.scarp'])
+    for args in (['--emit=obj', main], ['--emit=odd', main], ['--emit=exe', main], ['--emit=static-exe', '--interp', '/x', main],
+                 ['--emit=static-exe', '--start-group', main], ['--emit=static-exe', '--end-group', main],
+                 ['--emit=exe', '--interp', '/x', '-S', HERE/'nolibc.scarp'], ['--rpath', '/x', HERE/'nolibc.scarp'],
+                 ['--emit=static-exe', '--builtin-start', '/usr/lib/libc.so.6', main]):
+        p = t.run(t.scarpc, *args, '-o', 'never', status=2)
+        assert p.stderr and not (t.work/'never').exists(), args
+    before = main.read_bytes()
+    t.driver(main, '-o', main, status=2)
+    assert main.read_bytes() == before
+
+
+@case
+def broken_inputs(t):
+    """Objects, archives and libraries cut short or with bytes changed: a diagnostic or a program, never a crash."""
+    a = t.cc('a.c', '-g', text='extern int d; int f(int); static __thread int k; int main(void){ return f(d)+k; }')
+    b = t.cc('b.c', text='int d=1; int f(int x){ return x; }')
+    t.run('ar', 'rcs', 'libb.a', b)
+    t.run('cc', '-shared', '-fPIC', '-x', 'c', '-', '-o', 'libb.so', data=b'int d=1; int f(int x){ return x; }')
+    line = t.driver('--dry-run', a, 'b.input', '-o', 'x').stdout.decode().split()
+    failed = 0
+    seed = 12345
+    for source, others in ((a, 'libb.a'), (t.work/'libb.a', None), (t.work/'libb.so', None)):
+        data = source.read_bytes()
+        for i in range(130):
+            changed = bytearray(data)
+            seed = (seed*1103515245+12345) % 2**31
+            if i % 3 == 0:
+                changed = changed[:seed % len(data)]
+            else:
+                for _ in range(1+i % 4):
+                    seed = (seed*1103515245+12345) % 2**31
+                    # The headers and tables are where a change does most.
+                    span = 64 if i % 3 == 1 else len(data)
+                    changed[(seed >> 8) % span] = (seed >> 3) & 255
+            broken = t.work/'broken'
+            broken.write_bytes(changed)
+            inputs = [str(broken), others] if others else [str(a), str(broken)]
+            command = [w for w in line if w not in (str(a), 'b.input')]
+            at = next(k for k, w in enumerate(command) if w.endswith('crtbeginS.o') or w.endswith('crti.o'))+1
+            p = t.run(*command[:at], *inputs, *command[at:], status=None)
+            assert p.returncode in (0, 2), (source.name, i, p.returncode, p.stderr[-300:])
+            failed += p.returncode != 0
+            if p.returncode:
+                assert p.stderr, (source.name, i)
+                assert not (t.work/'x').exists()
+            (t.work/'x').unlink(missing_ok=True)
+    assert failed > 100, failed
+
+
+# ---- the tools around, and the same bytes every time
+
+@case
+def names_for_tools(t):
+    main = t.work/'main.scarp'
+    main.write_text('unit main\n\nF broken_here(p: *i32) -> i32:\n\tret *p\n\nF main() -> i32 export "main":\n\tret broken_here(null)\n')
+    t.driver(main, '-o', 'program')
+    runner = t.scarpc.parent/'scarp-run'
+    if runner.is_file():
+        p = t.run(runner, '--entry', main, './program', status=None)
+        for core in re.findall(rb'/tmp/scarp-run-\d+\.core', p.stdout+p.stderr):
+            Path(core.decode()).unlink(missing_ok=True)
+        assert b'broken_here' in p.stdout+p.stderr, p
+    need('gdb')
+    o = t.cc('trap.c', '-g', '-O0', text='int deep(int x){ __builtin_trap(); return x; }\nint main(void){ return deep(4); }')
+    t.driver(o, '-o', 'c_program')
+    text = t.run('gdb', '-nx', '-batch', '-ex', 'run', '-ex', 'bt', './program').stdout.decode()
+    assert 'broken_here' in text, text
+    text = t.run('gdb', '-nx', '-batch', '-ex', 'run', '-ex', 'bt', './c_program').stdout.decode()
+    assert 'deep (x=4)' in text and 'trap.c:1' in text, text
+
+
+@case
+def same_bytes(t):
+    main = ROOT/'scarpc/driver.scarp'
+    cache = t.work/'cache'
+    outputs = set()
+    for i, options in enumerate((['--jobs=1', '--no-cache'], ['--jobs=16', '--no-cache'], ['--jobs=16', '--no-cache', '--schedule-seed=7'],
+                                 ['--cache-dir', cache], ['--cache-dir', cache], ['--check-leaks', '--no-cache'], ['--verify-debug', '--no-cache'])):
+        t.driver(main, *options, '-o', f'p{i}')
+        outputs.add((t.work/f'p{i}').read_bytes())
+    assert len(outputs) == 1
+
+
+@case
+def link_map(t):
+    o = t.cc('one.c', text='int one(void){return 1;}')
+    t.run('ar', 'rcs', 'libone.a', o)
+    main = t.cc('main.c', text='int one(void); int main(void){return one();}')
+    t.driver(main, '-L.', '-lone', '--link-map=map', '-o', 'x')
+    text = (t.work/'map').read_text()
+    assert re.search(r'^[0-9a-f]{16} [0-9a-f]+ one \./libone\.a\(one\.o\)', text, re.M) and 'needs libc.so.6' in text, text
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--compiler', type=Path, default=BOOTSTRAP)
+    parser.add_argument('--driver', type=Path, default=ROOT/'out/scarp-driver')
+    parser.add_argument('--case', action='append', default=[], help='only the cases whose names contain this')
+    parser.add_argument('--times', action='store_true')
+    args = parser.parse_args()
+    cases = [(n, f) for n, f in CASES if not args.case or any(c in n for c in args.case)]
+    (ROOT/'out').mkdir(exist_ok=True)
+    failures, skipped = 0, []
+    with tempfile.TemporaryDirectory(prefix='link-', dir=ROOT/'out') as td:
+        tools = Tools(args.compiler.resolve(), args.driver.resolve(), Path(td))
+
+        def one(item):
+            name, f = item
+            start = time.time()
+            try:
+                f(tools.at(name))
+            except Skip as e:
+                return name, 'skip', str(e), time.time()-start
+            except Exception as e:
+                return name, 'fail', f'{type(e).__name__}: {e}', time.time()-start
+            return name, 'ok', '', time.time()-start
+        with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+            for name, state, why, seconds in pool.map(one, cases):
+                if args.times and seconds > 1:
+                    print(f'{seconds:6.1f}s {name}')
+                if state == 'fail':
+                    failures += 1
+                    print(f'FAIL {name}: {why}')
+                elif state == 'skip':
+                    skipped.append(f'{name} (no {why})')
+    if skipped:
+        print('skipped: '+', '.join(skipped))
+    print(f'link: {len(cases)-failures-len(skipped)} of {len(cases)} cases passed')
+    return bool(failures)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

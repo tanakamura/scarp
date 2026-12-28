@@ -118,7 +118,7 @@ pub F debug_for(s: *Query, rootp: Str, out: **QueryDebug) -> Err:
 		ret e
 	let d = ptrcast(*QueryDebug, arena_alloc(s.arena, sizeof(QueryDebug)))
 	d.info = info
-	d.text = program.image.text
+	d.text = x86_of(program).own.text
 	d.mask = buf_new(s.arena)
 	let k: isize = 0
 	while k < d.text.len:
@@ -326,7 +326,7 @@ pub F clip(mem: *Arena, text: Str, width: isize) -> Str:
 # frame_locals lists the locals of df at instruction index once its body frame is set up, with their
 # addresses when rbp is known (not 0). null when the frame has no list (a Go nil).
 pub F frame_locals(s: *Query, df: *DebugFunction, index: isize, rule: FrameRule, rbp: u64) -> *JArr:
-	let ins = s.current.info.program.machine.data[index]
+	let ins = x86_of(s.current.info.program).machine.data[index]
 	ret frame_locals_of(s, df.function, &ins.origins, rule, rbp)
 
 # frame_locals_of lists the locals of function fn in a frame whose instruction has the origins origins: the
@@ -403,7 +403,7 @@ pub F query_locate(s: *Query, r: *JObj, out: **JObj) -> Err:
 	if index < 0:
 		*out = null
 		ret qfail(s.arena, "NO_CODE", str_cat(s.arena, "no instruction at .text offset ", itoa(s.arena, offset)))
-	let ins = d.info.program.machine.data[index]
+	let ins = x86_of(d.info.program).machine.data[index]
 	let line = d.info.lines.data[index]
 	let o = jobj_new(s.arena)
 	jobj_set(o, "text_offset", jint(cvt(i64, line.offset)))
@@ -476,8 +476,8 @@ pub F query_instructions(s: *Query, r: *JObj, out: **JObj) -> Err:
 	let list = jarr_new(s.arena)
 	let total: isize = 0
 	let index: isize = 0
-	while index < d.info.program.machine.len:
-		let ins = d.info.program.machine.data[index]
+	while index < x86_of(d.info.program).machine.len:
+		let ins = x86_of(d.info.program).machine.data[index]
 		let line = d.info.lines.data[index]
 		if line.encoded == null:
 			index = index + 1

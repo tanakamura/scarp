@@ -1,0 +1,290 @@
+unit
+
+# The program the compiler generated, as the linker takes it: the functions' fragments, whose fields already know the
+# fragment they aim at, so that no name of the program itself is ever looked up.
+
+# DataItem is a V the program defines (SPEC-symbol-data): in .data when it has a literal, else in .bss. name is
+# its export, or else its local label; offset is its place in its section, and bits the value of its literal.
+pub R DataItem:
+	name: Str
+	exported: bool
+	bss: bool
+	offset: isize
+	size: isize
+	alignment: isize
+	bits: u64
+
+# OwnCode is that program. own_place gives everything its place: starts is the start of each fragment in .text (-1 for
+# a function without a body), labels the places of the fragments' labels, symbols their symbol directives in order, and
+# the sizes and alignments are those of the four sections. own_join makes the sections' bytes in text, rodata and data,
+# and relocs, the fields of .text aimed at what is not in .text (at: the field's offset in .text).
+pub R OwnCode:
+	fragments: *CodeFragment
+	count: isize
+	constants: Vec[DataItem]
+	items: Vec[DataItem]
+	starts: Vec[isize]
+	labels: Table
+	symbols: Vec[TextSymbol]
+	rodata_labels: Table
+	data_labels: Table
+	bss_labels: Table
+	text_size: isize
+	text_align: isize
+	rodata_size: isize
+	rodata_align: isize
+	data_size: isize
+	data_align: isize
+	bss_size: isize
+	bss_align: isize
+	has_data: bool
+	has_bss: bool
+	text: Buf
+	rodata: Buf
+	data: Buf
+	relocs: Vec[Relocation]
+
+# own_new is the program of count fragments, its constants and data still to be added.
+pub F own_new(mem: *Arena, fragments: *CodeFragment, count: isize) -> *OwnCode:
+	let own = ptrcast(*OwnCode, arena_alloc(mem, sizeof(OwnCode)))
+	own.fragments = fragments
+	own.count = count
+	own.constants = vec_new(mem, cvt(isize, sizeof(DataItem)))
+	own.items = vec_new(mem, cvt(isize, sizeof(DataItem)))
+	ret own
+
+# own_place places the program: each fragment at a multiple of 16 of .text; .rodata's constants and then the strings of
+# the fragments, in order; and its V in declaration order, the ones with a literal in .data, the others in .bss.
+pub F own_place(mem: *Arena, own: *OwnCode):
+	own.starts = vec_make_zero(mem, cvt(isize, sizeof(isize)), own.count)
+	own.labels = table_new(mem, 1, 16, 8)
+	own.symbols = vec_new(mem, cvt(isize, sizeof(TextSymbol)))
+	own.text_align = 1
+	let count: isize = 0
+	let i: isize = 0
+	while i < own.count:
+		count = count + (offset(own.fragments, i)).labels.len
+		i = i + 1
+	table_reserve(&own.labels, count)
+	i = 0
+	while i < own.count:
+		let f = offset(own.fragments, i)
+		own.starts.data[i] = -1
+		i = i + 1
+		if f.code.len == 0:
+			continue
+		let base = inline alignTo(own.text_size, 16)
+		own.starts.data[i - 1] = base
+		own.text_align = 16
+		own.text_size = base + f.code.len
+		let l: isize = 0
+		while l < f.labels.len:
+			let label = f.labels.data[l]
+			l = l + 1
+			let at = label.at + base
+			table_put_str(&own.labels, label.name, ptrcast(*u8, &at))
+		let s: isize = 0
+		while s < f.symbols.len:
+			vec_push(&own.symbols, &f.symbols.data[s])
+			s = s + 1
+	own_place_rodata(mem, own)
+	own_place_data(mem, own)
+	ret
+
+pub F own_place_rodata(mem: *Arena, own: *OwnCode):
+	own.rodata_labels = table_new(mem, 1, 16, 8)
+	own.rodata_align = 1
+	let size: isize = 0
+	let i: isize = 0
+	while i < own.constants.len:
+		let item = &own.constants.data[i]
+		i = i + 1
+		size = inline alignTo(size, item.alignment)
+		own.rodata_align = inline imax(own.rodata_align, item.alignment)
+		item.offset = size
+		table_put_str(&own.rodata_labels, item.name, ptrcast(*u8, &size))
+		size = size + item.size
+	i = 0
+	while i < own.count:
+		let f = offset(own.fragments, i)
+		i = i + 1
+		let d: isize = 0
+		while d < f.strings.len:
+			let data = &f.strings.data[d]
+			d = d + 1
+			if data.align > 1:
+				size = inline alignTo(size, data.align)
+				own.rodata_align = inline imax(own.rodata_align, data.align)
+			# Only its fragment aims at a string, and its fields carry its place (fragment_targets): no label.
+			data.at = size
+			size = size + slen(data.bytes)
+	own.rodata_size = size
+	ret
+
+pub F own_place_data(mem: *Arena, own: *OwnCode):
+	own.data_labels = table_new(mem, 1, 16, 8)
+	own.bss_labels = table_new(mem, 1, 16, 8)
+	own.data_align = 1
+	own.bss_align = 1
+	let i: isize = 0
+	while i < own.items.len:
+		let item = &own.items.data[i]
+		i = i + 1
+		if item.bss:
+			item.offset = inline alignTo(own.bss_size, item.alignment)
+			own.bss_size = item.offset + item.size
+			own.bss_align = inline imax(own.bss_align, item.alignment)
+			own.has_bss = true
+			table_put_str(&own.bss_labels, item.name, ptrcast(*u8, &item.offset))
+		else:
+			item.offset = inline alignTo(own.data_size, item.alignment)
+			own.data_size = item.offset + item.size
+			own.data_align = inline imax(own.data_align, item.alignment)
+			own.has_data = true
+			table_put_str(&own.data_labels, item.name, ptrcast(*u8, &item.offset))
+	ret
+
+# own_write writes the bytes of the placed program at text, rodata and data, whose bytes are zero: the fields of .text
+# are still to be filled (own_fields).
+pub F own_write(own: *OwnCode, text: *u8, rodata: *u8, data: *u8):
+	let end: isize = 0
+	let i: isize = 0
+	while i < own.count:
+		let f = offset(own.fragments, i)
+		let base = own.starts.data[i]
+		i = i + 1
+		if base < 0:
+			continue
+		nop_fill(offset(text, end), base - end)
+		memcpy(offset(text, base), f.code.data, cvt(usize, f.code.len))
+		end = base + f.code.len
+		let d: isize = 0
+		while d < f.strings.len:
+			let string = &f.strings.data[d]
+			d = d + 1
+			if string.bytes.len > 0:
+				memcpy(offset(rodata, string.at), string.bytes.data, string.bytes.len)
+	own_write_items(&own.constants, rodata)
+	own_write_items(&own.items, data)
+	ret
+
+# own_write_items writes the items that have bytes at their places from base.
+pub F own_write_items(items: *Vec[DataItem], base: *u8):
+	let i: isize = 0
+	while i < items.len:
+		let item = &items.data[i]
+		i = i + 1
+		let k: isize = 0
+		while k < item.size && !item.bss:
+			*offset(base, item.offset + k) = cvt(u8, item.bits >> cvt(u64, 8 * k))
+			k = k + 1
+	ret
+
+# own_fields goes through the open fields of the fragments. With text, the ones aimed at .text get their distance
+# there; with open, the others are appended to it, at their place in .text, a string's with its place in .rodata.
+pub F own_fields(own: *OwnCode, text: *u8, open: *Vec[Relocation]):
+	let i: isize = 0
+	while i < own.count:
+		let f = offset(own.fragments, i)
+		let base = own.starts.data[i]
+		i = i + 1
+		let r: isize = 0
+		while r < f.relocs.len:
+			let reloc = f.relocs.data[r]
+			r = r + 1
+			reloc.at = reloc.at + base
+			if reloc.string != 0:
+				if open != null:
+					reloc.rodata = (f.strings.data[reloc.string - 1]).at + 1
+					vec_push(open, &reloc)
+				continue
+			let target: isize = -1
+			if reloc.callee != 0:
+				target = fragment_label(offset(own.fragments, reloc.callee - 1), reloc.target)
+				if target >= 0:
+					target = target + own.starts.data[reloc.callee - 1]
+			else:
+				let found = table_get_str(&own.labels, reloc.target)
+				if found != null:
+					target = *ptrcast(*isize, found)
+			if target < 0:
+				if open != null:
+					vec_push(open, &reloc)
+			elif text != null:
+				put_u32(offset(text, reloc.at), cvt(u32, cvt(i32, target - (reloc.at + reloc.distance))))
+	ret
+
+# own_join makes the bytes of the placed program for an object file, which leaves its other fields to its relocations.
+pub F own_join(mem: *Arena, own: *OwnCode):
+	own.text = buf_zeros(mem, own.text_size)
+	own.rodata = buf_zeros(mem, own.rodata_size)
+	own.data = buf_zeros(mem, own.data_size)
+	own.relocs = vec_new(mem, cvt(isize, sizeof(Relocation)))
+	own_write(own, own.text.data, own.rodata.data, own.data.data)
+	own_fields(own, own.text.data, &own.relocs)
+	ret
+
+# fragment_label is the offset of the label name in the fragment f (-1 when f does not define it).
+pub F fragment_label(f: *CodeFragment, name: Str) -> isize:
+	let l: isize = 0
+	while l < f.labels.len:
+		let label = &f.labels.data[l]
+		l = l + 1
+		if str_eq(label.name, name):
+			ret label.at
+	ret -1
+
+# nop_forms holds one NOP instruction of each length from 1 to 9 bytes.
+pub F nop_form(n: isize) -> Str:
+	if n == 1:
+		ret "\x90"
+	if n == 2:
+		ret "\x66\x90"
+	if n == 3:
+		ret "\x0f\x1f\x00"
+	if n == 4:
+		ret "\x0f\x1f\x40\x00"
+	if n == 5:
+		ret "\x0f\x1f\x44\x00\x00"
+	if n == 6:
+		ret "\x66\x0f\x1f\x44\x00\x00"
+	if n == 7:
+		ret "\x0f\x1f\x80\x00\x00\x00\x00"
+	if n == 8:
+		ret "\x0f\x1f\x84\x00\x00\x00\x00\x00"
+	if n == 9:
+		ret "\x66\x0f\x1f\x84\x00\x00\x00\x00\x00"
+	ret ""
+
+# nop_bytes returns n bytes of NOP instructions, as the longest forms first.
+pub F nop_bytes(n: isize, out: *Buf):
+	let left = n
+	while left > 0:
+		let size = left
+		if size > 9:
+			size = 9
+		let form = nop_form(size)
+		buf_str(out, form)
+		left = left - size
+	ret
+
+# nop_fill writes n bytes of NOP instructions at p.
+pub F nop_fill(p: *u8, n: isize):
+	let at: isize = 0
+	while at < n:
+		let form = nop_form(imin(n - at, 9))
+		memcpy(offset(p, at), form.data, form.len)
+		at = at + slen(form)
+	ret
+
+# buf_zeros is a buffer of n zero bytes in mem.
+pub F buf_zeros(mem: *Arena, n: isize) -> Buf:
+	let b = buf_new(mem)
+	buf_reserve(&b, n)
+	b.len = n
+	ret b
+
+# put_u32 writes value at p, little-endian.
+pub F put_u32(p: *u8, value: u32):
+	*ptrcast(*u32, p) = value
+	ret

@@ -62,6 +62,7 @@ pub F cache_types_fp(p: *VProgram) -> Fp:
 		fatal("cache: the compiler cannot read its own executable (/proc/self/exe)")
 	buf_str(&b, fp_hex(p.lasting, fp_of(image)))
 	arena_free(scratch)
+	buf_str(&b, p.target.name)
 	let i: isize = 0
 	while i < p.types.len:
 		let ty = p.types.data[i]
@@ -351,15 +352,17 @@ pub F cache_get_blob(mem: *Arena, dir: Str, name: Str) -> Str:
 		ret str_empty()
 	ret bytes
 
-# cache_graph_path names the graph of the program whose entry is entry, for this compiler.
-pub F cache_graph_path(mem: *Arena, dir: Str, entry: Str) -> Str:
+# cache_graph_path names the graph of the program whose entry is entry, for this compiler and target.
+pub F cache_graph_path(mem: *Arena, dir: Str, target: Str, entry: Str) -> Str:
 	let exe = str_empty()
 	read_file(mem, "/proc/self/exe", &exe)
 	let canonical = entry
 	realpath(mem, entry, &canonical)
 	let b = buf_new(mem)
 	buf_str(&b, fp_hex(mem, fp_of(exe)))
-	buf_str(&b, " x86_64-linux-elf ")
+	buf_str(&b, " ")
+	buf_str(&b, target)
+	buf_str(&b, " ")
 	buf_str(&b, canonical)
 	ret path_join(mem, path_join(mem, dir, "graphs"), fp_hex(mem, fp_of(buf_text(&b))))
 
@@ -480,28 +483,6 @@ pub F put_str(b: *Buf, s: Str):
 	buf_bytes_of(b, s.data, cvt(isize, s.len))
 	ret
 
-pub F put_operand(b: *Buf, o: *Operand):
-	if o == null:
-		buf_byte(b, 0)
-		ret
-	buf_byte(b, 1)
-	put_int(b, o.kind)
-	put_int(b, o.reg)
-	put_int(b, o.width)
-	put_int(b, cvt(isize, o.displacement))
-	put_str(b, o.name)
-	put_int(b, o.family)
-	put_u64(b, o.first)
-	put_int(b, o.second)
-	put_int(b, o.index)
-	put_int(b, o.scale)
-	if o.got:
-		buf_byte(b, 1)
-	else:
-		buf_byte(b, 0)
-	put_operand(b, o.reference)
-	ret
-
 pub F cache_encode(mem: *Arena, f: *CodeFragment) -> Str:
 	let b = buf_new(mem)
 	put_str(&b, "scarpc-fragment 3")
@@ -584,24 +565,6 @@ pub F get_str(r: *Reader) -> Str:
 	r.at = r.at + n
 	ret s
 
-pub F get_operand(mem: *Arena, r: *Reader) -> *Operand:
-	if get_byte(r) == 0:
-		ret null
-	let o = ptrcast(*Operand, arena_alloc(mem, sizeof(Operand)))
-	o.kind = get_int(r)
-	o.reg = get_int(r)
-	o.width = get_int(r)
-	o.displacement = cvt(i64, get_int(r))
-	o.name = get_str(r)
-	o.family = get_int(r)
-	o.first = get_u64(r)
-	o.second = get_int(r)
-	o.index = get_int(r)
-	o.scale = get_int(r)
-	o.got = get_byte(r) == 1
-	o.reference = get_operand(mem, r)
-	ret o
-
 # cache_decode makes the fragment of cache_encode's bytes; false when they are not one. A saved fragment has no
 # text view: the cache serves only builds that write the object.
 pub F cache_decode(mem: *Arena, bytes: Str, out: *CodeFragment) -> bool:
@@ -609,11 +572,7 @@ pub F cache_decode(mem: *Arena, bytes: Str, out: *CodeFragment) -> bool:
 	if !str_eq(get_str(&r), "scarpc-fragment 3"):
 		ret false
 	let f = zero(CodeFragment)
-	f.code = buf_new(mem)
-	f.relocs = vec_new(mem, cvt(isize, sizeof(Relocation)))
-	f.labels = vec_new(mem, cvt(isize, sizeof(TextLabel)))
-	f.symbols = vec_new(mem, cvt(isize, sizeof(TextSymbol)))
-	f.strings = vec_new(mem, cvt(isize, sizeof(TextData)))
+	fragment_lists(mem, &f)
 	let code = get_str(&r)
 	buf_bytes_of(&f.code, code.data, cvt(isize, code.len))
 	let n = get_int(&r)

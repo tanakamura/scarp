@@ -1,0 +1,378 @@
+unit
+
+# What an executable is linked from, and what its names mean.
+
+# LinkPiece is a run of bytes that is placed as one: a section of an input, a section of the compiler's program (own is one
+# of OWN_*, its bytes made by own_write), or one the linker makes, whose bytes it writes at made. bytes is null when it has none (.bss). relas are the
+# rela_count entries of its relocations, 24 bytes each as in the file. out is the section of the output it goes to and
+# at its place there; a discarded piece (a COMDAT group another file has) goes nowhere. frame marks an .eh_frame,
+# whose records are placed one by one (frames.scarp).
+pub R LinkPiece:
+	file: *File
+	name: Str
+	kind: u64
+	flags: u64
+	align: u64
+	size: u64
+	bytes: *const u8
+	made: *u8
+	relas: *const u8
+	rela_count: isize
+	own: isize
+	discarded: bool
+	frame: bool
+	out: *OutSection
+	at: u64
+
+pub C OWN_TEXT: isize = 1
+pub C OWN_RODATA: isize = 2
+pub C OWN_DATA: isize = 3
+pub C OWN_BSS: isize = 4
+
+# File is an input object. pieces and symbols are by the section's and the symbol's index in the file; a section that
+# is not linked has none.
+pub R File:
+	name: Str
+	pieces: Vec[*LinkPiece]
+	symbols: Vec[*Sym]
+
+# The states of a symbol. A shared one is defined by a shared library, and an absolute one has no piece.
+pub C SYM_UNDEFINED: isize = 0
+pub C SYM_DEFINED: isize = 1
+pub C SYM_COMMON: isize = 2
+pub C SYM_SHARED: isize = 3
+
+# Sym is a symbol: one for each global name, and one for each local symbol of a file. value is its place in piece (a
+# number without one; the alignment of a common one). weak is said of its definition; wanted that a reference that is
+# not weak needs it, by_shared that a shared library names it, so that the executable's definition has to be visible to
+# it. shared, index and version say which library defines it and how (Shared, elf). got, tls_got, tls_pair, tls_desc
+# and plt are 1 + its place in those tables, dynamic 1 + its place among the symbols of the dynamic table; copied is
+# set when the executable holds the library's data, pinned when its PLT entry is the function's address, and provided when the
+# linker defines it (PROVIDE_*).
+pub R Sym:
+	name: Str
+	state: isize
+	kind: isize
+	piece: *LinkPiece
+	value: u64
+	size: u64
+	file: *File
+	local: bool
+	weak: bool
+	hidden: bool
+	referred: bool
+	wanted: bool
+	by_shared: bool
+	shared_wanted: bool
+	shared: *Shared
+	index: isize
+	version: isize
+	looked: isize
+	want_version: Str
+	got: isize
+	tls_got: isize
+	tls_pair: isize
+	tls_desc: isize
+	plt: isize
+	dynamic: isize
+	copied: bool
+	pinned: bool
+	provided: isize
+
+# Shared is a shared library of the link, as its reader (elf) left it: data is the file, and the tables are places in
+# it. versions names its versions by their index; used are those the executable asks for, by index 1 + their number in
+# the output.
+pub R Shared:
+	name: Str
+	path: Str
+	data: Str
+	as_needed: bool
+	needed: bool
+	symbols: *const u8
+	count: isize
+	first: isize
+	strings: *const u8
+	string_size: u64
+	version_of: *const u8
+	hash: *const u8
+	hash_size: u64
+	buckets: u64
+	bloom_size: u64
+	bloom_shift: u64
+	by_name: Table
+	versions: Vec[Str]
+	used: Vec[isize]
+
+# Linker is one link of an executable. pie is false for a static executable at a fixed address. own is the compiler's
+# program and own_file its pieces as an input. errors is the text of what is wrong, a line each.
+pub R Linker:
+	mem: *Arena
+	pie: bool
+	bare: bool
+	export_all: bool
+	own: *OwnCode
+	own_file: *File
+	files: Vec[*File]
+	table: Table
+	symbols: Vec[*Sym]
+	groups: Table
+	shared: Vec[*Shared]
+	errors: Buf
+	failures: isize
+	warnings: Buf
+	sections: Vec[*OutSection]
+	by_name: Table
+	got: Vec[GotEntry]
+	got_size: u64
+	got_piece: *LinkPiece
+	module_got: isize
+	plt: Vec[*Sym]
+	plt_piece: *LinkPiece
+	chooser_piece: *LinkPiece
+	fixes: Vec[Fix]
+	frames: Vec[Frame]
+	frame_piece: *LinkPiece
+	frame_table: *LinkPiece
+	frame_count: isize
+	entry: *Sym
+	base: u64
+	tls_start: u64
+	tls_end: u64
+	tls_align: u64
+	image_end: u64
+	file_end: u64
+
+pub F linker_new(mem: *Arena, pie: bool) -> *Linker:
+	let l = ptrcast(*Linker, arena_alloc(mem, sizeof(Linker)))
+	l.mem = mem
+	l.pie = pie
+	l.files = vec_new(mem, 8)
+	l.table = table_new(mem, 1, 16, 8)
+	l.symbols = vec_new(mem, 8)
+	l.groups = table_new(mem, 1, 16, 1)
+	l.shared = vec_new(mem, 8)
+	l.errors = buf_new(mem)
+	l.warnings = buf_new(mem)
+	l.sections = vec_new(mem, 8)
+	l.by_name = table_new(mem, 1, 16, 8)
+	l.got = vec_new(mem, cvt(isize, sizeof(GotEntry)))
+	l.plt = vec_new(mem, 8)
+	l.fixes = vec_new(mem, cvt(isize, sizeof(Fix)))
+	l.frames = vec_new(mem, cvt(isize, sizeof(Frame)))
+	l.tls_align = 1
+	if !pie:
+		l.base = 4194304
+	ret l
+
+# link_error records what is wrong with the link: where, then what. The first 50 are written; the rest are counted.
+pub F link_error(l: *Linker, place: Str, what: Str, name: Str):
+	l.failures = l.failures + 1
+	if l.failures > 50:
+		ret
+	buf_str(&l.errors, "\n  ")
+	buf_str(&l.errors, place)
+	buf_str(&l.errors, ": ")
+	buf_str(&l.errors, what)
+	buf_str(&l.errors, name)
+	ret
+
+pub F link_warning(l: *Linker, place: Str, what: Str):
+	buf_str(&l.warnings, str_cat3(l.mem, "scarpc: warning: ", place, ": "))
+	buf_str(&l.warnings, what)
+	buf_str(&l.warnings, "\n")
+	ret
+
+pub F file_new(l: *Linker, name: Str) -> *File:
+	let f = ptrcast(*File, arena_alloc(l.mem, sizeof(File)))
+	f.name = name
+	f.pieces = vec_new(l.mem, 8)
+	f.symbols = vec_new(l.mem, 8)
+	vec_push(&l.files, &f)
+	ret f
+
+pub F piece_new(l: *Linker, file: *File, name: Str, kind: u64, flags: u64, align: u64, size: u64) -> *LinkPiece:
+	let p = ptrcast(*LinkPiece, arena_alloc(l.mem, sizeof(LinkPiece)))
+	p.file = file
+	p.name = name
+	p.kind = kind
+	p.flags = flags
+	p.align = align
+	p.size = size
+	if align == 0:
+		p.align = 1
+	ret p
+
+# sym_get is the global symbol called name, made undefined when there is none yet.
+pub F sym_get(l: *Linker, name: Str) -> *Sym:
+	let found = table_get_str(&l.table, name)
+	if found != null:
+		ret *ptrcast(**Sym, found)
+	let s = ptrcast(*Sym, arena_alloc(l.mem, sizeof(Sym)))
+	s.name = name
+	table_put_str(&l.table, name, ptrcast(*u8, &s))
+	vec_push(&l.symbols, &s)
+	ret s
+
+# sym_find is the global symbol called name, or null.
+pub F sym_find(l: *Linker, name: Str) -> *Sym:
+	let found = table_get_str(&l.table, name)
+	if found == null:
+		ret null
+	ret *ptrcast(**Sym, found)
+
+pub F sym_local(l: *Linker, name: Str, kind: isize, piece: *LinkPiece, value: u64, size: u64) -> *Sym:
+	let s = ptrcast(*Sym, arena_alloc(l.mem, sizeof(Sym)))
+	s.name = name
+	s.local = true
+	s.state = SYM_DEFINED
+	s.kind = kind
+	s.piece = piece
+	s.value = value
+	s.size = size
+	ret s
+
+# sym_refer notes that file refers to s.
+pub F sym_refer(s: *Sym, file: *File, weak: bool, hidden: bool):
+	s.referred = true
+	if !weak:
+		s.wanted = true
+	if hidden:
+		s.hidden = true
+	if s.file == null:
+		s.file = file
+	ret
+
+# sym_define gives s a definition in file, unless it has one that goes before: a strong one before a common and a weak
+# one, and the largest common one. Two strong ones are an error.
+pub F sym_define(l: *Linker, s: *Sym, file: *File, given: *Sym):
+	if given.hidden:
+		s.hidden = true
+	let take = s.state == SYM_UNDEFINED || s.state == SYM_SHARED
+	if s.state == SYM_DEFINED:
+		if given.state == SYM_COMMON:
+			take = s.weak
+		elif !given.weak:
+			take = s.weak
+			if !take:
+				link_error(l, file.name, "a second definition of ", str_cat3(l.mem, s.name, ", which is in ", s.file.name))
+	elif s.state == SYM_COMMON:
+		if given.state == SYM_COMMON:
+			if given.value > s.value:
+				s.value = given.value
+			if given.size > s.size:
+				s.size = given.size
+		else:
+			take = !given.weak
+	if !take:
+		ret
+	s.state = given.state
+	s.kind = given.kind
+	s.piece = given.piece
+	s.value = given.value
+	s.size = given.size
+	s.weak = given.weak
+	s.file = file
+	s.shared = null
+	ret
+
+# sym_missing tells whether s still needs a definition that a member of an archive may give.
+pub F sym_missing(s: *Sym) -> bool:
+	ret s.state == SYM_UNDEFINED && (s.wanted || s.shared_wanted)
+
+# own_input makes the compiler's placed program an input: its four sections, what it exports, and what it names.
+pub F own_input(l: *Linker, own: *OwnCode, name: Str):
+	let file = file_new(l, name)
+	l.own = own
+	l.own_file = file
+	let text = own_piece(l, file, ".text", OWN_TEXT, 1, SHF_ALLOC | SHF_EXECINSTR, own.text_align, own.text_size)
+	let rodata = own_piece(l, file, ".rodata", OWN_RODATA, 1, SHF_ALLOC, own.rodata_align, own.rodata_size)
+	let data = own_piece(l, file, ".data", OWN_DATA, 1, SHF_ALLOC | SHF_WRITE, own.data_align, own.data_size)
+	let bss = own_piece(l, file, ".bss", OWN_BSS, 8, SHF_ALLOC | SHF_WRITE, own.bss_align, own.bss_size)
+	let functions = table_new(l.mem, 1, 16, 1)
+	let i: isize = 0
+	while i < own.symbols.len:
+		let symbol = &own.symbols.data[i]
+		i = i + 1
+		if symbol.kind == SYMBOL_FUNCTION:
+			let yes = true
+			table_put_str(&functions, symbol.a, ptrcast(*u8, &yes))
+	i = 0
+	while i < own.symbols.len:
+		let symbol = &own.symbols.data[i]
+		i = i + 1
+		if symbol.kind != SYMBOL_GLOBAL:
+			continue
+		let at = table_get_str(&own.labels, symbol.a)
+		let given = zero(Sym)
+		given.state = SYM_DEFINED
+		given.piece = text
+		if table_has_str(&functions, symbol.a):
+			given.kind = STT_FUNC
+		if at == null:
+			at = table_get_str(&own.rodata_labels, symbol.a)
+			given.piece = rodata
+		let s = sym_get(l, symbol.a)
+		if at == null:
+			sym_refer(s, file, false, false)
+			continue
+		if s.file == file && s.state == SYM_DEFINED:
+			continue
+		given.value = cvt(u64, *ptrcast(*isize, at))
+		sym_define(l, s, file, &given)
+	i = 0
+	while i < own.items.len:
+		let item = &own.items.data[i]
+		i = i + 1
+		if !item.exported:
+			continue
+		let given = zero(Sym)
+		given.state = SYM_DEFINED
+		given.kind = STT_OBJECT
+		given.piece = data
+		if item.bss:
+			given.piece = bss
+		given.value = cvt(u64, item.offset)
+		given.size = cvt(u64, item.size)
+		sym_define(l, sym_get(l, item.name), file, &given)
+	own.relocs = vec_new(l.mem, cvt(isize, sizeof(Relocation)))
+	own_fields(own, null, &own.relocs)
+	i = 0
+	while i < own.relocs.len:
+		let reloc = &own.relocs.data[i]
+		i = i + 1
+		let field = own_field(l, reloc)
+		if field.sym != null:
+			sym_refer(field.sym, file, false, false)
+	ret
+
+pub F own_piece(l: *Linker, file: *File, name: Str, own: isize, kind: u64, flags: u64, align: isize, size: isize) -> *LinkPiece:
+	let p = piece_new(l, file, name, kind, flags, cvt(u64, align), cvt(u64, size))
+	p.own = own
+	if size == 0:
+		p.discarded = true
+	vec_push(&file.pieces, &p)
+	ret p
+
+# Field is what a field of the program's code aims at: a symbol, or the place at in a piece of its own.
+pub R Field:
+	sym: *Sym
+	piece: *LinkPiece
+	at: u64
+
+# own_field says what an open field of the program aims at: a string, a constant, a V of its own, or a symbol.
+pub F own_field(l: *Linker, reloc: *Relocation) -> Field:
+	let own = l.own
+	let pieces = l.own_file.pieces.data
+	if reloc.rodata != 0:
+		ret Field{sym: null, piece: pieces[OWN_RODATA - 1], at: cvt(u64, reloc.rodata - 1)}
+	let found = table_get_str(&own.rodata_labels, reloc.target)
+	if found != null:
+		ret Field{sym: null, piece: pieces[OWN_RODATA - 1], at: cvt(u64, *ptrcast(*isize, found))}
+	if str_has_prefix(reloc.target, ".L"):
+		found = table_get_str(&own.data_labels, reloc.target)
+		if found != null:
+			ret Field{sym: null, piece: pieces[OWN_DATA - 1], at: cvt(u64, *ptrcast(*isize, found))}
+		found = table_get_str(&own.bss_labels, reloc.target)
+		if found != null:
+			ret Field{sym: null, piece: pieces[OWN_BSS - 1], at: cvt(u64, *ptrcast(*isize, found))}
+	ret Field{sym: sym_get(l, reloc.target), piece: null, at: 0}

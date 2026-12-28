@@ -8,7 +8,7 @@
 
 prototype の基準は Linux x86-64、System V AMD64 ABI、little-endian、ELF。
 他の target の幅・alignment・ABI をこの数値から暗黙に導かない。
-将来別の target を加える場合は、その profile を明示する。
+別の target は、その profile を明示する。wasm32 と wasm64 は[下](#wasm32-と-wasm64)。
 
 | 型 | size | 自然 alignment |
 |---|---|---|
@@ -114,3 +114,47 @@ C pointer との表現一致はソースでの暗黙変換の理由にはなら�
 後者も元対象より長い有効寿命を与えない。別の target が異なる view 表現を採用する際は、
 size / alignment・外部 ABI・別 module 間の共有表現をその profile で一貫して定義する。
 値ごとにサイズが変わる view や、共有配置が一致しない別 module を混在させない。
+
+## wasm32 と wasm64
+
+上の契約のうち、次を置き換える。基準は WebAssembly の tool-conventions（BasicCABI、Linking）で、clang と相互に呼べる。
+
+| 型 | wasm32 | wasm64 |
+|---|---|---|
+| usize / isize | u32 / i32 と同じ型 | u64 / i64 と同じ型 |
+| data pointer / function pointer / view | 4 | 8 |
+| slice | size 8、alignment 4 | size 16、alignment 8 |
+| enum の tag | 4 | 8 |
+
+他の scalar の size と alignment は基準 target と同じ（i64・f64 の alignment はどちらも 8）。
+size 型より小さい型の演算は size 型で計算するので、wasm32 では i32 の MIN / -1 が trap し、u32 のシフト量は 32 で剰余を取る。
+
+- 引数と結果: bool と 32 bit 以下の整数は i32、64 bit の整数は i64、f32・f64 はそのまま。pointer は size 型と同じ。
+  32 bit より狭い整数は符号またはゼロで拡張して渡す。C から受け取った値の上位 bit には依存しない。
+- 中身が scalar 1 つだけで padding のない aggregate（入れ子の record、要素 1 個の配列、field 1 個の union、データのない enum）は、その scalar として渡す。
+  それ以外の aggregate は、呼び出し側が作った copy の address で渡す。結果は、最初の引数で渡された address に書く。size 0 の aggregate は渡さない。
+- `...` に続く引数は、呼び出し側の stack 上に自然 alignment（最小 4）で並べ、その address を最後の引数として渡す。続く引数がなければ 0。
+- address を取る local と aggregate は、linear memory の stack に置く。`__stack_pointer` は 16 byte 境界を保つ。ほかの関数を呼ばず frame が 128 byte 以下なら動かさない。
+- function pointer は `__indirect_function_table` の番号。型の違う関数の呼び出しは engine が trap する。
+- 言語の trap は `unreachable` か、同じ条件で trap する命令（整数の除算、float から整数への変換）。
+- 浮動小数点の丸めは常に最近接偶数で、current mode は変えられない。明示丸めの `cvt` は、最近接の結果の誤差を見て隣の値へ直す。
+- `rmb`・`wmb`・`mb` は命令を出さず、compiler の順序だけを保つ。thread を使う module（shared memory、atomics）には対応しない。
+- `returns_twice` の関数の呼び出しは診断にする。
+- 使う拡張は bulk-memory、mutable-globals、sign-ext と、wasm64 の memory64。`target_features` に書く。
+
+## compiler の中の分担
+
+| 場所 | 役割 |
+|---|---|
+| `scarpc/target` | target の一覧と性質（pointer の幅、IR の最適化が仮定してよいこと） |
+| `scarpc/check`、`scarpc/ir` | target の性質だけを見る。命令・register・object 形式は知らない |
+| `scarpc/ir/abi.scarp` | 引数と結果の置き場所の表現（`AbiPlan`）。中身は backend が決める |
+| `scarpc/backend/fragment.scarp` | 関数ごとのコードの共通の形（`CodeFragment`）。並列の生成と compile cache はこれだけを扱う |
+| `scarpc/backend/dispatch.scarp` | target の backend を選ぶ唯一の場所 |
+| `scarpc/backend/x86_64`、`scarpc/backend/wasm` | architecture ごとの ABI・命令選択・符号化・assembly（wasm は object も）。x86-64 は `--builtin-start` のコードも |
+| `scarpc/link` | x86-64 の配置と relocation。関数の断片と ELF file の section を同じ `LinkPiece` として並べる。object も実行ファイルもここを通り、link は 1 回 |
+| `scarpc/elf` | ELF の読み（object・archive・shared library）と書き（object・実行ファイル・動的リンカ用の表） |
+| `scarpc/driver.scarp` | `scarp-driver`。file を探して並べ、scarpc を起動するだけで、`base` のほかの module は使わない |
+
+architecture を足すときは、`target` に項目を、`backend/` に module を 1 つ加え、`dispatch.scarp` の各関数に分岐を足す。
+Go の seed は x86-64 だけを扱う。

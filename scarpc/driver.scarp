@@ -1,0 +1,522 @@
+unit main
+
+# scarp-driver: the command that makes a program. It finds the C library's start files and libraries, puts them around
+# the inputs in the order a link wants, and becomes scarpc with them. It knows paths and nothing of what is in the files
+# but whether one begins as an ELF file, an archive or text (a linker script, which stands for other files).
+
+mod base
+
+use base::Arena
+use base::Buf
+use base::Err
+use base::MEM_PROGRAM
+use base::Str
+use base::Vec
+use base::arena_alloc
+use base::arena_new
+use base::buf_byte
+use base::buf_new
+use base::buf_str
+use base::buf_text
+use base::cstr
+use base::err_is
+use base::err_none
+use base::exit
+use base::from_cstr
+use base::read_file
+use base::slen
+use base::stat_path
+use base::str_cat
+use base::str_cat3
+use base::str_empty
+use base::str_eq
+use base::str_from
+use base::str_has_prefix
+use base::str_has_suffix
+use base::str_index
+use base::str_index_byte
+use base::str_last_index_byte
+use base::str_sub
+use base::vec_new
+use base::vec_push
+use base::write
+
+F execv(path: *const u8, argv: **u8) -> i32 extern "execv"
+F readlink(path: *const u8, buf: *u8, size: usize) -> i64 extern "readlink"
+F open3(path: *const u8, flags: i32, mode: u32) -> i32 extern "open"
+F read(fd: i32, data: *u8, n: usize) -> i64 extern "read"
+F close(fd: i32) -> i32 extern "close"
+F opendir(path: *const u8) -> *void extern "opendir"
+F readdir(dir: *void) -> *u8 extern "readdir"
+F closedir(dir: *void) -> i32 extern "closedir"
+
+# Driver is what the command line asks for and the command being made. dirs are where -l looks: the -L of the user,
+# then the compiler's and the system's own.
+R Driver:
+	mem: *Arena
+	out: Vec[Str]
+	dirs: Vec[Str]
+	sysroot: Str
+	crt_dir: Str
+	interp: Str
+	scarpc: Str
+	no_libc: bool
+	static_libc: bool
+	static_only: bool
+	verbose: bool
+	dry_run: bool
+
+F main(argc: i32, argv: **u8) -> i32 export "main":
+	let mem = arena_new(MEM_PROGRAM)
+	let args: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+	let i: isize = 1
+	while i < cvt(isize, argc):
+		let arg = from_cstr(*offset(argv, i))
+		vec_push(&args, &arg)
+		i = i + 1
+	let d = zero(Driver)
+	d.mem = mem
+	d.out = vec_new(mem, cvt(isize, sizeof(Str)))
+	d.dirs = vec_new(mem, cvt(isize, sizeof(Str)))
+	d.interp = "/lib64/ld-linux-x86-64.so.2"
+	let rest: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+	if args.len == 0:
+		stop(mem, "usage: scarp-driver main.scarp [files] [-L DIR] [-l NAME] -o PROGRAM")
+	take_options(&d, &args, &rest)
+	make_command(&d, &rest)
+	ret run(&d)
+
+# stop ends the driver with a message.
+F stop(mem: *Arena, message: Str) attr(noreturn):
+	let text = str_cat3(mem, "scarp-driver: ", message, "\n")
+	write(2, ptrcast(*const u8, text.data), text.len)
+	exit(1)
+
+F put(d: *Driver, arg: Str):
+	vec_push(&d.out, &arg)
+	ret
+
+# value_of is the value of the option at *i when it is name: after "=", or the next argument.
+F value_of(d: *Driver, args: *Vec[Str], i: *isize, name: Str, out: *Str) -> bool:
+	let arg = args.data[*i]
+	if str_eq(arg, name):
+		*i = *i + 1
+		if *i >= args.len:
+			stop(d.mem, str_cat(d.mem, name, " needs a value"))
+		*out = args.data[*i]
+		ret true
+	if str_has_prefix(arg, name) && arg[name.len] == 61:
+		*out = str_from(arg, slen(name) + 1)
+		ret true
+	ret false
+
+# take_options takes the options that say where things are; what is left is in the order of the link.
+F take_options(d: *Driver, args: *Vec[Str], rest: *Vec[Str]):
+	let i: isize = 0
+	while i < args.len:
+		let arg = args.data[i]
+		let value = str_empty()
+		if str_eq(arg, "--no-libc"):
+			d.no_libc = true
+		elif str_eq(arg, "-static") || str_eq(arg, "--static"):
+			d.static_libc = true
+		elif str_eq(arg, "-v"):
+			d.verbose = true
+		elif str_eq(arg, "--dry-run"):
+			d.dry_run = true
+		elif str_eq(arg, "-L"):
+			value_of(d, args, &i, "-L", &value)
+			vec_push(&d.dirs, &value)
+		elif str_has_prefix(arg, "-L"):
+			value = str_from(arg, 2)
+			vec_push(&d.dirs, &value)
+		elif str_eq(arg, "-l"):
+			value_of(d, args, &i, "-l", &value)
+			value = str_cat(d.mem, "-l", value)
+			vec_push(rest, &value)
+		elif str_eq(arg, "-o"):
+			# The next argument is a name of its own, whatever it looks like.
+			value_of(d, args, &i, "-o", &value)
+			vec_push(rest, &arg)
+			value = str_cat(d.mem, "=", value)
+			vec_push(rest, &value)
+		elif !value_of(d, args, &i, "--sysroot", &d.sysroot) && !value_of(d, args, &i, "--crt-dir", &d.crt_dir) && !value_of(d, args, &i, "--dynamic-linker", &d.interp) && !value_of(d, args, &i, "--scarpc", &d.scarpc):
+			vec_push(rest, &arg)
+		i = i + 1
+	ret
+
+F exists(d: *Driver, path: Str) -> bool:
+	let info = zero([18]u64)
+	ret stat_path(cstr(d.mem, path), &info[0]) == 0
+
+F join(d: *Driver, dir: Str, name: Str) -> Str:
+	ret str_cat3(d.mem, dir, "/", name)
+
+# make_command puts the start files and the C library around the inputs, as cc does.
+F make_command(d: *Driver, rest: *Vec[Str]):
+	let own = d.dirs.len
+	let gcc = gcc_dir(d)
+	if slen(d.crt_dir) > 0:
+		vec_push(&d.dirs, &d.crt_dir)
+	if slen(gcc) > 0:
+		vec_push(&d.dirs, &gcc)
+	system_dirs(d)
+	if d.no_libc:
+		d.static_only = true
+		put(d, "--emit=static-exe")
+		put(d, "--builtin-start")
+		put_inputs(d, rest)
+		ret
+	let first = "Scrt1.o"
+	let begin = "crtbeginS.o"
+	let end = "crtendS.o"
+	if d.static_libc:
+		d.static_only = true
+		first = "crt1.o"
+		begin = "crtbeginT.o"
+		end = "crtend.o"
+	if slen(d.crt_dir) == 0:
+		let i = own
+		while i < d.dirs.len && slen(d.crt_dir) == 0:
+			if exists(d, join(d, d.dirs.data[i], first)):
+				d.crt_dir = d.dirs.data[i]
+			i = i + 1
+	if slen(d.crt_dir) == 0 || !exists(d, join(d, d.crt_dir, first)):
+		stop(d.mem, str_cat3(d.mem, "no ", first, ": the development files of the C library are needed (--crt-dir DIR says where they are; --no-libc does without them)"))
+	if d.static_libc:
+		put(d, "--emit=static-exe")
+	else:
+		put(d, "--emit=exe")
+		put(d, str_cat(d.mem, "--interp=", d.interp))
+	put(d, join(d, d.crt_dir, first))
+	put(d, join(d, d.crt_dir, "crti.o"))
+	if slen(gcc) > 0:
+		put(d, join(d, gcc, begin))
+	let modes = put_inputs(d, rest)
+	d.static_only = d.static_libc
+	if modes:
+		put(d, "--no-whole-archive")
+		put(d, "--no-as-needed")
+	if d.static_libc:
+		# These need each other.
+		put(d, "--start-group")
+		if slen(gcc) > 0:
+			put(d, join(d, gcc, "libgcc.a"))
+			if exists(d, join(d, gcc, "libgcc_eh.a")):
+				put(d, join(d, gcc, "libgcc_eh.a"))
+		put_library(d, "c")
+		put(d, "--end-group")
+	elif slen(gcc) > 0:
+		put(d, join(d, gcc, "libgcc.a"))
+		let shared = find_library(d, "gcc_s")
+		if slen(shared) > 0:
+			put(d, "--as-needed")
+			put_file(d, shared, 0)
+			put(d, "--no-as-needed")
+	if !d.static_libc:
+		put_library(d, "c")
+		if slen(gcc) > 0:
+			put(d, join(d, gcc, "libgcc.a"))
+	if slen(gcc) > 0:
+		put(d, join(d, gcc, end))
+	put(d, join(d, d.crt_dir, "crtn.o"))
+	ret
+
+# put_inputs puts what the user gave, each -l as the file it is; it tells whether an option that lasts was among them.
+F put_inputs(d: *Driver, rest: *Vec[Str]) -> bool:
+	let modes = false
+	let i: isize = 0
+	while i < rest.len:
+		let arg = rest.data[i]
+		i = i + 1
+		if str_eq(arg, "-o"):
+			put(d, arg)
+			put(d, str_from(rest.data[i], 1))
+			i = i + 1
+		elif str_eq(arg, "-Bstatic"):
+			d.static_only = true
+		elif str_eq(arg, "-Bdynamic"):
+			d.static_only = d.no_libc || d.static_libc
+		elif str_has_prefix(arg, "-l"):
+			put_library(d, str_from(arg, 2))
+		elif str_has_prefix(arg, "-") || !str_has_suffix(arg, ".so"):
+			modes = modes || str_eq(arg, "--as-needed") || str_eq(arg, "--whole-archive")
+			put(d, arg)
+		else:
+			put_file(d, arg, 0)
+	ret modes
+
+# system_dirs adds the directories where systems keep the 64-bit libraries.
+F system_dirs(d: *Driver):
+	let i: isize = 0
+	while i < 6:
+		let dir = "/usr/lib/x86_64-linux-gnu"
+		if i == 1:
+			dir = "/lib/x86_64-linux-gnu"
+		elif i == 2:
+			dir = "/usr/lib64"
+		elif i == 3:
+			dir = "/lib64"
+		elif i == 4:
+			dir = "/usr/lib"
+		elif i == 5:
+			dir = "/lib"
+		let path = str_cat(d.mem, d.sysroot, dir)
+		if exists(d, path):
+			vec_push(&d.dirs, &path)
+		i = i + 1
+	ret
+
+# find_library is the file -l name means, or nothing: lib<name>.so before lib<name>.a in each directory, or the very
+# file of -l:file.
+F find_library(d: *Driver, name: Str) -> Str:
+	let i: isize = 0
+	while i < d.dirs.len:
+		let dir = d.dirs.data[i]
+		i = i + 1
+		if slen(name) > 0 && name[0] == 58:
+			let file = join(d, dir, str_from(name, 1))
+			if exists(d, file):
+				ret file
+			continue
+		let base = str_cat3(d.mem, dir, "/lib", name)
+		if !d.static_only && exists(d, str_cat(d.mem, base, ".so")):
+			ret str_cat(d.mem, base, ".so")
+		if exists(d, str_cat(d.mem, base, ".a")):
+			ret str_cat(d.mem, base, ".a")
+	ret str_empty()
+
+# put_library puts the file of -l name. The program asks at run time for the name the library says it has, or, when it
+# says none (musl's libc.so), for its file name without the directory it was found in.
+F put_library(d: *Driver, name: Str):
+	let file = find_library(d, name)
+	if slen(file) == 0:
+		stop(d.mem, str_cat3(d.mem, "no library for -l", name, " in the directories of -L and of the system"))
+	if str_has_suffix(file, ".so") && !is_text(d, file):
+		put(d, str_cat(d.mem, "--needed-name=", str_from(file, str_last_index_byte(file, 47) + 1)))
+	put_file(d, file, 0)
+	ret
+
+# is_text tells whether a file that should be a library is a linker script.
+F is_text(d: *Driver, path: Str) -> bool:
+	let fd = open3(cstr(d.mem, path), 0, 0)
+	if fd < 0:
+		ret false
+	let head = zero([4]u8)
+	let n = read(fd, &head[0], 4)
+	close(fd)
+	if n < 4:
+		ret n > 0
+	let elf = head[0] == 127 && head[1] == 69 && head[2] == 76 && head[3] == 70
+	ret !elf && !(head[0] == 33 && head[1] == 60)
+
+# put_file puts a file, or the files a linker script stands for. depth keeps scripts from naming each other forever.
+F put_file(d: *Driver, path: Str, depth: isize):
+	if !is_text(d, path):
+		put(d, path)
+		ret
+	if depth > 8:
+		stop(d.mem, str_cat(d.mem, path, ": linker scripts that name each other"))
+	let text = str_empty()
+	if err_is(read_file(d.mem, path, &text)):
+		stop(d.mem, str_cat(d.mem, path, ": cannot be read"))
+	let at: usize = 0
+	while true:
+		let word = script_word(d, path, text, &at)
+		if slen(word) == 0:
+			break
+		if str_eq(word, ";"):
+			continue
+		let group = str_eq(word, "GROUP")
+		if group || str_eq(word, "INPUT"):
+			if group:
+				put(d, "--start-group")
+			script_files(d, path, text, &at, depth)
+			if group:
+				put(d, "--end-group")
+		elif str_eq(word, "OUTPUT_FORMAT") || str_eq(word, "OUTPUT_ARCH"):
+			while !str_eq(word, ")"):
+				word = script_word(d, path, text, &at)
+				if slen(word) == 0:
+					stop(d.mem, str_cat(d.mem, path, ": a linker script without its end"))
+		else:
+			# What is not text at all is not shown.
+			if word[0] < 65 || word[0] > 90:
+				stop(d.mem, str_cat(d.mem, path, ": neither a library nor a linker script of files"))
+			stop(d.mem, str_cat3(d.mem, path, ": neither a library nor a linker script of files: ", word))
+	ret
+
+# script_word is the next word of a script: a bracket, a semicolon or what is between blanks and commas. Comments are
+# blanks.
+F script_word(d: *Driver, path: Str, text: Str, at: *usize) -> Str:
+	let i = *at
+	while i < text.len:
+		let c = cvt(u8, text[i])
+		if c == 47 && i + 1 < text.len && text[i + 1] == 42:
+			let end = str_index(str_from(text, cvt(isize, i + 2)), "*/")
+			if end < 0:
+				stop(d.mem, str_cat(d.mem, path, ": a comment without its end"))
+			i = i + 4 + cvt(usize, end)
+		elif c <= 32 || c == 44:
+			i = i + 1
+		else:
+			break
+	let start = i
+	while i < text.len:
+		let c = cvt(u8, text[i])
+		let mark = c == 40 || c == 41 || c == 59
+		if c <= 32 || c == 44 || (mark && i > start):
+			break
+		i = i + 1
+		if mark:
+			break
+	*at = i
+	ret str_sub(text, cvt(isize, start), cvt(isize, i))
+
+# script_files puts the files between the brackets that follow; AS_NEEDED is for those in its own.
+F script_files(d: *Driver, path: Str, text: Str, at: *usize, depth: isize):
+	if !str_eq(script_word(d, path, text, at), "("):
+		stop(d.mem, str_cat(d.mem, path, ": a linker script without its files"))
+	while true:
+		let word = script_word(d, path, text, at)
+		if slen(word) == 0:
+			stop(d.mem, str_cat(d.mem, path, ": a linker script without its end"))
+		if str_eq(word, ")"):
+			ret
+		if str_eq(word, "AS_NEEDED"):
+			put(d, "--as-needed")
+			script_files(d, path, text, at, depth)
+			put(d, "--no-as-needed")
+			continue
+		let file = word
+		if str_has_prefix(word, "-l"):
+			file = find_library(d, str_from(word, 2))
+		elif word[0] == 47:
+			file = str_cat(d.mem, d.sysroot, word)
+			if !exists(d, file):
+				file = word
+		else:
+			file = join(d, str_sub(path, 0, str_last_index_byte(path, 47)), word)
+			if str_index_byte(path, 47) < 0 || !exists(d, file):
+				file = find_library(d, str_cat(d.mem, ":", word))
+		if slen(file) == 0:
+			stop(d.mem, str_cat(d.mem, path, str_cat(d.mem, ": no file for ", word)))
+		put_file(d, file, depth + 1)
+	ret
+
+# gcc_dir is the directory of the newest GCC for this machine that has its start files, or nothing.
+F gcc_dir(d: *Driver) -> Str:
+	let best = str_empty()
+	let newest = str_empty()
+	let top = str_cat(d.mem, d.sysroot, "/usr/lib/gcc")
+	let machines = list_dir(d, top)
+	let i: isize = 0
+	while i < machines.len:
+		let machine = machines.data[i]
+		i = i + 1
+		if !str_has_prefix(machine, "x86_64-") || str_index(machine, "linux") < 0:
+			continue
+		let versions = list_dir(d, join(d, top, machine))
+		let k: isize = 0
+		while k < versions.len:
+			let version = versions.data[k]
+			k = k + 1
+			let dir = join(d, join(d, top, machine), version)
+			if exists(d, join(d, dir, "crtbeginS.o")) && exists(d, join(d, dir, "libgcc.a")) && newer(version, newest):
+				newest = version
+				best = dir
+	ret best
+
+F list_dir(d: *Driver, path: Str) -> Vec[Str]:
+	let names: Vec[Str] = vec_new(d.mem, cvt(isize, sizeof(Str)))
+	let dir = opendir(cstr(d.mem, path))
+	if dir == null:
+		ret names
+	while true:
+		let entry = readdir(dir)
+		if entry == null:
+			break
+		# struct dirent keeps the name after its 19 bytes of numbers.
+		let name = str_cat(d.mem, from_cstr(offset(entry, 19)), "")
+		if name[0] != 46:
+			vec_push(&names, &name)
+	closedir(dir)
+	ret names
+
+# newer compares versions number by number.
+F newer(a: Str, b: Str) -> bool:
+	if slen(b) == 0:
+		ret true
+	let i: usize = 0
+	let k: usize = 0
+	while i < a.len || k < b.len:
+		let x = next_number(a, &i)
+		let y = next_number(b, &k)
+		if x != y:
+			ret x > y
+	ret false
+
+F next_number(s: Str, at: *usize) -> isize:
+	let value: isize = 0
+	let i = *at
+	while i < s.len && s[i] >= 48 && s[i] <= 57:
+		value = value * 10 + cvt(isize, s[i]) - 48
+		i = i + 1
+	*at = i + 1
+	ret value
+
+# run becomes scarpc with the command, or shows it.
+F run(d: *Driver) -> i32:
+	let program = d.scarpc
+	if slen(program) == 0:
+		let own = zero([4096]u8)
+		let n = readlink("/proc/self/exe\0".data, &own[0], 4096)
+		if n <= 0:
+			stop(d.mem, "it does not know where it is (--scarpc PATH says where scarpc is)")
+		let path = []const char{len: cvt(usize, n), data: ptrcast(*const char, &own[0])}
+		program = str_cat(d.mem, str_sub(path, 0, str_last_index_byte(path, 47) + 1), "scarpc")
+	if d.verbose || d.dry_run:
+		let text = buf_new(d.mem)
+		shell_word(&text, program)
+		let i: isize = 0
+		while i < d.out.len:
+			buf_byte(&text, 32)
+			shell_word(&text, d.out.data[i])
+			i = i + 1
+		buf_byte(&text, 10)
+		if d.dry_run:
+			write(1, text.data, cvt(usize, text.len))
+			ret 0
+		write(2, text.data, cvt(usize, text.len))
+	let argv = ptrcast(**u8, arena_alloc(d.mem, cvt(usize, d.out.len + 2) * 8))
+	*argv = cstr(d.mem, program)
+	let i: isize = 0
+	while i < d.out.len:
+		*offset(argv, i + 1) = cstr(d.mem, d.out.data[i])
+		i = i + 1
+	execv(*argv, argv)
+	stop(d.mem, str_cat(d.mem, program, ": cannot be run"))
+	ret 1
+
+# shell_word writes an argument as a shell reads it.
+F shell_word(b: *Buf, s: Str):
+	let plain = slen(s) > 0
+	let i: usize = 0
+	while i < s.len:
+		let c = cvt(u8, s[i])
+		i = i + 1
+		if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 43 && c <= 47) || c == 58 || c == 61 || c == 95):
+			plain = false
+	if plain:
+		buf_str(b, s)
+		ret
+	buf_byte(b, 39)
+	i = 0
+	while i < s.len:
+		if s[i] == 39:
+			buf_str(b, "'\\''")
+		else:
+			buf_byte(b, cvt(u8, s[i]))
+		i = i + 1
+	buf_byte(b, 39)
+	ret

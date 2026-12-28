@@ -250,19 +250,8 @@ pub R ElfFile:
 	progs: Vec[ElfProg]
 	sects: Vec[ElfSect]
 
-pub C PT_LOAD: u64 = 1
-pub C PT_NOTE: u64 = 4
 pub C ET_CORE: u64 = 4
 pub C EM_X86_64: u64 = 62
-
-pub F elf_u16(b: *const u8) -> u64:
-	ret cvt(u64, *b) | (cvt(u64, *offset(b, 1)) << 8)
-
-pub F elf_u32(b: *const u8) -> u64:
-	ret elf_u16(b) | (elf_u16(offset(b, 2)) << 16)
-
-pub F elf_u64(b: *const u8) -> u64:
-	ret elf_u32(b) | (elf_u32(offset(b, 4)) << 32)
 
 # elf_open reads an ELF64 little-endian file. ok is false when it is not one.
 pub F elf_open(mem: *Arena, path: Str, out: **ElfFile) -> Err:
@@ -840,7 +829,7 @@ pub F core_stack(s: *Query, r: *JObj, limit: isize, out_d: **QueryDebug, out_c: 
 
 # frame_entry describes a frame for a reply: its instruction and the nodes it was made from (frameEntry).
 pub F frame_entry(s: *Query, d: *QueryDebug, base: u64, f: StackFrame) -> *JObj:
-	let ins = d.info.program.machine.data[f.index]
+	let ins = x86_of(d.info.program).machine.data[f.index]
 	ret frame_entry_of(s, d, base, f, &ins.origins)
 
 # frame_entry_of is frame_entry with the origins the frame reports: the instruction's, or those of the call an
@@ -869,7 +858,7 @@ pub F frame_entry_of(s: *Query, d: *QueryDebug, base: u64, f: StackFrame, origin
 # instruction, the address and the CFA. The origins of a frame outside an expansion are
 # the call the expansion stands for (role code), in the context of the function holding the call.
 pub F inline_frames(s: *Query, d: *QueryDebug, base: u64, f: StackFrame, out: *JArr, machine_origins: *Vec[Origin]):
-	let ins = d.info.program.machine.data[f.index]
+	let ins = x86_of(d.info.program).machine.data[f.index]
 	let level: Vec[Origin] = vec_new(s.arena, cvt(isize, sizeof(Origin)))
 	let k: isize = 0
 	while k < ins.origins.len:
@@ -999,7 +988,7 @@ pub F query_values(s: *Query, r: *JObj, out: **JObj) -> Err:
 		*out = null
 		ret qfail(s.arena, "NO_FRAME", str_cat3(s.arena, "the core has ", itoa(s.arena, st.frames.len), " frames of the program"))
 	let f = st.frames.data[which]
-	let at = d.info.program.machine.data[f.index]
+	let at = x86_of(d.info.program).machine.data[f.index]
 	let in_body = rule_eq_body(f.rule) || (f.function.frameless && frame_rule_eq(f.rule, entry_frame()))
 	if !in_body || (at.origins.len > 0 && (at.origins.data[0]).role == ORIGIN_PROLOGUE):
 		*out = null
@@ -1022,7 +1011,7 @@ pub F query_values(s: *Query, r: *JObj, out: **JObj) -> Err:
 	if is_nil_node(scope):
 		*out = null
 		ret qfail(s.arena, "NO_VALUES", "the frame's instruction belongs to no statement; give a subject")
-	let flow = new_value_flow(s.arena, f.function, &d.info.program.machine)
+	let flow = new_value_flow(s.arena, f.function, &x86_of(d.info.program).machine)
 	let held = value_flow_before(s.arena, flow, f.index)
 	# the order of the nodes of the function (map of node to its index)
 	let list: Vec[ValueFound] = vec_new(s.arena, cvt(isize, sizeof(ValueFound)))

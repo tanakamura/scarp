@@ -30,6 +30,7 @@ pub R Type:
 	record_fields: Vec[*VField]
 	parameters: Vec[*Type]
 	field_count: isize
+	further: isize
 	size: isize
 	alignment: isize
 	resolve_state: isize
@@ -109,7 +110,8 @@ pub R TaskSpan:
 	start: u64
 	end: u64
 
-# VProgram is one program being compiled. inline_expansions lists the expansions by inline_id - 1
+# VProgram is one program being compiled, for target; backend is what the target's backend keeps in it
+# (backend_state). inline_expansions lists the expansions by inline_id - 1
 # (SPEC-attribute-inline). lasting is the arena of what it makes that lasts the build. Each worker has its own
 # copy of the program, whose lasting is the worker's; the tasks of the program itself, which run one after the
 # other, take its arena on their thread (arena_adopt). arena is the arena of the code of one function, given back
@@ -117,27 +119,27 @@ pub R TaskSpan:
 # a Body. no_debug_view: no visited marks and fates are kept (a build whose debug view nobody reads); no_text_view: a
 # fragment keeps no instructions and lines once laid out, and the merge makes no program instructions (a build that
 # writes only the object); parsed_dir: where the compile cache marks the sources read whole without an error (a
-# source marked is read lazily, VSource.lazy; empty: none); types_private: the types vtype_of makes are private (vresolve_syntax_type); no_references: no references of names to declarations are kept (only scarpc refs reads
+# source marked is read lazily, VSource.lazy; empty: none); types_private: the types vtype_of makes are private (vresolve_syntax_type); for_link: the merge places the program for backend_link, which writes the executable; no_references: no references of names to declarations are kept (only scarpc refs reads
 # them, from its own check).
 pub R VProgram:
+	target: *Target
+	backend: *void
 	spans: *Vec[TaskSpan]
 	no_debug_view: bool
 	no_text_view: bool
 	types_private: bool
 	parsed_dir: Str
 	no_references: bool
+	for_link: bool
 	type_scope: Vec[*Type]
 	types: Vec[*Type]
 	functions: Vec[*VFunction]
 	constants: Vec[*VConstant]
 	sources: Vec[*VSource]
 	assembly: Buf
-	machine: Vec[Instruction]
-	rodata: Vec[Data]
 	root_module: *VModule
 	modules: Vec[*VModule]
 	current_function: *VFunction
-	next_label: isize
 	primitives: Vec[*Type]
 	external_data: Vec[*VExternalData]
 	diagnostics: Vec[Diagnostic]
@@ -147,10 +149,8 @@ pub R VProgram:
 	silent: isize
 	diagnostic_expected: Str
 	diagnostic_actual: Str
-	origin: *Origin
 	visited: Table
 	fates: Table
-	traps: Vec[Trap]
 	scope_serial: isize
 	inline_expansions: Vec[*VFunction]
 	arena: *Arena
@@ -159,7 +159,6 @@ pub R VProgram:
 	scheduler: *Scheduler
 	build: *BuildJob
 	defined: Table
-	image: *Image
 	deps: *Table
 
 pub R VSource:
@@ -225,19 +224,6 @@ pub R VLocal:
 	token: *Token
 	slot: isize
 	active: isize
-
-pub R VABILocation:
-	is_stack: isize
-	stack_offset: isize
-	registers: Vec[isize]
-	typ: *Type
-
-pub R VABIPlan:
-	arguments: Vec[*VABILocation]
-	stack_bytes: isize
-	stack_align: isize
-	result_by_ref: isize
-	result_classes: Vec[isize]
 
 pub R VCFGVertex:
 	successor: *VCFGVertex
@@ -454,14 +440,6 @@ pub C TOKEN_FLOAT: isize = 260
 pub C VDECL_CONSTANT: isize = 0
 pub C VDECL_EXTERNAL_DATA: isize = 1
 
-pub C VABI_REGISTER: isize = 0
-pub C VABI_STACK: isize = 1
-pub C VABI_RESULT_DIRECT: isize = 0
-pub C VABI_RESULT_INDIRECT: isize = 1
-pub C VABI_CLASS_NONE: isize = 0
-pub C VABI_CLASS_INTEGER: isize = 1
-pub C VABI_CLASS_SSE: isize = 2
-pub C VABI_FP_REGISTER_BASE: isize = 100
 
 pub C TYPE_VOID: isize = 0
 pub C TYPE_BOOL: isize = 1

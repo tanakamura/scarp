@@ -91,7 +91,9 @@ use super::check::VProgram
 use super::check::VSource
 use super::check::ast_type_is_nil
 use super::check::decl_pub
+use super::check::isize_kind
 use super::check::stmt_is_comment
+use super::check::usize_kind
 use super::check::vbits
 use super::check::vbroken
 use super::check::vf_fail

@@ -321,9 +321,9 @@ pub F vwiden(fc: *VCheckContext, node: *Node, from: *Type, kind: isize, token: *
 pub F vindex_operand(fc: *VCheckContext, e: AstExpr, pointer: bool, out: **Node) -> Err:
 	let context = fc.program
 	let token = expr_token(e)
-	let target = TYPE_U64
+	let target = usize_kind(context)
 	if pointer:
-		target = 8
+		target = isize_kind(context)
 	let folded = zero(I128)
 	let is_const = false
 	let ce = vconst_int(fc, e, &folded, &is_const)
@@ -345,11 +345,16 @@ pub F vindex_operand(fc: *VCheckContext, e: AstExpr, pointer: bool, out: **Node)
 		*out = null
 		ret vd_constraint(context, token, expected, node.type_ref, "iter2 operators: index")
 	let widened: *Node = null
-	let w1 = vwiden(fc, node, ty, vsize_kind(ty.kind), token, &widened)
-	if err_is(w1) || !pointer || signedp(ty.kind):
+	if !pointer:
+		# An index wider than usize keeps its type: the bounds check sees all of it.
+		ret vwiden(fc, node, ty, vsize_kind(context, ty.kind), token, out)
+	if signedp(ty.kind):
+		ret vwiden(fc, node, ty, target, token, out)
+	let w1 = vwiden(fc, node, ty, usize_kind(context), token, &widened)
+	if err_is(w1):
 		*out = widened
 		ret w1
-	ret vwiden(fc, widened, vprim(context, TYPE_U64), 8, token, out)
+	ret vwiden(fc, widened, vprim(context, usize_kind(context)), target, token, out)
 
 # vcheck_cvt converts between numeric types; the source type is the operand's.
 # SPEC-expression-integers, SPEC-float-conversions.
@@ -416,7 +421,7 @@ pub F vcheck_cvt(fc: *VCheckContext, e: *Cvt, out: **Node) -> Err:
 			ret et2
 	if source.kind == TYPE_PTR:
 		# A pointer's address, as usize (SPEC-memory-pointers).
-		if kind != TYPE_U64:
+		if kind != usize_kind(context):
 			*out = null
 			ret vf_fail(context, token, 501, "a pointer converts only to usize [SPEC-memory-pointers]")
 	elif !vnumeric_type(source.kind):
@@ -620,9 +625,9 @@ pub F vcheck_binary(fc: *VCheckContext, e: *Binary, out: **Node) -> Err:
 			if !lok:
 				*out = null
 				ret vf_fail(context, token, 205, "the shifted operand needs a type [iter2 operators]")
-			lt = vprim(context, TYPE_U64)
+			lt = vprim(context, usize_kind(context))
 			if i128_sign(l) < 0:
-				lt = vprim(context, TYPE_I64)
+				lt = vprim(context, isize_kind(context))
 		err = vcheck_expr(fc, e.lhs, lt, &left)
 		if err_is(err):
 			*out = null
@@ -630,7 +635,7 @@ pub F vcheck_binary(fc: *VCheckContext, e: *Binary, out: **Node) -> Err:
 	if r_untyped:
 		rt = lt
 		if shift:
-			rt = vprim(context, TYPE_U64)
+			rt = vprim(context, usize_kind(context))
 		err = vcheck_expr(fc, e.rhs, rt, &right)
 		if err_is(err):
 			*out = null
@@ -672,7 +677,11 @@ pub F vcheck_binary(fc: *VCheckContext, e: *Binary, out: **Node) -> Err:
 			context.diagnostic_actual = vd_type_name(fc.program.lasting, rt)
 			*out = null
 			ret vf_fail(context, token, 501, "integer operands differ in signedness; convert one with cvt [iter2 operators]")
-		let w = vsize_kind(lk)
+		# The widest of the size type and the operands' (operators.md): a shift takes the shifted operand's alone, and
+		# its count modulo the width, which a narrowing leaves as it is.
+		let w = vsize_kind(context, lk)
+		if !shift && width(rk) > width(w):
+			w = rk
 		let le = vwiden(fc, left, lt, w, token, &left)
 		if err_is(le):
 			*out = null
@@ -797,14 +806,17 @@ pub F venum_tag(fc: *VCheckContext, value: *Node, ty: *Type, token: *Token, out_
 		*out_ty = null
 		ret re
 	*out_node = read_node
-	*out_ty = vprim(context, TYPE_U64)
+	*out_ty = vprim(context, usize_kind(context))
 	ret err_none()
 
 pub F vinteger_kind(kind: isize) -> bool:
 	ret kind >= TYPE_I8 && kind <= TYPE_U64
 
-# vsize_kind is usize for unsigned operands and isize for signed ones.
-pub F vsize_kind(kind: isize) -> isize:
+# vsize_kind is the type an operand of kind computes in: usize when it is unsigned and isize when it is signed, or its
+# own when that is wider.
+pub F vsize_kind(context: *VProgram, kind: isize) -> isize:
+	if width(kind) > context.target.pointer_size:
+		ret kind
 	if signedp(kind):
-		ret 8
-	ret TYPE_U64
+		ret isize_kind(context)
+	ret usize_kind(context)

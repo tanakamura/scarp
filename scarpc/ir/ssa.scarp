@@ -40,14 +40,14 @@ pub F ssa_optimize(f: *IrFunc):
 	if opt_checks(f):
 		opt_simplify(f)
 	# After the checks, which read the bounds of x % d.
-	if opt_divide(f):
+	if f.target.mul_high && opt_divide(f):
 		opt_simplify(f)
 	t = span_mark(p, "opt.checks", t)
 	if opt_licm(f):
 		opt_cse(f)
 		opt_simplify(f)
 	t = span_mark(p, "opt.licm", t)
-	if opt_ivopt(f):
+	if f.target.induction && opt_ivopt(f):
 		opt_simplify(f)
 		opt_cse(f)
 	t = span_mark(p, "opt.ivopt", t)

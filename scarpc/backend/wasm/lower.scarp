@@ -1,0 +1,920 @@
+unit
+
+# The instructions of the values of a block. A value is held as an i32 when its kind has 4 bytes or fewer, else as an
+# i64, always the canonical image of its kind (irgen.scarp); an f32 or an f64 as itself. A value used once, in its own
+# block, is computed where its use wants it, on the operand stack; another one has a local. Constants and addresses
+# are made again at each use.
+
+# Lower is the state of one function. Of the value with a given id: uses counts its uses and user is the block of the
+# only one; reg is its local (-1: none yet), state how far it is. pending are the values put off to their use that
+# read memory or may trap: nothing that writes may come between. labels are the open blocks, innermost last (control.scarp).
+# frame is the size of the stack frame, whose address is in the local fp (-1 without a frame); saved holds the stack
+# pointer of the caller when the frame is aligned more than the stack is; shared says that __stack_pointer moves.
+pub R Lower:
+	f: *IrFunc
+	mem: *Arena
+	insts: Vec[WInst]
+	types: Vec[isize]
+	params: isize
+	uses: Vec[isize]
+	user: Vec[*IrBlock]
+	reg: Vec[isize]
+	state: Vec[isize]
+	pending: Vec[*IrValue]
+	labels: Vec[Label]
+	word: isize
+	fp: isize
+	saved: isize
+	frame: isize
+	shared: bool
+
+pub C VALUE_NONE: isize = 0
+pub C VALUE_DEFERRED: isize = 1
+pub C VALUE_TAKEN: isize = 2
+pub C VALUE_LOCAL: isize = 3
+
+pub F w_put(s: *Lower, op: isize, imm: i64):
+	let i = WInst{op: op, imm: imm, rel: WR_NONE, sym: str_empty()}
+	vec_push(&s.insts, &i)
+	ret
+
+pub F w_op(s: *Lower, op: isize):
+	w_put(s, op, 0)
+	ret
+
+pub F w_ref(s: *Lower, op: isize, rel: isize, sym: Str, imm: i64):
+	let i = WInst{op: op, imm: imm, rel: rel, sym: sym}
+	vec_push(&s.insts, &i)
+	ret
+
+pub F w_last(s: *Lower) -> *WInst:
+	ret &s.insts.data[s.insts.len - 1]
+
+pub F w_last_is(s: *Lower, op: isize) -> bool:
+	ret s.insts.len > 0 && w_last(s).op == op
+
+pub F w_local(s: *Lower, wt: isize) -> isize:
+	inline vec_push_isize(&s.types, wt)
+	ret s.types.len - 1
+
+pub F w_const(s: *Lower, wt: isize, bits: u64):
+	if wt == WT_I32:
+		w_put(s, WI_I32_CONST, cvt(i64, cvt(i32, bits)))
+	else:
+		w_put(s, WI_I64_CONST, cvt(i64, bits))
+	ret
+
+# w_int emits the integer operation op of i32 for the type wt.
+pub F w_int(s: *Lower, op: isize, wt: isize):
+	w_op(s, wi_int(op, wt))
+	ret
+
+pub F w_float(s: *Lower, op: isize, wt: isize):
+	w_op(s, wi_float(op, wt))
+	ret
+
+# w_transparent reports a value made again at each of its uses.
+pub F w_transparent(v: *IrValue) -> bool:
+	ret v.op == IR_CONST || v.op == IR_SLOT_ADDR || v.op == IR_SYM_ADDR || v.op == IR_OFF_PTR
+
+# w_effect reports a value computed where it stands: it writes memory, orders it, or stops the program.
+pub F w_effect(v: *IrValue) -> bool:
+	let op = v.op
+	ret (op == IR_STORE || op == IR_CALL || op == IR_TRAP_IF || op == IR_TRAP || op == IR_FENCE || op == IR_MEMCPY || op == IR_MEMZERO)
+
+# w_reads reports a value that no write may pass: a load, or an operation that may trap.
+pub F w_reads(v: *IrValue) -> bool:
+	if v.op == IR_LOAD || v.op == IR_FCONV:
+		ret true
+	ret (v.op == IR_DIV || v.op == IR_REM) && !ik_float(v.kind)
+
+pub F w_use(s: *Lower, v: *IrValue, times: isize, by: *IrBlock):
+	s.uses.data[v.id] = s.uses.data[v.id] + times
+	s.user.data[v.id] = by
+	ret
+
+# w_count_uses counts the uses; those of an offset pointer, made at each of its own uses, are uses of its base.
+pub F w_count_uses(s: *Lower):
+	let blocks = &s.f.blocks
+	let k: isize = 0
+	while k < blocks.len:
+		let b = blocks.data[k]
+		k = k + 1
+		if b.control != null:
+			w_use(s, b.control, 1, b)
+		let i: isize = 0
+		while i < b.rets.len:
+			w_use(s, b.rets.data[i], 1, b)
+			i = i + 1
+		i = 0
+		while i < b.values.len && b.values.data[i].op == IR_PHI:
+			let phi = b.values.data[i]
+			i = i + 1
+			let a: isize = 0
+			while a < phi.args.len:
+				w_use(s, inline ir_arg(phi, a), 1, b.preds.data[a])
+				a = a + 1
+	# The uses of a value come after it in this order, but for the phis': counted before the value itself is met.
+	k = blocks.len - 1
+	while k >= 0:
+		let b = blocks.data[k]
+		k = k - 1
+		let i = b.values.len - 1
+		while i >= 0:
+			let v = b.values.data[i]
+			i = i - 1
+			if v.op == IR_PHI || v.op == IR_COPY:
+				continue
+			let times: isize = 1
+			let by = b
+			if w_transparent(v):
+				times = s.uses.data[v.id]
+				by = s.user.data[v.id]
+			let a: isize = 0
+			while a < v.args.len:
+				if times > 0:
+					w_use(s, inline ir_arg(v, a), times, by)
+				a = a + 1
+	ret
+
+# Operands.
+
+# w_get reads a value's local. Right after the local was written the value is still there: it stays on the stack.
+pub F w_get(s: *Lower, v: *IrValue):
+	let r = s.reg.data[v.id]
+	if r < 0:
+		fatal("wasm: a value used before it is made")
+	if w_last_is(s, WI_LOCAL_SET) && w_last(s).imm == cvt(i64, r):
+		if s.uses.data[v.id] == 1 && v.op != IR_PHI:
+			s.insts.len = s.insts.len - 1
+		else:
+			w_last(s).op = WI_LOCAL_TEE
+		ret
+	w_put(s, WI_LOCAL_GET, cvt(i64, r))
+	ret
+
+pub F w_set(s: *Lower, v: *IrValue):
+	if s.reg.data[v.id] < 0:
+		s.reg.data[v.id] = w_local(s, wt_of(v.kind))
+	s.state.data[v.id] = VALUE_LOCAL
+	w_put(s, WI_LOCAL_SET, cvt(i64, s.reg.data[v.id]))
+	ret
+
+# w_as makes the value of kind on the stack, held as have, one of the type want.
+pub F w_as(s: *Lower, kind: isize, want: isize):
+	let have = wt_of(kind)
+	if have == want:
+		ret
+	if have == WT_I32 && want == WT_I64:
+		if ik_signed(kind):
+			w_op(s, WI_I64_EXTEND_S)
+		else:
+			w_op(s, WI_I64_EXTEND_U)
+		ret
+	if have == WT_I64 && want == WT_I32:
+		w_op(s, WI_I32_WRAP)
+		ret
+	fatal("wasm: an operand of the other register file")
+	ret
+
+# w_push puts the value v on the stack as the type want: for an integer, the low bits of its 64-bit image.
+pub F w_push(s: *Lower, v: *IrValue, want: isize):
+	if v.op == IR_CONST && !ik_float(v.kind):
+		w_const(s, want, cvt(u64, v.aux))
+		ret
+	if v.op == IR_CONST:
+		w_float_const(s, wt_of(v.kind), cvt(u64, v.aux))
+	elif w_transparent(v):
+		let off = w_address(s, v, 0)
+		if off != 0:
+			w_const(s, s.word, cvt(u64, off))
+			w_int(s, WI_I32_ADD, s.word)
+	elif s.state.data[v.id] == VALUE_DEFERRED:
+		s.state.data[v.id] = VALUE_TAKEN
+		w_compute(s, v)
+	else:
+		w_get(s, v)
+	w_as(s, v.kind, want)
+	ret
+
+# w_float_const pushes a float by its bits; a NaN, whose bits the assembly text cannot say, from an integer.
+pub F w_float_const(s: *Lower, wt: isize, bits: u64):
+	if wt == WT_F32:
+		let low = bits & 4294967295
+		if low & 2147483647 > 2139095040:
+			w_const(s, WT_I32, low)
+			w_op(s, WI_F32_REINTERPRET)
+			ret
+		w_put(s, WI_F32_CONST, cvt(i64, low))
+		ret
+	if bits & 9223372036854775807 > 9218868437227405312:
+		w_const(s, WT_I64, bits)
+		w_op(s, WI_F64_REINTERPRET)
+		ret
+	w_put(s, WI_F64_CONST, cvt(i64, bits))
+	ret
+
+# w_address pushes the base of the address p + off and returns the constant still to be added to it, which a load or
+# a store takes as its offset: never negative, as the sum of the two does not wrap.
+pub F w_address(s: *Lower, p0: *IrValue, off0: i64) -> i64:
+	let p = p0
+	let off = off0
+	while p.op == IR_OFF_PTR:
+		off = off + p.aux
+		p = inline ir_arg(p, 0)
+	let constant = WI_I64_CONST
+	if s.word == WT_I32:
+		constant = WI_I32_CONST
+	if p.op == IR_SYM_ADDR:
+		let sym = p.sym
+		if sym.kind == IR_SYMBOL_STRING:
+			w_ref(s, constant, WR_MEMORY, w_string_label(s, sym.index), off)
+			ret 0
+		if sym.kind == IR_SYMBOL_CONST:
+			w_ref(s, constant, WR_MEMORY, str_cat(s.mem, ".Lscarp_const_", itoa(s.mem, sym.index)), off)
+			ret 0
+		if sym.function == null:
+			w_ref(s, constant, WR_MEMORY, sym.name, off)
+			ret 0
+		w_ref(s, constant, WR_TABLE, w_function_ref(s, sym.function, str_empty()), 0)
+		ret off
+	if p.op == IR_SLOT_ADDR:
+		w_put(s, WI_LOCAL_GET, cvt(i64, s.fp))
+		off = off + cvt(i64, p.slot.offset)
+	else:
+		w_push(s, p, s.word)
+	if off < 0 || off > 2147483647:
+		w_const(s, s.word, cvt(u64, off))
+		w_int(s, WI_I32_ADD, s.word)
+		ret 0
+	ret off
+
+# w_string_label names string index of the function in the whole program.
+pub F w_string_label(s: *Lower, index: isize) -> Str:
+	let id = itoa(s.mem, s.f.function.id)
+	ret str_cat(s.mem, str_cat3(s.mem, ".Lscarp_str_", id, "_"), itoa(s.mem, index))
+
+# w_function_ref is how the code names a function: its symbol, with its signature after a space when the object does
+# not define it, as the import needs it. signature is empty where it is the function's own.
+pub F w_function_ref(s: *Lower, function: *VFunction, signature: Str) -> Str:
+	let target = s.f.target
+	if slen(function.extern_symbol) == 0:
+		ret wasm_name(s.mem, target, function)
+	let text = signature
+	if slen(text) == 0:
+		text = wasm_signature(s.mem, target, function.signature)
+	ret str_cat3(s.mem, function.extern_symbol, " ", text)
+
+# w_canon makes the i32 on the stack the canonical image of a kind narrower than it.
+pub F w_canon(s: *Lower, kind: isize):
+	if kind == IK_I8:
+		w_op(s, WI_I32_EXTEND8_S)
+	elif kind == IK_I16:
+		w_op(s, WI_I32_EXTEND16_S)
+	elif kind == IK_BOOL || kind == IK_U8 || kind == IK_U16:
+		let mask: u64 = 255
+		if kind == IK_BOOL:
+			mask = 1
+		if kind == IK_U16:
+			mask = 65535
+		w_const(s, WT_I32, mask)
+		w_int(s, WI_I32_AND, WT_I32)
+	ret
+
+# w_within reports v a canonical image of kind already.
+pub F w_within(v: *IrValue, kind: isize) -> bool:
+	if v.op == IR_CONST:
+		ret cvt(i64, ig_canon(kind, cvt(u64, v.aux))) == v.aux
+	ret v.kind == kind || (ik_width(v.kind) < ik_width(kind) && opt_ext_same(v.kind, kind)) || (v.kind == IK_BOOL && !ik_float(kind))
+
+# w_fits reports that the 64-bit image of v is the sign extension (signed) or the zero extension of its low 32 bits.
+pub F w_fits(v: *IrValue, signed: bool) -> bool:
+	if v.op == IR_CONST:
+		if signed:
+			ret ir_fits32(v.aux)
+		ret v.aux >= 0 && v.aux <= 4294967295
+	let w = ik_width(v.kind)
+	if ik_signed(v.kind):
+		ret signed && w <= 4
+	ret w < 4 || (w == 4 && !signed)
+
+# w_cond pushes an i32 that is not 0 when the condition v holds, or, with negate, when it does not.
+pub F w_cond(s: *Lower, v: *IrValue, negate: bool):
+	let wt = wt_of(v.kind)
+	w_push(s, v, wt)
+	if !negate:
+		if wt == WT_I64:
+			w_const(s, wt, 0)
+			w_int(s, WI_I32_NE, wt)
+		ret
+	if wt == WT_I32 && w_last_is(s, WI_I32_EQZ):
+		s.insts.len = s.insts.len - 1
+		ret
+	w_int(s, WI_I32_EQZ, wt)
+	ret
+
+# Values.
+
+# w_shift pushes the operands of a shift and its operation: in 32 bits when they give the same result, and without
+# the mask of the count that the instruction applies itself.
+pub F w_shift(s: *Lower, v: *IrValue) -> isize:
+	let x = inline ir_arg(v, 0)
+	let count = inline ir_arg(v, 1)
+	let op = WI_I32_SHL
+	let narrow = ik_width(v.kind) <= 4 && opt_upper(count, 0) < 32
+	if v.op == IR_SAR:
+		op = WI_I32_SHR_S
+		if narrow && !w_fits(x, true):
+			# A sign bit that is 0 in the image.
+			narrow = w_fits(x, false)
+			op = WI_I32_SHR_U
+			if !narrow:
+				op = WI_I32_SHR_S
+	elif v.op == IR_SHR:
+		op = WI_I32_SHR_U
+		narrow = narrow && w_fits(x, false)
+	let wt = WT_I64
+	let mask: i64 = 63
+	if narrow:
+		wt = WT_I32
+		mask = 31
+	w_push(s, x, wt)
+	if s.state.data[count.id] == VALUE_DEFERRED && count.op == IR_AND:
+		let bits = inline ir_arg(count, 1)
+		if bits.op == IR_CONST && bits.aux == mask:
+			s.state.data[count.id] = VALUE_TAKEN
+			count = inline ir_arg(count, 0)
+	w_push(s, count, wt)
+	w_int(s, op, wt)
+	ret wt
+
+# w_binary pushes the integer operation v of two operands and returns the type it was computed in.
+pub F w_binary(s: *Lower, v: *IrValue) -> isize:
+	let op = v.op
+	let x = inline ir_arg(v, 0)
+	let y = inline ir_arg(v, 1)
+	let wt = wt_of(v.kind)
+	let code: isize = 0
+	if op == IR_ADD:
+		code = WI_I32_ADD
+	elif op == IR_SUB:
+		code = WI_I32_SUB
+	elif op == IR_MUL:
+		code = WI_I32_MUL
+	elif op == IR_AND:
+		code = WI_I32_AND
+	elif op == IR_OR:
+		code = WI_I32_OR
+	elif op == IR_XOR:
+		code = WI_I32_XOR
+	else:
+		# A quotient or a remainder needs the whole of its operands.
+		code = WI_I32_DIV_S
+		if op == IR_REM:
+			code = WI_I32_REM_S
+		let signed = ik_signed(v.kind)
+		if !signed:
+			code = code + 1
+		if !w_fits(x, signed) || !w_fits(y, signed):
+			wt = WT_I64
+	w_push(s, x, wt)
+	w_push(s, y, wt)
+	w_int(s, code, wt)
+	ret wt
+
+# w_binary_canonical reports that the operation of canonical operands is canonical.
+pub F w_binary_canonical(v: *IrValue) -> bool:
+	let op = v.op
+	if ik_width(v.kind) >= 4:
+		ret true
+	let x = w_within(inline ir_arg(v, 0), v.kind)
+	if op == IR_SHR || op == IR_SAR:
+		ret x && (op == IR_SAR || !ik_signed(v.kind))
+	let y = w_within(inline ir_arg(v, 1), v.kind)
+	if op == IR_AND && !ik_signed(v.kind):
+		ret x || y
+	ret x && y && (op == IR_AND || op == IR_OR || op == IR_XOR || op == IR_DIV || op == IR_REM)
+
+# w_compare pushes the comparison v. Its operands compare as their 64-bit images do: in 32 bits when both are the sign
+# extensions, or both the zero extensions, of their low halves.
+pub F w_compare(s: *Lower, v: *IrValue):
+	let x = inline ir_arg(v, 0)
+	let y = inline ir_arg(v, 1)
+	let cc = cvt(isize, v.aux)
+	if ik_float(v.aux2):
+		let ft = wt_of(v.aux2)
+		w_push(s, x, ft)
+		w_push(s, y, ft)
+		let op = WI_F32_EQ
+		if cc == CC_NE:
+			op = WI_F32_NE
+		elif cc == CC_LT:
+			op = WI_F32_LT
+		elif cc == CC_GT:
+			op = WI_F32_GT
+		elif cc == CC_LE:
+			op = WI_F32_LE
+		elif cc == CC_GE:
+			op = WI_F32_GE
+		w_float(s, op, ft)
+		ret
+	let wt = WT_I64
+	let unsigned = cc == CC_B || cc == CC_BE || cc == CC_A || cc == CC_AE
+	if w_fits(x, false) && w_fits(y, false):
+		wt = WT_I32
+		unsigned = true
+	elif w_fits(x, true) && w_fits(y, true):
+		wt = WT_I32
+	w_push(s, x, wt)
+	if y.op == IR_CONST && y.aux == 0 && cc == CC_EQ:
+		w_int(s, WI_I32_EQZ, wt)
+		ret
+	w_push(s, y, wt)
+	let op = WI_I32_EQ
+	if cc == CC_NE:
+		op = WI_I32_NE
+	elif cc == CC_LT || cc == CC_B:
+		op = WI_I32_LT_S
+	elif cc == CC_GT || cc == CC_A:
+		op = WI_I32_GT_S
+	elif cc == CC_LE || cc == CC_BE:
+		op = WI_I32_LE_S
+	elif cc == CC_GE || cc == CC_AE:
+		op = WI_I32_GE_S
+	if unsigned && op >= WI_I32_LT_S:
+		op = op + 1
+	w_int(s, op, wt)
+	ret
+
+pub F w_load(s: *Lower, v: *IrValue):
+	let k = v.kind
+	let off = w_address(s, inline ir_arg(v, 0), v.aux)
+	let op = WI_I32_LOAD
+	if k == IK_F32:
+		op = WI_F32_LOAD
+	elif k == IK_F64:
+		op = WI_F64_LOAD
+	elif ik_width(k) == 8:
+		op = WI_I64_LOAD
+	elif k == IK_BOOL || k == IK_U8:
+		op = WI_I32_LOAD8_U
+	elif k == IK_I8:
+		op = WI_I32_LOAD8_S
+	elif k == IK_U16:
+		op = WI_I32_LOAD16_U
+	elif k == IK_I16:
+		op = WI_I32_LOAD16_S
+	w_put(s, op, off)
+	ret
+
+# w_store_value pushes the value of a store of width bytes and returns the store's instruction.
+pub F w_store_value(s: *Lower, v: *IrValue, width: isize) -> isize:
+	let wt = wt_of(v.kind)
+	if ik_float(v.kind):
+		w_push(s, v, wt)
+		if wt == WT_F32:
+			ret WI_F32_STORE
+		ret WI_F64_STORE
+	if width == 8:
+		w_push(s, v, WT_I64)
+		ret WI_I64_STORE
+	if wt == WT_I64 && v.op != IR_CONST:
+		w_push(s, v, wt)
+		if width == 4:
+			ret WI_I64_STORE32
+		if width == 2:
+			ret WI_I64_STORE16
+		ret WI_I64_STORE8
+	w_push(s, v, WT_I32)
+	if width == 4:
+		ret WI_I32_STORE
+	if width == 2:
+		ret WI_I32_STORE16
+	ret WI_I32_STORE8
+
+# w_call pushes the arguments in the order of their parameters and calls. Those of a ... are stored first, at the
+# bottom of the frame.
+pub F w_call(s: *Lower, v: *IrValue):
+	let call = v.call
+	let first: isize = 0
+	if call.target == null:
+		first = 1
+	let pointer = s.f.pointer
+	let count: isize = 0
+	let i: isize = 0
+	while i < call.regs.len:
+		let reg = call.regs.data[i]
+		if reg == 0:
+			if call.sizes.data[i] != 0:
+				fatal("wasm: an aggregate among the arguments of ...")
+			w_put(s, WI_LOCAL_GET, cvt(i64, s.fp))
+			let store = w_store_value(s, inline ir_arg(v, first + i), ik_width(call.kinds.data[i]))
+			w_put(s, store, cvt(i64, call.stack.data[i]))
+		count = inline imax(count, reg)
+		i = i + 1
+	count = inline imax(count, call.stack_reg)
+	let parts: Vec[u8] = vec_new(s.f.arena, 1)
+	let reg: isize = 1
+	while reg <= count:
+		if reg == call.stack_reg:
+			signature_put(&parts, reg, pointer)
+			if call.stack_bytes > 0:
+				w_put(s, WI_LOCAL_GET, cvt(i64, s.fp))
+			else:
+				w_const(s, s.word, 0)
+		i = 0
+		while i < call.regs.len:
+			if call.regs.data[i] == reg:
+				let kind = call.kinds.data[i]
+				signature_put(&parts, reg, kind)
+				w_push(s, inline ir_arg(v, first + i), wt_of(kind))
+			i = i + 1
+		reg = reg + 1
+	let signature = signature_text(s.mem, &parts, v.kind)
+	if call.target == null:
+		w_push(s, inline ir_arg(v, 0), s.word)
+		w_ref(s, WI_CALL_INDIRECT, WR_TYPE, signature, 0)
+	else:
+		w_ref(s, WI_CALL, WR_FUNCTION, w_function_ref(s, call.target.function, signature), 0)
+	if (call.target == null || call.target.external) && ik_width(v.kind) < 4:
+		# Code of another language: the bits above a narrow result are not promised.
+		w_canon(s, v.kind)
+	ret
+
+# w_compute leaves the value of v on the stack (nothing for an operation without one).
+pub F w_compute(s: *Lower, v: *IrValue):
+	let op = v.op
+	let wt = wt_of(v.kind)
+	if ik_float(v.kind) && (op == IR_ADD || op == IR_SUB || op == IR_MUL || op == IR_DIV):
+		w_push(s, inline ir_arg(v, 0), wt)
+		w_push(s, inline ir_arg(v, 1), wt)
+		let code = WI_F32_ADD
+		if op == IR_SUB:
+			code = WI_F32_SUB
+		elif op == IR_MUL:
+			code = WI_F32_MUL
+		elif op == IR_DIV:
+			code = WI_F32_DIV
+		w_float(s, code, wt)
+		ret
+	if op == IR_NEG && ik_float(v.kind):
+		w_push(s, inline ir_arg(v, 0), wt)
+		w_float(s, WI_F32_NEG, wt)
+		ret
+	if (op == IR_ADD || op == IR_SUB || op == IR_MUL || op == IR_AND || op == IR_OR || op == IR_XOR || op == IR_DIV || op == IR_REM ||
+			op == IR_SHL || op == IR_SHR || op == IR_SAR):
+		let made: isize = 0
+		if op == IR_SHL || op == IR_SHR || op == IR_SAR:
+			made = w_shift(s, v)
+		else:
+			made = w_binary(s, v)
+		if made == WT_I64 && wt == WT_I32:
+			w_op(s, WI_I32_WRAP)
+		if !w_binary_canonical(v):
+			w_canon(s, v.kind)
+		ret
+	if op == IR_NEG:
+		w_const(s, wt, 0)
+		w_push(s, inline ir_arg(v, 0), wt)
+		w_int(s, WI_I32_SUB, wt)
+		w_canon(s, v.kind)
+		ret
+	if op == IR_NOT:
+		w_push(s, inline ir_arg(v, 0), wt)
+		w_const(s, wt, 18446744073709551615)
+		w_int(s, WI_I32_XOR, wt)
+		w_canon(s, v.kind)
+		ret
+	if op == IR_CMP:
+		w_compare(s, v)
+		ret
+	if op == IR_EXT:
+		let x = inline ir_arg(v, 0)
+		w_push(s, x, wt)
+		if !w_within(x, v.kind):
+			w_canon(s, v.kind)
+		ret
+	if op == IR_BITCAST:
+		let x = inline ir_arg(v, 0)
+		if ik_float(v.kind) == ik_float(x.kind):
+			w_push(s, x, wt)
+			ret
+		if wt == WT_F32:
+			w_push(s, x, WT_I32)
+			w_op(s, WI_F32_REINTERPRET)
+		elif wt == WT_F64:
+			w_push(s, x, WT_I64)
+			w_op(s, WI_F64_REINTERPRET)
+		elif x.kind == IK_F32:
+			w_push(s, x, WT_F32)
+			w_op(s, WI_I32_REINTERPRET)
+			w_as(s, IK_U32, wt)
+		else:
+			w_push(s, x, WT_F64)
+			w_op(s, WI_I64_REINTERPRET)
+			w_as(s, IK_U64, wt)
+		ret
+	if op == IR_ITOF:
+		w_push(s, inline ir_arg(v, 0), wt_of(v.aux2))
+		w_int_to_float(s, v.aux2, wt)
+		ret
+	if op == IR_F2F:
+		w_push(s, inline ir_arg(v, 0), wt_of(inline ir_arg(v, 0).kind))
+		if wt == WT_F32:
+			w_op(s, WI_F32_DEMOTE)
+		else:
+			w_op(s, WI_F64_PROMOTE)
+		ret
+	if op == IR_FCONV:
+		w_convert(s, v)
+		ret
+	if op == IR_LOAD:
+		w_load(s, v)
+		ret
+	if op == IR_STORE:
+		let off = w_address(s, inline ir_arg(v, 0), v.aux)
+		let store = w_store_value(s, inline ir_arg(v, 1), v.aux2)
+		w_put(s, store, off)
+		ret
+	if op == IR_CALL:
+		w_call(s, v)
+		ret
+	if op == IR_MEMCPY || op == IR_MEMZERO:
+		w_push(s, inline ir_arg(v, 0), s.word)
+		if op == IR_MEMCPY:
+			w_push(s, inline ir_arg(v, 1), s.word)
+		else:
+			w_const(s, WT_I32, 0)
+		w_const(s, s.word, cvt(u64, v.aux))
+		if op == IR_MEMCPY:
+			w_op(s, WI_MEMORY_COPY)
+		else:
+			w_op(s, WI_MEMORY_FILL)
+		ret
+	if op == IR_TRAP_IF:
+		w_cond(s, inline ir_arg(v, 0), false)
+		w_trap_if(s)
+		ret
+	if op == IR_TRAP:
+		w_op(s, WI_UNREACHABLE)
+		ret
+	if op == IR_FENCE:
+		# The program has one thread: the order the code is made in is all there is to keep.
+		ret
+	if op == IR_ARG:
+		# From code of another language: the bits above a narrow argument are not promised.
+		w_put(s, WI_LOCAL_GET, v.aux - 1)
+		w_canon(s, v.kind)
+		ret
+	fatal("wasm: no code for a value")
+	ret
+
+# w_trap_if traps when the i32 on the stack is not 0.
+pub F w_trap_if(s: *Lower):
+	w_op(s, WI_IF)
+	w_op(s, WI_UNREACHABLE)
+	w_op(s, WI_END)
+	ret
+
+# Conversions.
+
+# w_int_to_float converts the integer of kind from on the stack to the float type wt, rounding to nearest.
+pub F w_int_to_float(s: *Lower, from: isize, wt: isize):
+	let op = WI_F32_CONVERT_I32_S
+	if wt == WT_F64:
+		op = WI_F64_CONVERT_I32_S
+	if wt_of(from) == WT_I64:
+		op = op + 2
+	if !ik_signed(from):
+		op = op + 1
+	w_op(s, op)
+	ret
+
+# w_adjust pushes the float whose bits are in the local bits (type wt) moved by one unit in the last place, in the
+# direction of the rounding mode, when the i32 on the stack is 1: toward zero the magnitude falls, down it falls for a
+# positive number and grows for a negative one, up the other way.
+pub F w_adjust(s: *Lower, bits: isize, wt: isize, mode: i64):
+	let it = WT_I32
+	let top: u64 = 31
+	if wt == WT_F64:
+		it = WT_I64
+		top = 63
+		w_op(s, WI_I64_EXTEND_U)
+	if mode != 2:
+		# 1 or -1 by the sign of the number.
+		w_put(s, WI_LOCAL_GET, cvt(i64, bits))
+		w_const(s, it, top)
+		w_int(s, WI_I32_SHR_S, it)
+		w_const(s, it, 1)
+		w_int(s, WI_I32_OR, it)
+		w_int(s, WI_I32_MUL, it)
+	let step = w_local(s, it)
+	w_put(s, WI_LOCAL_SET, cvt(i64, step))
+	w_put(s, WI_LOCAL_GET, cvt(i64, bits))
+	w_put(s, WI_LOCAL_GET, cvt(i64, step))
+	if mode == 4:
+		w_int(s, WI_I32_ADD, it)
+	else:
+		w_int(s, WI_I32_SUB, it)
+	if wt == WT_F64:
+		w_op(s, WI_F64_REINTERPRET)
+	else:
+		w_op(s, WI_F32_REINTERPRET)
+	ret
+
+# w_wide_to_double converts the 64-bit integer of kind from on the stack to an f64 by the rounding mode. Its halves
+# are exact; the error of their sum is too (the high one is the larger), and tells which way the sum was rounded.
+pub F w_wide_to_double(s: *Lower, from: isize, mode: i64):
+	let x = w_local(s, WT_I64)
+	let high = w_local(s, WT_F64)
+	let low = w_local(s, WT_F64)
+	let sum = w_local(s, WT_F64)
+	let bits = w_local(s, WT_I64)
+	w_put(s, WI_LOCAL_TEE, cvt(i64, x))
+	w_const(s, WT_I64, 32)
+	let shift = WI_I32_SHR_U
+	let convert = WI_F64_CONVERT_I32_U
+	if ik_signed(from):
+		shift = WI_I32_SHR_S
+		convert = WI_F64_CONVERT_I32_S
+	w_int(s, shift, WT_I64)
+	w_op(s, WI_I32_WRAP)
+	w_op(s, convert)
+	w_float_const(s, WT_F64, 4751297606875873280)
+	w_float(s, WI_F32_MUL, WT_F64)
+	w_put(s, WI_LOCAL_TEE, cvt(i64, high))
+	w_put(s, WI_LOCAL_GET, cvt(i64, x))
+	w_op(s, WI_I32_WRAP)
+	w_op(s, WI_F64_CONVERT_I32_U)
+	w_put(s, WI_LOCAL_TEE, cvt(i64, low))
+	w_float(s, WI_F32_ADD, WT_F64)
+	w_put(s, WI_LOCAL_TEE, cvt(i64, sum))
+	w_op(s, WI_I64_REINTERPRET)
+	w_put(s, WI_LOCAL_SET, cvt(i64, bits))
+	# The error, low - (sum - high): the number less its rounding.
+	w_put(s, WI_LOCAL_GET, cvt(i64, low))
+	w_put(s, WI_LOCAL_GET, cvt(i64, sum))
+	w_put(s, WI_LOCAL_GET, cvt(i64, high))
+	w_float(s, WI_F32_SUB, WT_F64)
+	w_float(s, WI_F32_SUB, WT_F64)
+	if mode == 2:
+		w_put(s, WI_LOCAL_GET, cvt(i64, sum))
+		w_float(s, WI_F32_MUL, WT_F64)
+	w_float_const(s, WT_F64, 0)
+	if mode == 4:
+		w_float(s, WI_F32_GT, WT_F64)
+	else:
+		w_float(s, WI_F32_LT, WT_F64)
+	w_adjust(s, bits, WT_F64, mode)
+	ret
+
+# w_double_to_single converts the f64 on the stack to an f32 by the rounding mode: to nearest, then one step back when
+# that went past the number.
+pub F w_double_to_single(s: *Lower, mode: i64):
+	let x = w_local(s, WT_F64)
+	let near = w_local(s, WT_F32)
+	let bits = w_local(s, WT_I32)
+	w_put(s, WI_LOCAL_TEE, cvt(i64, x))
+	w_op(s, WI_F32_DEMOTE)
+	w_put(s, WI_LOCAL_TEE, cvt(i64, near))
+	w_op(s, WI_I32_REINTERPRET)
+	w_put(s, WI_LOCAL_SET, cvt(i64, bits))
+	w_put(s, WI_LOCAL_GET, cvt(i64, near))
+	w_op(s, WI_F64_PROMOTE)
+	if mode == 2:
+		w_float(s, WI_F32_ABS, WT_F64)
+	w_put(s, WI_LOCAL_GET, cvt(i64, x))
+	if mode == 2:
+		w_float(s, WI_F32_ABS, WT_F64)
+	if mode == 4:
+		w_float(s, WI_F32_LT, WT_F64)
+	else:
+		w_float(s, WI_F32_GT, WT_F64)
+	w_adjust(s, bits, WT_F32, mode)
+	ret
+
+# w_convert makes an IR_FCONV: a conversion that rounds as a mode says, or gives an integer and traps when the rounded
+# number is not one of the target's.
+pub F w_convert(s: *Lower, v: *IrValue):
+	let from = v.aux2
+	let to = v.kind
+	let mode = v.aux
+	let source = wt_of(from)
+	w_push(s, inline ir_arg(v, 0), source)
+	if ik_float(to):
+		if !ik_float(from):
+			if source == WT_I64:
+				w_wide_to_double(s, from, mode)
+			else:
+				w_int_to_float(s, from, WT_F64)
+		if to == IK_F32:
+			w_double_to_single(s, mode)
+		ret
+	if mode <= 1:
+		w_float(s, WI_F32_NEAREST, source)
+	elif mode == 3:
+		w_float(s, WI_F32_FLOOR, source)
+	elif mode == 4:
+		w_float(s, WI_F32_CEIL, source)
+	# The truncation of what is an integer now, or, toward zero, of the number: it traps out of its range.
+	let op = WI_I32_TRUNC_F32_S
+	let wide = ik_width(to) == 8
+	if wide:
+		op = WI_I64_TRUNC_F32_S
+	if source == WT_F64:
+		op = op + 2
+	if ik_width(to) >= 4 && !ik_signed(to):
+		op = op + 1
+	w_op(s, op)
+	if ik_width(to) < 4:
+		let whole = w_local(s, WT_I32)
+		w_put(s, WI_LOCAL_TEE, cvt(i64, whole))
+		w_put(s, WI_LOCAL_GET, cvt(i64, whole))
+		w_canon(s, to)
+		w_int(s, WI_I32_NE, WT_I32)
+		w_trap_if(s)
+		w_put(s, WI_LOCAL_GET, cvt(i64, whole))
+	ret
+
+# Blocks.
+
+# w_mark marks the values put off that computing v takes.
+pub F w_mark(s: *Lower, v: *IrValue):
+	let a: isize = 0
+	while a < v.args.len:
+		let arg = inline ir_arg(v, a)
+		a = a + 1
+		if w_transparent(arg):
+			w_mark(s, arg)
+		elif s.state.data[arg.id] == VALUE_DEFERRED:
+			arg.live = false
+			w_mark(s, arg)
+	ret
+
+# w_flush computes into locals the values put off that must not move past v, but for those v itself takes: they are
+# computed just before it.
+pub F w_flush(s: *Lower, v: *IrValue):
+	if s.pending.len == 0:
+		ret
+	let i: isize = 0
+	while i < s.pending.len:
+		s.pending.data[i].live = true
+		i = i + 1
+	w_mark(s, v)
+	i = 0
+	while i < s.pending.len:
+		let p = s.pending.data[i]
+		i = i + 1
+		if p.live && s.state.data[p.id] == VALUE_DEFERRED:
+			w_compute(s, p)
+			w_set(s, p)
+	s.pending.len = 0
+	ret
+
+# w_values makes the code of the values of a block. Those put off for its end are taken there (control.scarp).
+pub F w_values(s: *Lower, b: *IrBlock):
+	s.pending.len = 0
+	let i: isize = 0
+	while i < b.values.len:
+		let v = b.values.data[i]
+		i = i + 1
+		if v.op == IR_PHI || v.op == IR_COPY || w_transparent(v):
+			continue
+		let uses = s.uses.data[v.id]
+		if uses == 0 && !w_effect(v) && !w_reads(v):
+			continue
+		if v.op == IR_ARG && (ik_width(v.kind) >= 4 || slen(s.f.function.export_symbol) == 0):
+			s.reg.data[v.id] = cvt(isize, v.aux) - 1
+			s.state.data[v.id] = VALUE_LOCAL
+			continue
+		if !w_effect(v) && uses == 1 && s.user.data[v.id] == b:
+			s.state.data[v.id] = VALUE_DEFERRED
+			if w_reads(v):
+				vec_push(&s.pending, &v)
+			continue
+		if w_effect(v) && v.op != IR_TRAP_IF && v.op != IR_TRAP:
+			w_flush(s, v)
+		w_compute(s, v)
+		if v.kind == IK_VOID:
+			continue
+		if uses == 0:
+			w_op(s, WI_DROP)
+		else:
+			w_set(s, v)
+	ret
+
+# w_phi_copies gives succ's phis their values on the way from b: all of them read before one is written.
+pub F w_phi_copies(s: *Lower, b: *IrBlock, succ: *IrBlock):
+	let p = ssa_pred_index(succ, b)
+	let count: isize = 0
+	while count < succ.values.len && succ.values.data[count].op == IR_PHI:
+		let phi = succ.values.data[count]
+		count = count + 1
+		if inline ir_arg(phi, p) != phi:
+			w_push(s, inline ir_arg(phi, p), wt_of(phi.kind))
+	while count > 0:
+		count = count - 1
+		let phi = succ.values.data[count]
+		if inline ir_arg(phi, p) != phi:
+			w_put(s, WI_LOCAL_SET, cvt(i64, s.reg.data[phi.id]))
+	ret

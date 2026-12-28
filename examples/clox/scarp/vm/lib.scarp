@@ -62,7 +62,7 @@ R BoundMethodObject:
 	active: bool
 
 F write(fd: i32, data: *const char, length: u64) -> i64:
-	ret write_raw(fd, ptrcast(*const u8, data), length)
+	ret write_raw(fd, ptrcast(*const u8, data), cvt(usize, length))
 
 F write_bytes(data: *const char, length: u64):
 	write(1, data, length)

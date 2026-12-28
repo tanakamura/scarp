@@ -1,0 +1,301 @@
+unit
+
+# The reading of a relocatable object into the linker's pieces and symbols. Every place the file names is checked
+# before it is used, so that a broken file is an error and not a crash.
+
+pub C SHT_INIT_ARRAY: u64 = 14
+pub C SHT_FINI_ARRAY: u64 = 15
+pub C SHT_PREINIT_ARRAY: u64 = 16
+pub C SHT_GROUP: u64 = 17
+pub C SHT_SYMTAB_SHNDX: u64 = 18
+pub C SHT_REL: u64 = 9
+pub C SHT_NOTE: u64 = 7
+pub C SHT_X86_64_UNWIND: u64 = 1879048193
+pub C SHF_COMPRESSED: u64 = 2048
+pub C SHF_EXCLUDE: u64 = 2147483648
+
+# Header is a section header of an input. whole is the content that was compressed in the file, or null.
+pub R Header:
+	name: Str
+	kind: u64
+	flags: u64
+	at: u64
+	size: u64
+	link: u64
+	info: u64
+	align: u64
+	entsize: u64
+	whole: *u8
+
+# Reader is the reading of one object: heads are its section headers.
+pub R Reader:
+	l: *Linker
+	file: *File
+	data: Str
+	heads: Vec[Header]
+	symtab: isize
+	wide: isize
+
+# elf_check says why data is no x86-64 ELF file of the type kind, or nothing.
+pub F elf_check(data: Str) -> Str:
+	if data.len < 64 || !file_is_elf(data):
+		ret "not an ELF file"
+	if data[4] != 2 || data[5] != 1 || elf_u16(bytes_at(data, 18)) != cvt(u64, ELF_MACHINE_X8664):
+		ret "not a file of 64-bit x86-64"
+	ret str_empty()
+
+# string_table tells whether the size bytes at form a table of strings within data.
+pub F string_table(data: Str, at: u64, size: u64) -> bool:
+	ret size > 0 && in_range(data.len, at, size, 1) && data[at + size - 1] == 0
+
+# read_object adds the object data to the link.
+pub F read_object(l: *Linker, name: Str, data: Str):
+	let why = elf_check(data)
+	if slen(why) == 0 && elf_u16(bytes_at(data, 16)) != cvt(u64, ELF_TYPE_REL):
+		why = "not an object file"
+	if slen(why) != 0:
+		if data.len >= 4 && data[0] == 66 && data[1] == 67:
+			why = "LLVM bitcode, which is not linked"
+		link_error(l, name, why, "")
+		ret
+	let r = Reader{l: l, file: file_new(l, name), data: data, heads: vec_new(l.mem, cvt(isize, sizeof(Header))), symtab: 0, wide: 0}
+	why = read_headers(&r)
+	if slen(why) == 0:
+		why = read_sections(&r)
+	if slen(why) == 0:
+		why = read_symbols(&r)
+	if slen(why) != 0:
+		link_error(l, name, "broken object: ", why)
+	ret
+
+pub F read_headers(r: *Reader) -> Str:
+	let data = r.data
+	let at = elf_u64(bytes_at(data, 40))
+	let count = elf_u16(bytes_at(data, 60))
+	let names = elf_u16(bytes_at(data, 62))
+	if elf_u16(bytes_at(data, 58)) != 64 || !in_range(data.len, at, 1, 64):
+		ret "no section headers"
+	# A file of very many sections keeps their number and the index of their names in the first header.
+	if count == 0:
+		count = elf_u64(bytes_at(data, at + 32))
+	if names == SHN_XINDEX:
+		names = elf_u32(bytes_at(data, at + 40))
+	if !in_range(data.len, at, count, 64) || names >= count:
+		ret "its section headers are outside the file"
+	let strings = elf_u64(bytes_at(data, at + names * 64 + 24))
+	let size = elf_u64(bytes_at(data, at + names * 64 + 32))
+	if !string_table(data, strings, size):
+		ret "the names of its sections are outside the file"
+	let i: u64 = 0
+	while i < count:
+		let h = bytes_at(data, at + i * 64)
+		let head = Header{name: elf_string(bytes_at(data, strings), size, elf_u32(h)), kind: elf_u32(offset(h, 4)),
+			flags: elf_u64(offset(h, 8)), at: elf_u64(offset(h, 24)), size: elf_u64(offset(h, 32)), link: elf_u32(offset(h, 40)),
+			info: elf_u32(offset(h, 44)), align: elf_u64(offset(h, 48)), entsize: elf_u64(offset(h, 56)), whole: null}
+		if i > 0 && head.kind != 0 && head.kind != cvt(u64, SHT_NOBITS) && !in_range(data.len, head.at, head.size, 1):
+			ret str_cat3(r.l.mem, "the section ", head.name, " is outside the file")
+		if (head.align & (head.align - 1)) != 0:
+			ret str_cat3(r.l.mem, "the alignment of ", head.name, " is not a power of two")
+		if head.kind == cvt(u64, SHT_SYMTAB):
+			r.symtab = cvt(isize, i)
+		if head.kind == SHT_SYMTAB_SHNDX:
+			r.wide = cvt(isize, i)
+		vec_push(&r.heads, &head)
+		i = i + 1
+	ret str_empty()
+
+# symbol_strings is the header of the strings of the symbols, or null.
+pub F symbol_strings(r: *Reader) -> *Header:
+	if r.symtab == 0:
+		ret null
+	let link = (r.heads.data[r.symtab]).link
+	if link >= cvt(u64, r.heads.len):
+		ret null
+	let h = &r.heads.data[cvt(isize, link)]
+	if !string_table(r.data, h.at, h.size):
+		ret null
+	ret h
+
+# section_ignored tells the sections that say nothing to an executable of ours.
+pub F section_ignored(h: *Header) -> bool:
+	if (h.flags & SHF_EXCLUDE) != 0 || str_eq(h.name, ".note.GNU-stack") || str_eq(h.name, ".note.gnu.property"):
+		ret true
+	if str_eq(h.name, ".sframe"):
+		ret true
+	ret (h.flags & SHF_ALLOC) == 0 && !str_has_prefix(h.name, ".debug_")
+
+pub F read_sections(r: *Reader) -> Str:
+	let l = r.l
+	let mem = l.mem
+	let i: isize = 0
+	while i < r.heads.len:
+		let h = &r.heads.data[i]
+		i = i + 1
+		let piece: *LinkPiece = null
+		if str_has_prefix(h.name, ".gnu.lto_"):
+			link_error(l, r.file.name, "compiled for link-time optimization (-flto), which is not done here", "")
+			ret str_empty()
+		if h.kind == SHT_REL:
+			ret "it has relocations without addends"
+		let content = h.kind != 0 && h.kind != cvt(u64, SHT_SYMTAB) && h.kind != cvt(u64, SHT_STRTAB) && h.kind != cvt(u64, SHT_RELA) && h.kind != SHT_GROUP && h.kind != SHT_SYMTAB_SHNDX
+		if content && !section_ignored(h):
+			if (h.flags & SHF_COMPRESSED) != 0 && !read_compressed(r, h):
+				link_warning(l, r.file.name, str_cat3(mem, h.name, " is left out: it is not compressed as zlib does, or broken", ""))
+			elif str_has_prefix(h.name, ".ctors") || str_has_prefix(h.name, ".dtors"):
+				link_error(l, r.file.name, "constructors in a section that is not linked: ", h.name)
+			elif h.kind != cvt(u64, SHT_PROGBITS) && h.kind != cvt(u64, SHT_NOBITS) && h.kind != SHT_NOTE && h.kind != SHT_INIT_ARRAY && h.kind != SHT_FINI_ARRAY && h.kind != SHT_PREINIT_ARRAY && h.kind != SHT_X86_64_UNWIND:
+				link_error(l, r.file.name, "a section of a type that is not linked: ", h.name)
+			else:
+				piece = piece_new(l, r.file, h.name, h.kind, h.flags, h.align, h.size)
+				if h.whole != null:
+					piece.bytes = h.whole
+				elif h.kind != cvt(u64, SHT_NOBITS):
+					piece.bytes = bytes_at(r.data, h.at)
+				piece.frame = str_eq(h.name, ".eh_frame")
+		vec_push(&r.file.pieces, &piece)
+	i = 0
+	while i < r.heads.len:
+		let h = &r.heads.data[i]
+		i = i + 1
+		if h.kind == cvt(u64, SHT_RELA):
+			if h.info >= cvt(u64, r.heads.len) || h.size % 24 != 0:
+				ret str_cat3(mem, "the relocations ", h.name, " belong to no section")
+			let target = r.file.pieces.data[cvt(isize, h.info)]
+			if target == null:
+				continue
+			if target.relas != null:
+				ret str_cat3(mem, "the section ", target.name, " has two tables of relocations")
+			target.relas = bytes_at(r.data, h.at)
+			target.rela_count = cvt(isize, h.size / 24)
+		elif h.kind == SHT_GROUP:
+			let why = read_group(r, h)
+			if slen(why) != 0:
+				ret why
+	ret str_empty()
+
+# read_compressed makes the header h that of the bytes before they were compressed (h.whole).
+pub F read_compressed(r: *Reader, h: *Header) -> bool:
+	if h.kind != cvt(u64, SHT_PROGBITS) || h.size < 24 || (h.flags & SHF_ALLOC) != 0:
+		ret false
+	let head = bytes_at(r.data, h.at)
+	let size = elf_u64(offset(head, 8))
+	let align = elf_u64(offset(head, 16))
+	# 1 is zlib, which makes nothing smaller than a 1032nd.
+	if elf_u32(head) != 1 || size / 1032 > h.size || (align & (align - 1)) != 0:
+		ret false
+	let packed = []const char{len: cvt(usize, h.size - 24), data: ptrcast(*const char, offset(head, 24))}
+	h.whole = arena_alloc(r.l.mem, cvt(usize, size) + 1)
+	if !inflate_zlib(packed, h.whole, cvt(usize, size)):
+		ret false
+	h.size = size
+	h.align = align
+	h.flags = h.flags & ~SHF_COMPRESSED
+	ret true
+
+# read_group leaves out the sections of a COMDAT group that an earlier object has.
+pub F read_group(r: *Reader, h: *Header) -> Str:
+	if h.size < 4 || h.size % 4 != 0 || h.link != cvt(u64, r.symtab) || r.symtab == 0:
+		ret "a section group without its symbols"
+	let words = bytes_at(r.data, h.at)
+	if (elf_u32(words) & 1) == 0:
+		ret str_empty()
+	let table = &r.heads.data[r.symtab]
+	let strings = symbol_strings(r)
+	if strings == null || h.info >= table.size / 24:
+		ret "a section group without its symbols"
+	let entry = bytes_at(r.data, table.at + h.info * 24)
+	let name = elf_string(bytes_at(r.data, strings.at), strings.size, elf_u32(entry))
+	if (*offset(entry, 4) & 15) == cvt(u8, STT_SECTION) && elf_u16(offset(entry, 6)) < cvt(u64, r.heads.len):
+		name = (r.heads.data[cvt(isize, elf_u16(offset(entry, 6)))]).name
+	let known = true
+	if !table_has_str(&r.l.groups, name):
+		table_put_str(&r.l.groups, name, ptrcast(*u8, &known))
+		ret str_empty()
+	let i: u64 = 4
+	while i < h.size:
+		let member = elf_u32(offset(words, cvt(isize, i)))
+		i = i + 4
+		if member >= cvt(u64, r.heads.len):
+			ret "a section group of sections it does not have"
+		let piece = r.file.pieces.data[cvt(isize, member)]
+		if piece != null:
+			piece.discarded = true
+	ret str_empty()
+
+pub F read_symbols(r: *Reader) -> Str:
+	if r.symtab == 0:
+		ret str_empty()
+	let l = r.l
+	let table = &r.heads.data[r.symtab]
+	let strings = symbol_strings(r)
+	if strings == null || table.size % 24 != 0:
+		ret "its symbols are outside the file"
+	let count = table.size / 24
+	let wide: *const u8 = null
+	if r.wide != 0:
+		let w = &r.heads.data[r.wide]
+		if w.size / 4 < count:
+			ret "its symbols have no sections"
+		wide = bytes_at(r.data, w.at)
+	let i: u64 = 0
+	while i < count:
+		let entry = bytes_at(r.data, table.at + i * 24)
+		let info = *offset(entry, 4)
+		let hidden = (*offset(entry, 5) & 3) == 1 || (*offset(entry, 5) & 3) == 2
+		let section = elf_u16(offset(entry, 6))
+		let special = section >= SHN_LORESERVE
+		if section == SHN_XINDEX && wide != null:
+			section = elf_u32(offset(wide, cvt(isize, i * 4)))
+			special = false
+		i = i + 1
+		let name = elf_string(bytes_at(r.data, strings.at), strings.size, elf_u32(entry))
+		let bind = cvt(isize, info >> 4)
+		let given = zero(Sym)
+		given.kind = cvt(isize, info & 15)
+		given.value = elf_u64(offset(entry, 8))
+		given.size = elf_u64(offset(entry, 16))
+		given.hidden = hidden
+		given.weak = bind == STB_WEAK
+		given.state = SYM_DEFINED
+		if special && section == SHN_COMMON:
+			given.state = SYM_COMMON
+			given.kind = STT_OBJECT
+		elif special && section != SHN_ABS:
+			ret str_cat(l.mem, "a symbol in a section of its own kind: ", name)
+		elif section == 0:
+			given.state = SYM_UNDEFINED
+		elif !special:
+			if section >= cvt(u64, r.heads.len):
+				ret str_cat(l.mem, "a symbol in a section it does not have: ", name)
+			given.piece = r.file.pieces.data[cvt(isize, section)]
+			if given.piece == null:
+				given.state = SYM_UNDEFINED
+			elif bind != STB_LOCAL && given.piece.discarded:
+				# The group of another object defines it.
+				given.state = SYM_UNDEFINED
+		if bind == STB_LOCAL:
+			let made = sym_local(l, name, given.kind, given.piece, given.value, given.size)
+			made.state = given.state
+			made.file = r.file
+			vec_push(&r.file.symbols, &made)
+			continue
+		if str_eq(name, "__gnu_lto_slim"):
+			link_error(l, r.file.name, "compiled for link-time optimization (-flto), which is not done here", "")
+		# name@VERSION asks for one version of a library's symbol; name@@VERSION defines the default one.
+		let mark = str_index_byte(name, 64)
+		let version = str_empty()
+		if mark > 0:
+			version = str_from(name, mark + 1)
+			if given.state != SYM_UNDEFINED:
+				if slen(version) > 0 && version[0] == 64:
+					name = str_sub(name, 0, mark)
+				version = str_empty()
+		let s = sym_get(l, name)
+		if slen(version) > 0:
+			s.want_version = version
+		if given.state == SYM_UNDEFINED:
+			sym_refer(s, r.file, given.weak, hidden)
+		else:
+			sym_define(l, s, r.file, &given)
+		vec_push(&r.file.symbols, &s)
+	ret str_empty()

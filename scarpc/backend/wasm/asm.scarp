@@ -1,0 +1,150 @@
+unit
+
+# The assembly text of a program, as LLVM's assembler for WebAssembly reads it (clang --target=wasm32 -c x.s).
+
+pub F asm_line(b: *Buf, directive: Str, rest: Str):
+	buf_str(b, "\t")
+	buf_str(b, directive)
+	buf_str(b, "\t")
+	buf_str(b, rest)
+	buf_str(b, "\n")
+	ret
+
+pub F asm_functype(b: *Buf, name: Str, signature: Str):
+	buf_str(b, "\t.functype\t")
+	buf_str(b, name)
+	buf_str(b, " ")
+	signature_print(b, signature)
+	buf_str(b, "\n")
+	ret
+
+# asm_data writes a piece of data in a section of its own.
+pub F asm_data(b: *Buf, section: Str, name: Str, exported: bool, bytes: Str, align: isize):
+	buf_str(b, "\n\t.section\t")
+	buf_str(b, section)
+	buf_str(b, ".")
+	buf_str(b, name)
+	buf_str(b, ",\"\",@\n")
+	if exported:
+		asm_line(b, ".globl", name)
+	buf_str(b, "\t.type\t")
+	buf_str(b, name)
+	buf_str(b, ",@object\n\t.p2align\t")
+	buf_uint(b, wasm_log2(align))
+	buf_str(b, "\n")
+	buf_str(b, name)
+	buf_str(b, ":\n")
+	if slen(bytes) > 0:
+		buf_str(b, "\t.ascii\t\"")
+		let i: isize = 0
+		while i < slen(bytes):
+			let c = str_at(bytes, i)
+			i = i + 1
+			if c < 32 || c > 126 || c == CHAR_QUOTE || c == CHAR_BACKSLASH:
+				# Three octal digits, which no digit after them can join.
+				buf_byte(b, CHAR_BACKSLASH)
+				buf_byte(b, cvt(u8, CHAR_0 + (c >> 6)))
+				buf_byte(b, cvt(u8, CHAR_0 + ((c >> 3) & 7)))
+				buf_byte(b, cvt(u8, CHAR_0 + (c & 7)))
+			else:
+				buf_byte(b, c)
+		buf_str(b, "\"\n")
+	buf_str(b, "\t.size\t")
+	buf_str(b, name)
+	buf_str(b, ", ")
+	buf_int(b, cvt(i64, slen(bytes)))
+	buf_str(b, "\n")
+	ret
+
+# wasm_assembly is the text of the merged program.
+pub F wasm_assembly(p: *VProgram) -> Buf:
+	let mem = p.lasting
+	let target = p.target
+	let fragments = wasm_fragments(p)
+	let out = buf_new(mem)
+	let b = &out
+	let address = "i32"
+	if target.pointer_size == 8:
+		address = "i64"
+	asm_line(b, ".globaltype", str_cat(mem, "__stack_pointer, ", address))
+	asm_line(b, ".tabletype", "__indirect_function_table, funcref")
+	# The types of the functions, before their uses: the program's, then those of other objects it names.
+	let named = table_new(mem, 1, 16, 1)
+	let one: u8 = 1
+	let constants = table_new(mem, 1, 16, 1)
+	let i: isize = 0
+	while i < p.functions.len:
+		let function = p.functions.data[i]
+		i = i + 1
+		if slen(function.extern_symbol) == 0:
+			let name = wasm_name(mem, target, function)
+			table_put_str(&named, name, &one)
+			asm_functype(b, name, wasm_signature(mem, target, function.signature))
+	i = 0
+	while i < p.functions.len:
+		let f = offset(fragments, i)
+		let extern_function = slen(p.functions.data[i].extern_symbol) != 0
+		i = i + 1
+		if extern_function:
+			continue
+		let r: isize = 0
+		while r < f.relocs.len:
+			let reloc = &f.relocs.data[r]
+			r = r + 1
+			let name = extern_name(reloc.target)
+			if str_has_prefix(name, ".Lscarp_const_"):
+				table_put_str(&constants, name, &one)
+			if (reloc.kind == R_FUNCTION_LEB || reloc.kind == R_TABLE_SLEB || reloc.kind == R_TABLE_SLEB64) && !table_has_str(&named, name):
+				table_put_str(&named, name, &one)
+				asm_functype(b, name, str_from(reloc.target, slen(name) + 1))
+	i = 0
+	while i < p.functions.len:
+		let function = p.functions.data[i]
+		let f = offset(fragments, i)
+		i = i + 1
+		if slen(function.extern_symbol) != 0:
+			continue
+		buf_str(b, buf_text(ptrcast(*Buf, f.view)))
+		if str_eq(function.export_symbol, "main") && function.signature.parameters.len == 0:
+			buf_str(b, "\t.globl\t__main_void\n\t.type\t__main_void,@function\n\t.set\t__main_void, main\n")
+	i = 0
+	while i < p.functions.len:
+		let f = offset(fragments, i)
+		let extern_function = slen(p.functions.data[i].extern_symbol) != 0
+		i = i + 1
+		let k: isize = 0
+		while !extern_function && k < f.strings.len:
+			let literal = &f.strings.data[k]
+			k = k + 1
+			asm_data(b, ".rodata", literal.name, false, literal.bytes, literal.align)
+	i = 0
+	while i < p.constants.len:
+		let name = str_cat(mem, ".Lscarp_const_", itoa(mem, i))
+		if table_has_str(&constants, name):
+			let bytes = buf_new(mem)
+			bytes_le(&bytes, p.constants.data[i].bits, 8)
+			asm_data(b, ".rodata", name, false, buf_text(&bytes), 8)
+		i = i + 1
+	i = 0
+	while i < p.external_data.len:
+		let data = p.external_data.data[i]
+		i = i + 1
+		if !data.defined:
+			continue
+		let section = ".data"
+		if data.initializer == null:
+			section = ".bss"
+		asm_data(b, section, data.symbol, data.exported, wasm_data_bytes(mem, data), inline imax(data.typ.alignment, 1))
+	buf_str(b, "\n\t.section\t.custom_section.target_features,\"\",@\n\t.int8\t")
+	buf_int(b, wasm_feature_count(target))
+	buf_str(b, "\n")
+	i = 0
+	while i < wasm_feature_count(target):
+		let feature = wi_word(wasm_features(target), i)
+		i = i + 1
+		buf_str(b, "\t.int8\t43\n\t.int8\t")
+		buf_int(b, slen(feature))
+		buf_str(b, "\n\t.ascii\t\"")
+		buf_str(b, feature)
+		buf_str(b, "\"\n")
+	ret out

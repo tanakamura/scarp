@@ -1,0 +1,122 @@
+unit
+
+# The making of a function's code (CodeFragment, link/fragment.scarp): on its own by a Body task, saved by the compile
+# cache, joined into the program by Merge.
+
+# fragment_lists gives f empty lists in mem.
+pub F fragment_lists(mem: *Arena, f: *CodeFragment):
+	f.code = buf_new(mem)
+	f.relocs = vec_new(mem, cvt(isize, sizeof(Relocation)))
+	f.labels = vec_new(mem, cvt(isize, sizeof(TextLabel)))
+	f.symbols = vec_new(mem, cvt(isize, sizeof(TextSymbol)))
+	f.strings = vec_new(mem, cvt(isize, sizeof(TextData)))
+	ret
+
+# vafragment_context makes a context that generates fragments: the program's, with its own code
+# lists, counters and debug tables, so that contexts on several threads share only what they read. It is in mem,
+# which is its arena of what lasts the build (the arena of the thread that uses it).
+pub F vafragment_context(mem: *Arena, context: *VProgram) -> *VProgram:
+	let w = ptrcast(*VProgram, arena_alloc(mem, sizeof(VProgram)))
+	*w = *context
+	w.lasting = mem
+	w.backend = backend_state(mem, w)
+	w.arena = null
+	ret w
+
+# vafragment generates the code of one function with a body into a fragment. The fates and visited marks
+# go to w's tables, which the caller made for this function (the check may have put some there already).
+pub F vafragment(w: *VProgram, function: *VFunction, out: *CodeFragment):
+	w.current_function = function
+	# The IR and what the backend makes of it live in the worker's arena until the fragment is made.
+	if w.arena == null:
+		w.arena = arena_new(MEM_TASK)
+	let t = clock_ns()
+	let ir = ig_function(w.arena, w, function)
+	t = span_mark(w, "irgen", t)
+	ssa_optimize(ir)
+	span_mark(w, "optimize", t)
+	*out = zero(CodeFragment)
+	backend_function(w, function, ir, out)
+	out.visited = w.visited
+	out.fates = w.fates
+	w.current_function = null
+	arena_reset(w.arena)
+	ret
+
+# vafragments generates the fragment of every function with a body (fragments[i] for functions[i]).
+pub F vafragments(context: *VProgram, fragments: *CodeFragment):
+	let w = vafragment_context(context.lasting, context)
+	let fi: isize = 0
+	while fi < context.functions.len:
+		let function = context.functions.data[fi]
+		if slen(function.extern_symbol) == 0:
+			w.visited = heap_table_new(0, 8, 1)
+			w.fates = heap_table_new(0, 8, 16)
+			vafragment(w, function, offset(fragments, fi))
+		fi = fi + 1
+	arena_free(w.arena)
+	w.arena = null
+	ret
+
+# fragment_targets marks the open fields of the fragment f that the merge fills or places without a lookup by
+# name: those aimed at a function's label or export (defined, vdefined_symbols) and those aimed at a string of f.
+pub F fragment_targets(f: *CodeFragment, defined: *Table):
+	let r: isize = 0
+	while r < f.relocs.len:
+		let reloc = &f.relocs.data[r]
+		r = r + 1
+		let found = table_get_str(defined, reloc.target)
+		if found != null:
+			reloc.callee = *ptrcast(*isize, found)
+			continue
+		let d: isize = 0
+		while d < f.strings.len:
+			if str_eq((f.strings.data[d]).name, reloc.target):
+				reloc.string = d + 1
+				break
+			d = d + 1
+	ret
+
+# fragment_free gives back the heap lists of a fragment that are still there (the merge gives back the marks and the
+# text view; a build that merges nothing, all of them).
+pub F fragment_free(p: *VProgram, f: *CodeFragment):
+	backend_view_free(p, f)
+	table_free(&f.visited)
+	table_free(&f.fates)
+	ret
+
+# vagenerate generates the whole program on this thread.
+pub F vagenerate(context: *VProgram):
+	backend_start(context)
+	let fragments = ptrcast(*CodeFragment, arena_alloc(context.lasting, cvt(usize, context.functions.len) * sizeof(CodeFragment)))
+	vafragments(context, fragments)
+	vamerge_program(context, fragments)
+	ret
+
+# vamerge_program joins the fragments (fragments[i] for functions[i]) into the program (backend_merge); then
+# backend_object and backend_assembly write it.
+pub F vamerge_program(context: *VProgram, fragments: *CodeFragment):
+	backend_merge(context, fragments)
+	let fi: isize = 0
+	while fi < context.functions.len:
+		let f = offset(fragments, fi)
+		fi = fi + 1
+		fragment_free(context, f)
+	ret
+
+# vdefined_symbols maps the symbols the output defines with a label to 1 + the index of their function: the label
+# of every function with a body and its export.
+pub F vdefined_symbols(context: *VProgram) -> Table:
+	let defined = table_new(context.lasting, 1, 16, 8)
+	let i: isize = 0
+	while i < context.functions.len:
+		let function = context.functions.data[i]
+		i = i + 1
+		if slen(function.extern_symbol) != 0:
+			continue
+		# The value is 1 + the index of the function, whose fragment defines the label (fragment_targets).
+		let callee = i
+		if slen(function.export_symbol) > 0:
+			table_put_str(&defined, function.export_symbol, ptrcast(*u8, &callee))
+		table_put_str(&defined, function.label, ptrcast(*u8, &callee))
+	ret defined

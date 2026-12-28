@@ -1,0 +1,65 @@
+unit
+
+# A function's code as every backend hands it on, and what the output is joined from.
+
+# Relocation is a field of the code that another function's place, a symbol's or a string's fills: at is its offset in
+# the fragment's code, kind the backend's, target the name it aims at. distance is the backend's: what is added to the
+# target, or the bytes from the field to the end of its instruction. Of a fragment's field (fragment_targets), callee
+# is 1 + the index of the function whose fragment defines the target, string 1 + the index of the fragment's own string
+# it aims at (0: neither); rodata is 1 + the string's place once the backend has placed it.
+pub R Relocation:
+	at: isize
+	target: Str
+	kind: isize
+	distance: isize
+	callee: isize
+	string: isize
+	rodata: isize
+
+# TextLabel is a label of a fragment that another fragment or a symbol of the object names: a function's label or
+# a symbol, at its offset from the fragment's start.
+pub R TextLabel:
+	name: Str
+	at: isize
+
+# TextSymbol is a directive of a fragment that makes a symbol of the object: a global name, a name that is a
+# function's, a function's label with its source name (b), or a label that is a symbol of its own.
+pub C SYMBOL_GLOBAL: isize = 1
+pub C SYMBOL_FUNCTION: isize = 2
+pub C SYMBOL_SOURCE_NAME: isize = 3
+pub C SYMBOL_LABEL: isize = 4
+
+pub R TextSymbol:
+	kind: isize
+	a: Str
+	b: Str
+
+# TextData is read-only data that a fragment's code aims at: its label, its bytes and its alignment; at is its place
+# once the backend has placed it.
+pub R TextData:
+	name: Str
+	bytes: Str
+	align: isize
+	at: isize
+
+# CodeFragment is the code of one function, generated and laid out on its own: its labels carry the function, so it
+# depends on no other fragment. code, relocs, labels, symbols and strings are what the program is joined from, and what
+# the compile cache saves. view is the backend's text view of it, which only -S and the debug view keep
+# (VProgram.no_text_view); visited and fates are its part of the debug view. Its inline expansions count from 1, and
+# inline_base is where the program's list holds them.
+pub R CodeFragment:
+	view: *void
+	visited: Table
+	fates: Table
+	inline_base: isize
+	code: Buf
+	relocs: Vec[Relocation]
+	labels: Vec[TextLabel]
+	symbols: Vec[TextSymbol]
+	strings: Vec[TextData]
+
+# The kinds of a relocation of x86-64 code (Relocation.kind): a distance to the target (PC32), to its PLT entry (PLT32, a call or jump to a symbol the
+# object does not define), or to its GOT entry (REX_GOTPCRELX, the mov of such a symbol's address).
+pub C RELOC_PC32: isize = 0
+pub C RELOC_PLT32: isize = 1
+pub C RELOC_GOTPCRELX: isize = 2

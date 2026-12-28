@@ -593,8 +593,9 @@ pub F op_code(s: Str) -> isize:
 		ret OP_GE
 	ret -1
 
-# prim_kind_of gives the primitive kind of a keyword (primitiveKinds), or -1.
-pub F prim_kind_of(s: Str) -> isize:
+# prim_kind_of gives the primitive kind of a keyword (primitiveKinds), or -1; usize and isize are the integers of the
+# width of a pointer of the program's target.
+pub F prim_kind_of(context: *VProgram, s: Str) -> isize:
 	if s.len < 2 || s.len > 5:
 		ret -1
 	# The first letter picks the few names to compare: v b i u c f are 118 98 105 117 99 102.
@@ -610,8 +611,10 @@ pub F prim_kind_of(s: Str) -> isize:
 			ret TYPE_I16
 		if str_eq(s, "i32"):
 			ret TYPE_I32
-		if str_eq(s, "i64") || str_eq(s, "isize"):
+		if str_eq(s, "i64"):
 			ret TYPE_I64
+		if str_eq(s, "isize"):
+			ret isize_kind(context)
 	if c == 117:
 		if str_eq(s, "u8"):
 			ret TYPE_U8
@@ -619,8 +622,10 @@ pub F prim_kind_of(s: Str) -> isize:
 			ret TYPE_U16
 		if str_eq(s, "u32"):
 			ret TYPE_U32
-		if str_eq(s, "u64") || str_eq(s, "usize"):
+		if str_eq(s, "u64"):
 			ret TYPE_U64
+		if str_eq(s, "usize"):
+			ret usize_kind(context)
 	if c == 99 && str_eq(s, "char"):
 		ret TYPE_U8
 	if c == 102:
@@ -1610,7 +1615,7 @@ pub F parse_typ(p: *Parser) -> AstType:
 		fnt.token = p_span(p, t.start, "fn")
 		ret AstType::FN(fnt)
 	if t.kind == TNAME:
-		let pk = prim_kind_of(t.text)
+		let pk = prim_kind_of(p.program, t.text)
 		if pk >= 0:
 			let pr = ptrcast(*Prim, arena_alloc(p.program.lasting, sizeof(Prim)))
 			pr.token = p_token(p, p_next(p))

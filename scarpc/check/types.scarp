@@ -108,8 +108,19 @@ pub F vtuple_add(mem: *Arena, tuple: *Type, element: *Type, token: *Token):
 	ret
 
 # SPEC-types-kinds, SPEC-float-literals: primitive identities, including usize/char aliases and f32/f64.
-pub F vprimitive_kind(name: Str) -> isize:
-	let kind = prim_kind_of(name)
+# usize_kind and isize_kind are the kinds usize and isize are names of: the integers of the target's pointer width.
+pub F usize_kind(context: *VProgram) -> isize:
+	if context.target.pointer_size == 4:
+		ret TYPE_U32
+	ret TYPE_U64
+
+pub F isize_kind(context: *VProgram) -> isize:
+	if context.target.pointer_size == 4:
+		ret TYPE_I32
+	ret TYPE_I64
+
+pub F vprimitive_kind(context: *VProgram, name: Str) -> isize:
+	let kind = prim_kind_of(context, name)
 	if kind < 0:
 		ret 256
 	ret kind
@@ -242,7 +253,7 @@ pub F vresolve_type_held(context: *VProgram, ty: *Type, out: **Type) -> Err:
 		ret vf_fail(context, ty.token, 205, "cyclic transparent type alias [SPEC-types-records]")
 	ty.resolve_state = 1
 	if kind == TYPE_NAMED:
-		let primitive = vprimitive_kind(ty.name)
+		let primitive = vprimitive_kind(context, ty.name)
 		let named: *Type = null
 		if primitive != 256:
 			named = vprim(context, primitive)
@@ -691,8 +702,12 @@ pub F vcontains_view(ty: *Type) -> bool:
 			i = i + 1
 	ret false
 
-# vlayout_align (overflow-checked rounding). SPEC-types-layout: alignment rounding must fit
-# usize, including trailing padding.
+# vobject_limit bounds the bytes of a fixed array: isize's maximum where usize is narrower than the arithmetic here.
+pub F vobject_limit(context: *VProgram) -> u64:
+	if context.target.pointer_size < 8:
+		ret context.target.max_object
+	ret 18446744073709551615
+
 # vunion_member reports whether every bit pattern of ty is a value of it, as a union field must be:
 # integers, floats and pointers, and arrays, records and unions of them (SPEC-types-unions).
 pub F vunion_member(ty: *Type) -> bool:
@@ -714,9 +729,11 @@ pub F vunion_member(ty: *Type) -> bool:
 		ret true
 	ret k <= TYPE_F64 && k != TYPE_BOOL && k != TYPE_VOID
 
+# vlayout_align (overflow-checked rounding). SPEC-types-layout: alignment rounding must fit
+# usize, including trailing padding.
 pub F vlayout_align(context: *VProgram, size: isize, alignment: isize, token: *Token, out: *isize) -> Err:
 	let sum = cvt(u64, size) + cvt(u64, alignment - 1)
-	if sum < cvt(u64, size) || sum > 9223372036854775807:
+	if sum < cvt(u64, size) || sum > context.target.max_object:
 		*out = 0
 		ret vf_fail(context, token, 205, "aligned size exceeds usize [SPEC-types-layout]")
 	*out = cvt(isize, sum & ~(cvt(u64, alignment - 1)))
@@ -774,8 +791,8 @@ pub F vlayout_held(context: *VProgram, ty: *Type, token: *Token) -> Err:
 				let e = vlayout(context, viewed_type, token)
 				if err_is(e):
 					ret e
-		ty.size = 8
-		ty.alignment = 8
+		ty.size = context.target.pointer_size
+		ty.alignment = context.target.pointer_size
 	if kind == TYPE_CONST:
 		let target = ty.target
 		let e = vlayout(context, target, token)
@@ -788,14 +805,15 @@ pub F vlayout_held(context: *VProgram, ty: *Type, token: *Token) -> Err:
 			let e = vlayout(context, ty.target, token)
 			if err_is(e):
 				ret e
-		ty.size = 16
-		ty.alignment = 8
+		let word = context.target.pointer_size
+		ty.size = 2 * word
+		ty.alignment = word
 		if ty.record_fields.len == 0:
-			let length = vfield_new(context.lasting, "len", vprim(context, TYPE_U64), token)
+			let length = vfield_new(context.lasting, "len", vprim(context, usize_kind(context)), token)
 			length.typ = length.type_ref
-			let data = vfield_new(context.lasting, "data", vpointer(context.lasting, ty.owner, ty.target, token), token)
+			let data = vfield_new(context.lasting, "data", vpointer(context, ty.owner, ty.target, token), token)
 			data.typ = data.type_ref
-			data.offset = 8
+			data.offset = word
 			# The slice may have been made on another thread (a signature's): its fields go in a list of this one.
 			let fields: Vec[*VField] = vec_new(context.lasting, cvt(isize, sizeof(*VField)))
 			vec_push(&fields, &length)
@@ -811,8 +829,8 @@ pub F vlayout_held(context: *VProgram, ty: *Type, token: *Token) -> Err:
 		ty.size = bytes
 		ty.alignment = bytes
 	if kind == TYPE_PTR:
-		ty.size = 8
-		ty.alignment = 8
+		ty.size = context.target.pointer_size
+		ty.alignment = context.target.pointer_size
 	if kind == TYPE_ARRAY:
 		let element = ty.target
 		let e = vlayout(context, element, token)
@@ -822,7 +840,7 @@ pub F vlayout_held(context: *VProgram, ty: *Type, token: *Token) -> Err:
 		let count_value: u64 = 0
 		if count.kind == TOKEN_INTEGER:
 			let v: u64 = 0
-			let e2 = vbits(context, count, vprim(context, TYPE_U64), &v)
+			let e2 = vbits(context, count, vprim(context, usize_kind(context)), &v)
 			if err_is(e2):
 				ret e2
 			count_value = v
@@ -833,9 +851,9 @@ pub F vlayout_held(context: *VProgram, ty: *Type, token: *Token) -> Err:
 				ret e3
 			let named_value = found.value
 			if named_value == null:
-				ret vf_fail(context, token, 205, "array count constant must be u64 [SPEC-values-constants]")
+				ret vf_fail(context, token, 205, "array count constant must be usize [SPEC-values-constants]")
 			if named_value.kind != VDECL_CONSTANT:
-				ret vf_fail(context, token, 205, "array count constant must be u64 [SPEC-values-constants]")
+				ret vf_fail(context, token, 205, "array count constant must be usize [SPEC-values-constants]")
 			let e4 = vnamed_value_resolve(context, named_value)
 			if err_is(e4):
 				ret e4
@@ -849,10 +867,10 @@ pub F vlayout_held(context: *VProgram, ty: *Type, token: *Token) -> Err:
 					ret vf_fail(context, token, 205, "array count constant must be positive [SPEC-values-constants]")
 				count_value = literal.lo
 			else:
-				if vplain(constant_value.typ).kind != TYPE_U64:
-					ret vf_fail(context, token, 205, "array count constant must be u64 [SPEC-values-constants]")
+				if vplain(constant_value.typ).kind != usize_kind(context):
+					ret vf_fail(context, token, 205, "array count constant must be usize [SPEC-values-constants]")
 				count_value = constant_value.bits
-		if count_value == 0 || count_value > 18446744073709551615 / cvt(u64, element.size):
+		if count_value == 0 || count_value > vobject_limit(context) / cvt(u64, element.size):
 			ret vf_fail(context, token, 205, "invalid or oversized fixed array [SPEC-types-layout]")
 		ty.field_count = cvt(isize, count_value)
 		ty.size = cvt(isize, count_value * cvt(u64, element.size))
@@ -904,7 +922,7 @@ pub F vlayout_held(context: *VProgram, ty: *Type, token: *Token) -> Err:
 				ret e3
 			size = aligned
 			field.offset = size
-			if cvt(u64, size) + cvt(u64, field_type.size) > 9223372036854775807:
+			if cvt(u64, size) + cvt(u64, field_type.size) > context.target.max_object:
 				ret vf_fail(context, token, 205, "record size exceeds usize [SPEC-types-layout]")
 			size = size + field_type.size
 			i = i + 1
@@ -943,7 +961,8 @@ pub F vinstance_open(ty_in: *Type) -> bool:
 # vlayout_enum places the tag and, at one offset, the data of every variant (SPEC-types-enums).
 pub F vlayout_enum(context: *VProgram, ty: *Type) -> Err:
 	let size: isize = 0
-	let alignment: isize = 8
+	let word = context.target.pointer_size
+	let alignment = word
 	let i: isize = 0
 	while i < ty.variants.len:
 		let variant = ty.variants.data[i]
@@ -960,11 +979,11 @@ pub F vlayout_enum(context: *VProgram, ty: *Type) -> Err:
 			ret e2
 		size = inline imax(size, payload.size)
 		alignment = inline imax(alignment, payload.alignment)
-	let tag = vfield_new(context.lasting, "$tag", vprim(context, TYPE_U64), ty.token)
+	let tag = vfield_new(context.lasting, "$tag", vprim(context, usize_kind(context)), ty.token)
 	tag.typ = tag.type_ref
 	ty.record_fields = vec_new(context.lasting, cvt(isize, sizeof(*VField)))
 	vec_push(&ty.record_fields, &tag)
-	let offset = inline alignTo(8, alignment)
+	let offset = inline alignTo(word, alignment)
 	let j: isize = 0
 	while j < ty.variants.len:
 		let variant = ty.variants.data[j]
@@ -1189,13 +1208,13 @@ pub F vnamed_value_resolve(context: *VProgram, value: *VNamedValue) -> Err:
 		ret vconstant(context, value.constant)
 	ret vexternal_resolve(context, value.external_data)
 
-pub F vpointer(mem: *Arena, owner: *VModule, pointee: *Type, token: *Token) -> *Type:
-	let ty = vtype_new(mem, TYPE_PTR, "", owner, token)
+pub F vpointer(context: *VProgram, owner: *VModule, pointee: *Type, token: *Token) -> *Type:
+	let ty = vtype_new(context.lasting, TYPE_PTR, "", owner, token)
 	ty.target = pointee
 	ty.canonical = ty
 	ty.resolve_state = 2
-	ty.size = 8
-	ty.alignment = 8
+	ty.size = context.target.pointer_size
+	ty.alignment = context.target.pointer_size
 	ty.layout_state = 2
 	ret ty
 
@@ -1388,8 +1407,8 @@ pub F vd_resolve_function_inner(context: *VProgram, function: *VFunction, i: isi
 		vec_push(&ftype.parameters, &ptype)
 	ftype.canonical = ftype
 	ftype.resolve_state = 2
-	ftype.size = 8
-	ftype.alignment = 8
+	ftype.size = context.target.pointer_size
+	ftype.alignment = context.target.pointer_size
 	ftype.layout_state = 2
 	function.signature = ftype
 	if function.visible != 0:

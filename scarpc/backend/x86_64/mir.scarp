@@ -287,15 +287,16 @@ pub F vm_rip(mem: *Arena, symbol: *Operand) -> *Operand:
 pub F vm_emit(context: *VProgram, opcode: isize, left: *Operand, right: *Operand):
 	let i = Instruction{opcode: opcode, left: left, right: right,
 		origins: vec_new(context.lasting, cvt(isize, sizeof(Origin))), frame: null, notes: null}
-	if context.origin != null:
-		let o = *context.origin
+	let state = x86_of(context)
+	if state.origin != null:
+		let o = *state.origin
 		vec_push(&i.origins, &o)
-	vec_push(&context.machine, &i)
+	vec_push(&state.machine, &i)
 	ret
 
 pub F vm_data(context: *VProgram, label: *Operand, text: Str):
 	let d = Data{label: label, bytes: text, align: 1}
-	vec_push(&context.rodata, &d)
+	vec_push(&x86_of(context).rodata, &d)
 	ret
 
 # vm_quad_data adds the 8 bytes of bits after label, at a multiple of 8 (a float constant an instruction reads).
@@ -306,5 +307,5 @@ pub F vm_quad_data(context: *VProgram, label: *Operand, bits: u64):
 		b[cvt(usize, k)] = cvt(u8, bits >> cvt(u64, k * 8))
 		k = k + 1
 	let d = Data{label: label, bytes: str_dup(context.lasting, []const char{len: 8, data: ptrcast(*const char, &b[0])}), align: 8}
-	vec_push(&context.rodata, &d)
+	vec_push(&x86_of(context).rodata, &d)
 	ret

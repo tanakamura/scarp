@@ -696,8 +696,7 @@ pub F plan_task(w: *Worker, job: *BuildJob):
 	let p = job.program
 	# What the Bodies share and only read, made before any of them runs.
 	vprogram_index_names(p)
-	vm_reg_init()
-	p.defined = vdefined_symbols(p)
+	backend_start(p)
 	let n = p.functions.len
 	job.bodies = ptrcast(*BodyJob, arena_alloc(w.lasting, cvt(usize, n) * sizeof(BodyJob)))
 	job.fragments = ptrcast(*CodeFragment, arena_alloc(w.lasting, cvt(usize, n) * sizeof(CodeFragment)))
@@ -739,7 +738,7 @@ pub F graph_task(w: *Worker, job: *BuildJob):
 	let dir = job.cache_dir
 	cache_mkdir(w.lasting, path_join(w.lasting, dir, "objects"))
 	cache_mkdir(w.lasting, path_join(w.lasting, dir, "graphs"))
-	job.graph_path = cache_graph_path(w.lasting, dir, job.entry)
+	job.graph_path = cache_graph_path(w.lasting, dir, job.program.target.name, job.entry)
 	job.graph = cache_read_graph(w.lasting, job.graph_path)
 	ret
 
@@ -872,7 +871,7 @@ pub F body_task(w: *Worker, job: *BodyJob):
 	job.error = e
 	if !build.check_only && !err_is(e) && p.diagnostics.len == 0 && p.silent == 0:
 		# --verify-cache: the saved fragment was read into the same place; its bytes are compared, it goes.
-		fragment_free(offset(build.fragments, job.index))
+		fragment_free(p, offset(build.fragments, job.index))
 		vafragment(p, function, offset(build.fragments, job.index))
 		job.generated = true
 	p.spans = null
@@ -1032,6 +1031,9 @@ pub F merge_steps(w: *Worker, job: *BuildJob):
 		let text = buf_new(w.lasting)
 		job.error = frontend_emit_assembly(p, job.verify_debug, &text)
 		job.assembly = buf_text(&text)
+	elif p.for_link:
+		if job.verify_debug:
+			job.error = backend_verify_debug(p)
 	else:
 		job.error = frontend_emit_object(p, job.verify_debug, &job.object)
 	span_mark(p, "merge.object", t)
@@ -1043,7 +1045,7 @@ pub F merge_steps(w: *Worker, job: *BuildJob):
 # With cache_dir, a function whose saved record holds takes its saved fragment (cache.scarp); verify_cache
 # runs its Body too and fails when the fragments differ. An error other than a diagnostic stops the build and is the result. Diagnostics are in p.diagnostics;
 # without any, out_object or out_assembly holds the output, unless check_only. seed orders the ready tasks
-# (--schedule-seed, 0: by estimate).
+# (--schedule-seed, 0: by estimate). With p.for_link there is no object: backend_link takes the merged program.
 pub F frontend_build(p: *VProgram, entry: Str, jobs: isize, seed: u64, check_only: bool, assembly_only: bool, verify_debug: bool, cache_dir: Str, verify_cache: bool, out_object: *Buf, out_assembly: *Str) -> Err:
 	# Only --verify-debug reads the debug view of a build (scarpc debug makes its own, codegen_debug).
 	p.no_debug_view = !verify_debug
@@ -1108,7 +1110,7 @@ pub F frontend_free(p: *VProgram):
 	if build != null && build.fragments != null:
 		let f: isize = 0
 		while f < p.functions.len:
-			fragment_free(offset(build.fragments, f))
+			fragment_free(p, offset(build.fragments, f))
 			f = f + 1
 	let i: isize = 0
 	while i < s.workers.len:

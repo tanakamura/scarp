@@ -15,7 +15,7 @@ pub F read_file(path: *const char, length: *u64) -> BytePtr:
 	if buffer == null:
 		diagnostic(0)
 		ret null
-	*length = fread(ptrcast(Memory, buffer), 1, 33554433, file)
+	*length = cvt(u64, fread(ptrcast(Memory, buffer), 1, 33554433, file))
 	fclose(file)
 	if *length > 33554432:
 		diagnostic(33554432)
@@ -57,7 +57,7 @@ pub F write_byte(byte: u8):
 	ret
 
 pub F write_bytes(data: *const char, length: u64):
-	write(1, ptrcast(*const u8, data), length)
+	write(1, ptrcast(*const u8, data), cvt(usize, length))
 	ret
 
 F fopen(path: *const char, mode: *const char) -> *File extern "fopen"

@@ -343,7 +343,7 @@ pub F iv_rewrite(f: *IrFunc, v: *IrValue, phi: *IrValue, delta: i64):
 	if delta == 0:
 		opt_copy(v, phi)
 		ret
-	if v.kind == IK_PTR && isel_fits32(delta):
+	if v.kind == IK_PTR && ir_fits32(delta):
 		opt_copy(v, phi)
 		v.op = IR_OFF_PTR
 		v.aux = delta
