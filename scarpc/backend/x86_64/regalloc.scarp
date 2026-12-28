@@ -574,8 +574,10 @@ pub F ra_run(a: *Allocator) -> Vec[isize]:
 	span_mark(lf.ir.program, "ra.color", t_color)
 	ret a.spilled
 
-# ra_move_op moves register r's 8 bytes: movq for an xmm register.
+# ra_move_op moves the value of register r: movq for a float.
 pub F ra_move_op(lf: *LFunc, r: isize) -> isize:
+	if lf.size.data[r] > 8:
+		ret VM_MOVV
 	if lf.class.data[r] == 1:
 		ret VM_MOVQ
 	ret VM_MOV
@@ -605,7 +607,7 @@ pub F ra_temp(lf: *LFunc, temps: *Vec[isize], r: isize) -> isize:
 		if temps.data[i] == r:
 			ret temps.data[i + 1]
 		i = i + 2
-	let t = lfunc_new_reg(lf, lf.class.data[r])
+	let t = lfunc_new_like(lf, r)
 	lf.no_spill.data[t] = true
 	inline vec_push_isize(temps, r)
 	inline vec_push_isize(temps, t)
@@ -651,7 +653,7 @@ pub F ra_rewrite_spills(lf: *LFunc, spilled: *Vec[isize]):
 		i = i + 1
 		let s = ra_spilled_slot(&lf.split_slots, r)
 		if s == null:
-			s = ir_slot_new(lf.ir, 8, 8)
+			s = ir_slot_new(lf.ir, lf.size.data[r], 8)
 			flag_set_of(&lf.spill_slots, &s, true)
 		slots.data[r] = s
 	let defs: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
@@ -689,7 +691,7 @@ pub F ra_rewrite_spills(lf: *LFunc, spilled: *Vec[isize]):
 				let sb = inline ra_slot_of(&slots, inline lreg_of(inst.b))
 				if sa != null && sb == null:
 					let ra = inline lreg_of(inst.a)
-					inst.a = ra_slot_mem(lf.arena, sa, 8)
+					inst.a = ra_slot_mem(lf.arena, sa, lf.size.data[ra])
 					inst.move = false
 					# The value goes to the slot: the store's copy carries the nodes there.
 					inst.results = zero(Vec[*Node])
@@ -708,9 +710,9 @@ pub F ra_rewrite_spills(lf: *LFunc, spilled: *Vec[isize]):
 					let rb = inline lreg_of(inst.b)
 					let h = ra_held_find(&held, rb)
 					if h >= 0:
-						inst.b = lreg(lf.arena, held.holders.data[h], 8)
+						inst.b = lreg(lf.arena, held.holders.data[h], lf.size.data[rb])
 					else:
-						inst.b = ra_slot_mem(lf.arena, sb, 8)
+						inst.b = ra_slot_mem(lf.arena, sb, lf.size.data[rb])
 						inst.move = false
 					vec_push(&out, &inst)
 					if inline lreg_of(inst.a) >= LREG_VIRTUAL:
@@ -719,7 +721,7 @@ pub F ra_rewrite_spills(lf: *LFunc, spilled: *Vec[isize]):
 					continue
 			ra_fold_spilled(lf, inst, &slots, &held)
 			linst_effects(inst, &defs, &uses)
-			let call = inst.op == VM_CALL || inst.call != null
+			let call = inst.op == VM_CALL || inst.call != null || inst.insn != null
 			temps.len = 0
 			loaded.len = 0
 			let u: isize = 0
@@ -731,10 +733,10 @@ pub F ra_rewrite_spills(lf: *LFunc, spilled: *Vec[isize]):
 					let t = ra_temp(lf, &temps, r)
 					let load = ptrcast(*LInst, arena_alloc(lf.arena, sizeof(LInst)))
 					let h = ra_held_find(&held, r)
-					let from = ra_slot_mem(lf.arena, s, 8)
+					let from = ra_slot_mem(lf.arena, s, lf.size.data[r])
 					if h >= 0:
-						from = lreg(lf.arena, held.holders.data[h], 8)
-					*load = LInst{op: ra_move_op(lf, r), a: lreg(lf.arena, t, 8), b: from, move: h >= 0, call: null,
+						from = lreg(lf.arena, held.holders.data[h], lf.size.data[r])
+					*load = LInst{op: ra_move_op(lf, r), a: lreg(lf.arena, t, lf.size.data[r]), b: from, move: h >= 0, call: null, insn: null,
 						rets: zero(Vec[isize]), node: inst.node, role: inst.role, ctx: inst.ctx, results: zero(Vec[*Node]),
 						result_regs: zero(Vec[isize]), begins: inst.begins}
 					# The statements the instruction begins begin with its first load.
@@ -748,6 +750,10 @@ pub F ra_rewrite_spills(lf: *LFunc, spilled: *Vec[isize]):
 					ra_temp(lf, &temps, r)
 			ra_rewrite_operand(lf, inst.a, &slots, &temps)
 			ra_rewrite_operand(lf, inst.b, &slots, &temps)
+			if inst.insn != null:
+				ra_rewrite_operand(lf, inst.insn.reg, &slots, &temps)
+				ra_rewrite_operand(lf, inst.insn.rm, &slots, &temps)
+				ra_rewrite_operand(lf, inst.insn.vex, &slots, &temps)
 			let ri: isize = 0
 			while ri < inst.result_regs.len:
 				let rr = &inst.result_regs.data[ri]
@@ -767,7 +773,7 @@ pub F ra_rewrite_spills(lf: *LFunc, spilled: *Vec[isize]):
 					if ra_held_kill_store(&held, &out, r):
 						dead = true
 					let store = ptrcast(*LInst, arena_alloc(lf.arena, sizeof(LInst)))
-					*store = LInst{op: ra_move_op(lf, r), a: ra_slot_mem(lf.arena, s, 8), b: lreg(lf.arena, t, 8), move: false, call: null,
+					*store = LInst{op: ra_move_op(lf, r), a: ra_slot_mem(lf.arena, s, lf.size.data[r]), b: lreg(lf.arena, t, lf.size.data[r]), move: false, call: null, insn: null,
 						rets: zero(Vec[isize]), node: inst.node, role: inst.role, ctx: inst.ctx, results: zero(Vec[*Node]),
 						result_regs: zero(Vec[isize]), begins: zero(Vec[*Node])}
 					if !call:
@@ -866,7 +872,7 @@ pub F ra_held_kill_store(h: *RaHeld, out: *Vec[*LInst], r: isize) -> bool:
 
 # ra_is_home_move says inst copies a spilled register to or from its own slot (a split around a call).
 pub F ra_is_home_move(inst: *LInst, slots: *Vec[*IrSlot]) -> bool:
-	if inst.op != VM_MOVQ && inst.op != VM_MOV:
+	if inst.op != VM_MOVQ && inst.op != VM_MOV && inst.op != VM_MOVV:
 		ret false
 	let a = inst.a
 	let b = inst.b
@@ -914,6 +920,10 @@ pub F ra_apply(lf: *LFunc, color: *Vec[isize]):
 			k = k + 1
 			ra_map(inst.a, color)
 			ra_map(inst.b, color)
+			if inst.insn != null:
+				ra_map(inst.insn.reg, color)
+				ra_map(inst.insn.rm, color)
+				ra_map(inst.insn.vex, color)
 			let ri: isize = 0
 			while ri < inst.result_regs.len:
 				let rr = &inst.result_regs.data[ri]
@@ -1041,9 +1051,9 @@ pub F ra_split_calls(lf: *LFunc):
 				while r < lf.nregs:
 					if lf.class.data[r] == 1 && inline bits_has(&live, r) && inline bits_has(&read, r):
 						let s = ra_split_slot(lf, &lf.split_slots, r)
-						let load = ra_split_move(lf, inst, lreg(lf.arena, r, 8), ra_slot_mem(lf.arena, s, 8))
+						let load = ra_split_move(lf, inst, lreg(lf.arena, r, lf.size.data[r]), ra_slot_mem(lf.arena, s, lf.size.data[r]))
 						vec_push(&out, &load)
-						let store = ra_split_move(lf, inst, ra_slot_mem(lf.arena, s, 8), lreg(lf.arena, r, 8))
+						let store = ra_split_move(lf, inst, ra_slot_mem(lf.arena, s, lf.size.data[r]), lreg(lf.arena, r, lf.size.data[r]))
 						vec_push(&saves, &store)
 					r = r + 1
 				vec_push(&out, &inst)
@@ -1081,7 +1091,7 @@ pub F ra_split_slot(lf: *LFunc, slots: *Table, r: isize) -> *IrSlot:
 	let found = tab_get_of(slots, &r)
 	if found != null:
 		ret *ptrcast(**IrSlot, found)
-	let s = ir_slot_new(lf.ir, 8, 8)
+	let s = ir_slot_new(lf.ir, lf.size.data[r], 8)
 	tab_put_of(slots, &r, ptrcast(*u8, &s))
 	flag_set_of(&lf.spill_slots, &s, true)
 	ret s
@@ -1089,6 +1099,8 @@ pub F ra_split_slot(lf: *LFunc, slots: *Table, r: isize) -> *IrSlot:
 pub F ra_split_move(lf: *LFunc, at: *LInst, a: *LOp, b: *LOp) -> *LInst:
 	let i = ptrcast(*LInst, arena_alloc(lf.arena, sizeof(LInst)))
 	i.op = VM_MOVQ
+	if a.w > 8:
+		i.op = VM_MOVV
 	i.a = a
 	i.b = b
 	i.node = at.node

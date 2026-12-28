@@ -80,8 +80,17 @@ use super::base::vec_push_isize
 use super::base::vf_float32_bits
 use super::base::vf_float_bits
 use super::base::write_file_atomic
+use super::target::INSN_FIXED
+use super::target::INSN_IMM
+use super::target::INSN_MEM
+use super::target::INSN_XMM
+use super::target::Insn
 use super::target::Target
+use super::target::insn_count
+use super::target::insn_read
+use super::target::target_has
 use super::ast::ATTR_ALIGN
+use super::ast::ATTR_EFFECT
 use super::ast::ATTR_INLINE
 use super::ast::AddrOf
 use super::ast::AstAttr
@@ -167,6 +176,7 @@ use super::ast::TYPE_U16
 use super::ast::TYPE_U32
 use super::ast::TYPE_U64
 use super::ast::TYPE_U8
+use super::ast::TYPE_VECTOR
 use super::ast::TYPE_VIEW
 use super::ast::TYPE_VOID
 use super::ast::Token
@@ -181,6 +191,7 @@ use super::ast::Variant
 use super::ast::ast_type_is_nil
 use super::ast::attr_find
 use super::ast::decl_pub
+use super::ast::element_width
 use super::ast::expr_token
 use super::ast::is_static_if_decl
 use super::ast::isize_kind
@@ -192,6 +203,9 @@ use super::ast::stmt_is_comment
 use super::ast::stmt_token
 use super::ast::type_token
 use super::ast::usize_kind
+use super::ast::vector_bytes
+use super::ast::vector_element
+use super::ast::vector_kind
 use super::ast::vtoken_new
 use super::syntax::integer_magnitude
 use super::syntax::is_integer_text

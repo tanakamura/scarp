@@ -82,7 +82,7 @@ pub F opt_forward_memory(f: *IrFunc) -> bool:
 			elif op == IR_CALL && v.call.twice:
 				# A later return resumes here with what memory holds then.
 				facts = null
-			elif op == IR_CALL || op == IR_CALL_RESULT || op == IR_FENCE || op == IR_FCONV:
+			elif op == IR_CALL || op == IR_CALL_RESULT || op == IR_FENCE || op == IR_FCONV || op == IR_MMIO_READ || op == IR_MMIO_WRITE || (op == IR_INSN && v.aux2 != 0):
 				facts = mem_forget(f, facts, null)
 			elif op == IR_TRAP_IF:
 				facts = mem_learn(f, facts, inline ir_arg(v, 0), false)

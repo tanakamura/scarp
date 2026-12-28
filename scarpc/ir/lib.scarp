@@ -33,6 +33,7 @@ use super::base::vec_push
 use super::base::vec_push_isize
 use super::base::vec_reserve
 use super::target::Target
+use super::target::target_has
 use super::ast::OP_ADD
 use super::ast::OP_AND
 use super::ast::OP_DIV
@@ -65,8 +66,20 @@ use super::ast::TYPE_RECORD
 use super::ast::TYPE_SLICE
 use super::ast::TYPE_STORAGE
 use super::ast::TYPE_U64
+use super::ast::TYPE_VECTOR
 use super::ast::TYPE_VIEW
 use super::ast::TYPE_VOID
+use super::ast::vector_bytes
+use super::ast::vector_element
+use super::ast::vector_kind
+use super::check::INTRINSIC_BITS
+use super::check::INTRINSIC_BSWAP
+use super::check::INTRINSIC_CTZ
+use super::check::INTRINSIC_MULHI
+use super::check::INTRINSIC_POPCOUNT
+use super::check::INTRINSIC_SPLAT
+use super::check::INTRINSIC_SQRT
+use super::check::NCall
 use super::check::NODE_ADDRESS
 use super::check::NODE_AREF
 use super::check::NODE_ARRAY_LITERAL
@@ -93,6 +106,7 @@ use super::check::NODE_INLINE
 use super::check::NODE_LET
 use super::check::NODE_LITERAL
 use super::check::NODE_LOCAL
+use super::check::NODE_MMIO
 use super::check::NODE_OFFSET
 use super::check::NODE_RECORD
 use super::check::NODE_RETURN
@@ -136,5 +150,6 @@ use super::check::span_mark
 use super::check::unqualified
 use super::check::vaconstant_index
 use super::check::vaggregate
+use super::check::vconstant_node
 use super::check::vfloat_type
 use super::check::width

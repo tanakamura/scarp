@@ -33,6 +33,7 @@ pub F cache_types_fp(p: *VProgram, compiler: Fp) -> Fp:
 	let b = buf_new(p.lasting)
 	buf_str(&b, fp_hex(p.lasting, compiler))
 	buf_str(&b, p.target.name)
+	buf_str(&b, p.target.features)
 	let i: isize = 0
 	while i < p.types.len:
 		let ty = p.types.data[i]

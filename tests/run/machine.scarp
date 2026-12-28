@@ -1,0 +1,101 @@
+unit main
+
+# Machine instructions declared by F ... insn, and the intrinsics. Whatever --features says, the output is the same:
+# an instruction the processor is not said to have is its body instead.
+
+F printf(format: *const char, ...) -> i32 extern "printf"
+
+F popcnt(x: u64) -> u64 insn "r,m64: F3 REX.W 0F B8 /r" needs "popcnt":
+	ret cvt(u64, ones(x))
+
+F pdep(a: u64, mask: u64) -> u64 insn "rvm: vex.lz.f2.0f38.w1 f5 /r" needs "bmi2":
+	let r: u64 = 0
+	let bit: u64 = 1
+	let m = mask
+	while m != 0:
+		if a & bit != 0:
+			r = r | (m & (0 - m))
+		bit = bit << 1
+		m = m & (m - 1)
+	ret r
+
+F rorx(x: u64, n: u8) -> u64 insn "r,m64,i: vex.lz.f2.0f3a.w1 f0 /r ib" needs "bmi2":
+	ret x >> cvt(u64, n) | x << (64 - cvt(u64, n))
+
+F shld(a: u64, b: u64, n: u8) -> u64 insn "m,m,r,rcx: REX.W 0F A5 /r":
+	let c = cvt(u64, n) & 63
+	if c == 0:
+		ret a
+	ret a << c | b >> (64 - c)
+
+F mul(a: u64, b: u64) -> (u64, u64) insn "rax,rdx,rax,m64: REX.W F7 /4":
+	ret (a * b, high(a, b))
+
+F add8(a: u8, b: u8) -> u8 insn "m,m,r: 00 /r":
+	ret cvt(u8, cvt(u32, a) + cvt(u32, b))
+
+F fetch_add(p: *u64, x: u64) -> u64 insn "r,mem,r: F0 REX.W 0F C1 /r":
+	let old = *p
+	*p = old + x
+	ret old
+
+F fma(a: f64, b: f64, c: f64) -> f64 insn "r,r,v,m64: vex.lz.66.0f38.w1 a9 /r" needs "fma":
+	ret a * b + c
+
+F ones(x: u64) -> u32 intrinsic "popcount"
+F ones4(x: u32) -> u32 intrinsic "popcount"
+F clz(x: u64) -> u32 intrinsic "clz"
+F clz4(x: u32) -> u32 intrinsic "clz"
+F ctz(x: u64) -> u32 intrinsic "ctz"
+F ctz4(x: u32) -> u32 intrinsic "ctz"
+F swap(x: u64) -> u64 intrinsic "bswap"
+F swap4(x: u32) -> u32 intrinsic "bswap"
+F high(a: u64, b: u64) -> u64 intrinsic "mulhi"
+F high_signed(a: i64, b: i64) -> i64 intrinsic "mulhi"
+F sqrt(x: f64) -> f64 intrinsic "sqrt"
+F sqrt4(x: f32) -> f32 intrinsic "sqrt"
+
+C ROTATION: u8 = 20
+
+V cell: [2]u64
+
+F bits(x: u64):
+	printf("%llx: %u %u %u, %u %u %u, %llx %x\n\0".data, x, ones(x), clz(x), ctz(x), ones4(cvt(u32, x)), clz4(cvt(u32, x)), ctz4(cvt(u32, x)),
+		swap(x), swap4(cvt(u32, x)))
+	ret
+
+# Many values held across the instructions, some of which take registers of their own.
+F pressure(a: u64, b: u64) -> u64:
+	let v = zero([12]u64)
+	let c = a ^ b
+	let d = a + b
+	let e = a - b
+	let f = a * b
+	let i: u64 = 0
+	let s: u64 = 0
+	while i < 20:
+		let m = mul(c + i, d | i)
+		let t = shld(m.0, m.1, cvt(u8, e + i))
+		s = s * 31 + pdep(t, f) + rorx(d, ROTATION) + popcnt(m.1) + cvt(u64, add8(cvt(u8, t), cvt(u8, f)))
+		v[cvt(usize, i) % 12] = s
+		c = c + e
+		d = d ^ t
+		e = e + v[cvt(usize, i * 7 % 12)]
+		f = f + (c ^ s)
+		i = i + 1
+	ret s ^ c ^ d ^ e ^ f
+
+F main() -> i32 export "main":
+	bits(0)
+	bits(1)
+	bits(81985529216486895)
+	bits(9223372036854775808)
+	bits(18446744073709551615)
+	printf("%llx\n\0".data, pressure(81985529216486895, 12297829382473034411))
+	printf("%lld %lld\n\0".data, high_signed(-5, 7), high_signed(-9223372036854775807, -3))
+	cell[1] = 40
+	printf("%llu\0".data, fetch_add(&cell[1], 2))
+	printf(" %llu\0".data, fetch_add(&cell[1], cell[1]))
+	printf(" %llu\n\0".data, cell[1])
+	printf("%d %d %d\n\0".data, cvt(i32, fma(1.5, 2.0, 0.25) * 100.0), cvt(i32, sqrt(2.25) * 100.0), cvt(i32, cvt(f64, sqrt4(6.25)) * 100.0))
+	ret 0

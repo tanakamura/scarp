@@ -137,6 +137,8 @@ pub F em_only_jumps(b: *LBlock) -> bool:
 pub F em_operand(mem: *Arena, e: *Emitter, o: *LOp) -> *Operand:
 	if o.k == LO_REG:
 		if o.r >= LREG_XMM:
+			if o.w > 8:
+				ret vm_vector(mem, o.r - LREG_XMM, o.w)
 			ret vm_xmm(mem, o.r - LREG_XMM)
 		let width = o.w
 		if width == 0:
@@ -176,12 +178,35 @@ pub F em_inst(mem: *Arena, e: *Emitter, inst: *LInst, op: isize, a: *Operand, b:
 	vorigin_leave(e.w, saved)
 	# The marks for the debugger, copied out of the arena.
 	let m = &x86_of(e.w).machine.data[x86_of(e.w).machine.len - 1]
+	if inst.insn != null:
+		m.insn = em_insn(mem, e, inst)
 	let k: isize = 0
 	while k < inst.begins.len:
 		vec_push(&instruction_notes(mem, m).begins, &inst.begins.data[k])
 		k = k + 1
 	em_results(mem, m, inst)
 	ret
+
+# em_insn is the instruction of the program inst, its registers known.
+pub F em_insn(mem: *Arena, e: *Emitter, inst: *LInst) -> *MInsn:
+	let x = inst.insn
+	let i = ptrcast(*MInsn, arena_alloc(mem, sizeof(MInsn)))
+	i.encoding = x.encoding
+	i.text = x.text
+	i.effect = x.effect
+	i.imm = x.imm
+	if x.reg != null:
+		i.reg = em_operand(mem, e, x.reg)
+	if x.rm != null:
+		i.rm = em_operand(mem, e, x.rm)
+		if x.encoding.bytes && i.rm.kind == VM_OPERAND_REG:
+			i.rm = vm_reg(mem, i.rm.reg, 1)
+	if x.vex != null:
+		i.vex = em_operand(mem, e, x.vex)
+	i.writes = vec_new(mem, cvt(isize, sizeof(isize)))
+	let uses: Vec[isize] = vec_new(e.lf.arena, cvt(isize, sizeof(isize)))
+	insn_effects(x, &i.writes, &uses)
+	ret i
 
 # em_results copies the results an instruction marks to its machine instruction.
 pub F em_results(mem: *Arena, m: *Instruction, inst: *LInst):
@@ -223,6 +248,14 @@ pub F em_layout(e: *Emitter, function: *VFunction):
 			k = k + 1
 			em_note_reg(&used, inst.a)
 			em_note_reg(&used, inst.b)
+			if inst.insn != null:
+				em_note_reg(&used, inst.insn.reg)
+				em_note_reg(&used, inst.insn.rm)
+				em_note_reg(&used, inst.insn.vex)
+				let d: isize = 0
+				while d < inst.insn.defs.len:
+					used = used | (cvt(u64, 1) << cvt(u64, inst.insn.defs.data[d]))
+					d = d + 1
 	# A frame aligned to more than 16 keeps the caller's rsp at rbp-8.
 	let off: isize = 0
 	if lf.ir.frame_align > 16:
@@ -325,7 +358,7 @@ pub F em_frameless(e: *Emitter) -> bool:
 			k = k + 1
 			if inst.op == VM_CALL || inst.op == LP_FCONV:
 				ret false
-			if em_uses_stack(inst.a) || em_uses_stack(inst.b):
+			if em_uses_stack(inst.a) || em_uses_stack(inst.b) || (inst.insn != null && em_uses_stack(inst.insn.rm)):
 				ret false
 	ret true
 
@@ -407,6 +440,7 @@ pub F em_function(w: *VProgram, function: *VFunction, lf: *LFunc):
 	let e = Emitter{w: w, lf: lf, labels: vec_new(lf.arena, cvt(isize, sizeof(isize))), saved: vec_new(lf.arena, cvt(isize, sizeof(isize))),
 		save_off: vec_new(lf.arena, cvt(isize, sizeof(isize))), frameless: false}
 	let start = x86_of(w).machine.len
+	x86_of(w).vex = lf.vex
 	# The blocks reached from the entry, each with a label.
 	let reached: Vec[bool] = vec_new(lf.arena, cvt(isize, sizeof(bool)))
 	let bi: isize = 0
@@ -503,6 +537,11 @@ pub F em_function(w: *VProgram, function: *VFunction, lf: *LFunc):
 				vaconvert_float(w, inst.node)
 				vorigin_leave(w, conv_saved)
 				continue
+			if lf.vex && ((inst.op == VM_CALL && !inst.call.wide) || (inst.op == LP_RET && !lf.wide_result)):
+				# No code without VEX prefixes runs with the upper halves in use: it would wait for them at each step.
+				let zero_saved = vorigin_enter(w, Origin{node: inst.node, function: null, role: inst.role, context: inst.ctx})
+				vm_emit(w, VM_VZEROUPPER, null, null)
+				vorigin_leave(w, zero_saved)
 			if inst.op == LP_RET:
 				let ret_saved = vorigin_enter(w, Origin{node: inst.node, function: null, role: ORIGIN_EPILOGUE, context: 0})
 				em_epilogue(&e, function)

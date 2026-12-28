@@ -544,7 +544,7 @@ pub F vexpression_declared(module: *VModule, name: Str) -> bool:
 # vpublic_type rejects a private nominal type exposed through a public declaration
 # (SPEC-module-visibility), inside pointers, views, storage, slices, arrays and fn types.
 pub F vpublic_type(context: *VProgram, ty: *Type, token: *Token, seen: *Table) -> Err:
-	if ty == null || ty.kind <= TYPE_F64 || ty.kind == TYPE_F32 || flag_get_of(seen, &ty):
+	if ty == null || ty.kind <= TYPE_F64 || ty.kind == TYPE_F32 || vector_kind(ty.kind) || flag_get_of(seen, &ty):
 		ret err_none()
 	flag_set_of(seen, &ty, true)
 	let kind = ty.kind

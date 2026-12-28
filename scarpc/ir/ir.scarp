@@ -25,6 +25,10 @@ pub C IK_F32: isize = 19
 pub F ik_float(k: isize) -> bool:
 	ret k == IK_F64 || k == IK_F32
 
+# ik_xmm reports a kind held in an xmm register: a float or a vector (whose kind is its type's, ast/kinds.scarp).
+pub F ik_xmm(k: isize) -> bool:
+	ret ik_float(k) || vector_kind(k)
+
 pub F ik_signed(k: isize) -> bool:
 	ret k == IK_I8 || k == IK_I16 || k == IK_I32 || k == IK_I64
 
@@ -37,6 +41,8 @@ pub F ik_width(k: isize) -> isize:
 		ret 4
 	if k == IK_VOID:
 		ret 0
+	if vector_kind(k):
+		ret vector_bytes(k)
 	ret 8
 
 # ir_pointer_kind is the kind of an access value of the target, ir_word_kind that of a usize.
@@ -123,6 +129,27 @@ pub C IR_F2F: isize = 37
 # division by a constant, opt_divide).
 pub C IR_MULHU: isize = 38
 pub C IR_MULHS: isize = 39
+# IR_SQRT is the square root of args[0], rounded by the current mode. IR_CLZ, IR_CTZ and IR_POPCNT count the leading
+# zeros, the trailing zeros and the ones of the low aux bits (32 or 64) of args[0]: of 0 the first two are aux.
+# IR_BSWAP reverses the bytes of its kind.
+pub C IR_SQRT: isize = 40
+pub C IR_CLZ: isize = 41
+pub C IR_CTZ: isize = 42
+pub C IR_POPCNT: isize = 43
+pub C IR_BSWAP: isize = 44
+# IR_INSN is the machine instruction of the F sym.function (VFunction.insn) on args, its parameters; aux is the
+# function's id, and aux2 is 1 when it does more than give its results from args. Its value is its result; when the
+# F gives a tuple it has none, and IR_INSN_RESULT is the element aux of the results of the IR_INSN args[0].
+pub C IR_INSN: isize = 45
+pub C IR_INSN_RESULT: isize = 46
+# IR_VECTOR is the operator aux (OP_*) of the vectors args[0] and args[1], or of args[0] and the count aux2 for a shift.
+# IR_SPLAT is the vector with args[0] in each element.
+pub C IR_VECTOR: isize = 47
+pub C IR_SPLAT: isize = 48
+# IR_MMIO_READ and IR_MMIO_WRITE are a load and a store (their arguments, aux and aux2 are those of IR_LOAD and IR_STORE)
+# done as often as they are reached, by one access of their width, in order with every other access of memory.
+pub C IR_MMIO_READ: isize = 49
+pub C IR_MMIO_WRITE: isize = 50
 
 # Integer comparison conditions.
 pub C CC_EQ: isize = 0

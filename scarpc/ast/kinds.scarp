@@ -28,6 +28,47 @@ pub C TYPE_VIEW: isize = 22
 pub C TYPE_STORAGE: isize = 23
 pub C TYPE_NAT: isize = 24
 
+# A vector type, f32x8, holds elements of one kind: its kind is TYPE_VECTOR, and 32 more when it is of 32 bytes and not
+# 16, plus the kind of the element. The IR has the same numbers (docs/language_v2/vectors.md).
+pub C TYPE_VECTOR: isize = 64
+
+pub F vector_kind(kind: isize) -> bool:
+	ret kind >= TYPE_VECTOR
+
+pub F vector_element(kind: isize) -> isize:
+	ret kind & 31
+
+pub F vector_bytes(kind: isize) -> isize:
+	if kind >= TYPE_VECTOR + 32:
+		ret 32
+	ret 16
+
+pub F element_width(kind: isize) -> isize:
+	if kind == TYPE_I8 || kind == TYPE_U8:
+		ret 1
+	if kind == TYPE_I16 || kind == TYPE_U16:
+		ret 2
+	if kind == TYPE_I32 || kind == TYPE_U32 || kind == TYPE_F32:
+		ret 4
+	ret 8
+
+# vector_kind_of is the kind of the vector type named s: the name of a number, x and how many of them make 16 or 32
+# bytes; or -1.
+pub F vector_kind_of(target: *Target, s: Str) -> isize:
+	let x = str_index_byte(s, 120)
+	if x < 2 || s[0] == 98 || s[0] == 99:
+		ret -1
+	let element = prim_kind_of(target, str_sub(s, 0, x))
+	let count = insn_number(str_from(s, x + 1))
+	if element < TYPE_I8 || count < 2 || s[cvt(usize, x + 1)] == 48:
+		ret -1
+	let bytes = element_width(element) * count
+	if bytes == 16:
+		ret TYPE_VECTOR + element
+	if bytes == 32:
+		ret TYPE_VECTOR + 32 + element
+	ret -1
+
 # usize_kind and isize_kind are the kinds usize and isize are names of: the integers of the target's pointer width
 # (SPEC-types-kinds).
 pub F usize_kind(target: *Target) -> isize:
@@ -43,8 +84,10 @@ pub F isize_kind(target: *Target) -> isize:
 # prim_kind_of gives the primitive kind of a keyword (primitiveKinds), or -1; usize and isize are the integers of the
 # width of a pointer of target.
 pub F prim_kind_of(target: *Target, s: Str) -> isize:
-	if s.len < 2 || s.len > 5:
+	if s.len < 2 || s.len > 6:
 		ret -1
+	if s.len >= 4 && str_index_byte(s, 120) >= 2:
+		ret vector_kind_of(target, s)
 	# The first letter picks the few names to compare: v b i u c f are 118 98 105 117 99 102.
 	let c = cvt(isize, cvt(u8, s[0]))
 	if c == 118 && str_eq(s, "void"):

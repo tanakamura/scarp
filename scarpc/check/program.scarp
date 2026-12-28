@@ -214,9 +214,24 @@ pub R VCFGVertex:
 
 # VFunction is one function. inlinable is attr(inline) on an F with a body. An expansion (inline_of set) is a
 # VFunction that holds the checked body of one inline call: its locals and nodes move into the frame of the
-# function holding the call when it is checked; inline_parent is that function (SPEC-attribute-inline). body_fp
+# function holding the call when it is checked; inline_parent is that function (SPEC-attribute-inline).
+# insn is the machine instruction it is, or null, needs the processor's features that takes, notation its text; usable
+# tells that the target has them, so that a call is the instruction and not a call; effect, that the instruction does
+# more than give its results from its operands (V2-insn). intrinsic is the operation of the
+# compiler it is (INTRINSIC_*), 0 for none. Neither has a body, but for an insn with one for other processors: such
+# an F has an extern_symbol of no C name, which nothing refers to. body_fp
 # is the fingerprint of its text (function_body_fp) for the compile cache, made once by its Signatures task. decl is
 # its F with a body; of a lazy source the body is read when it is needed (vfunction_body).
+# The operations of intrinsic "name".
+pub C INTRINSIC_SQRT: isize = 1
+pub C INTRINSIC_CLZ: isize = 2
+pub C INTRINSIC_CTZ: isize = 3
+pub C INTRINSIC_POPCOUNT: isize = 4
+pub C INTRINSIC_BSWAP: isize = 5
+pub C INTRINSIC_MULHI: isize = 6
+pub C INTRINSIC_SPLAT: isize = 7
+pub C INTRINSIC_BITS: isize = 8
+
 pub R VFunction:
 	body_fp: Fp
 	decl: *Func
@@ -230,6 +245,12 @@ pub R VFunction:
 	body: *AstBlock
 	export_symbol: Str
 	extern_symbol: Str
+	insn: *Insn
+	needs: Str
+	notation: Str
+	usable: bool
+	effect: bool
+	intrinsic: isize
 	id: isize
 	signature: *Type
 	token: *Token
@@ -458,6 +479,9 @@ pub C NODE_DEFER: isize = 38
 pub C NODE_INLINE: isize = 36
 # NODE_FENCE is rmb, wmb or mb (NFence).
 pub C NODE_FENCE: isize = 37
+# NODE_MMIO is mmio_read, or mmio_write when it has a right operand (NBinary): the pointer is the left one, and
+# operand_type the type of the value.
+pub C NODE_MMIO: isize = 39
 
 # FN_VARIADIC is the function-type attribute of a fn type or an extern F ending in ... (SPEC-call-variadic). It is
 # part of the type: a function pointer with ... differs from one without it.

@@ -1,0 +1,5 @@
+unit vector_abi
+F c_many(n: i32, a: f32x8, b: f32x8, c: f32x8, d: f32x8, e: f32x8, f: f32x8, g: f32x8, h: f32x8, i: f32x8, x: f64, j: f32x8) -> f32x8 extern "c_many"
+F many(n: i32, a: f32x8, b: f32x8, c: f32x8, d: f32x8, e: f32x8, f: f32x8, g: f32x8, h: f32x8, i: f32x8, x: f64, j: f32x8) -> f32x8 export "many":
+	let k = c_many(n, a, b, c, d, e, f, g, h, i, x, j)
+	ret k + i - j * j

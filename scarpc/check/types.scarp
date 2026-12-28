@@ -204,13 +204,21 @@ pub F type_arena_free():
 	type_arena = null
 	ret
 
+# vvector_usable fails when the target has no registers for the vector type ty.
+pub F vvector_usable(context: *VProgram, ty: *Type) -> Err:
+	if !context.target.insns:
+		ret vf_fail(context, ty.token, 501, str_cat3(context.lasting, "the vector types are for x86-64, not for ", context.target.name, " [V2-vector]"))
+	if vector_bytes(ty.kind) == 32 && !target_has(context.lasting, context.target, "avx2"):
+		ret vf_fail(context, ty.token, 501, "a vector of 32 bytes needs avx2, which the target does not have; compile with --features [V2-vector]")
+	ret err_none()
+
 pub F vresolve_type(context: *VProgram, ty: *Type, out: **Type) -> Err:
 	let kind = ty.kind
 	if kind != TYPE_NAT && !ty.is_tuple:
 		if kind <= TYPE_F64 || kind == TYPE_RECORD || kind == TYPE_FORWARD_RECORD:
 			*out = ty
 			ret err_none()
-		if ty.resolve_state == 2:
+		if ty.resolve_state == 2 && !vector_kind(kind):
 			rmb
 			*out = ty.canonical
 			ret err_none()
@@ -223,6 +231,10 @@ pub F vresolve_type(context: *VProgram, ty: *Type, out: **Type) -> Err:
 	ret e
 
 pub F vresolve_type_held(context: *VProgram, ty: *Type, out: **Type) -> Err:
+	if vector_kind(ty.kind):
+		let ve = vvector_usable(context, ty)
+		if err_is(ve):
+			ret ve
 	if ty.kind == TYPE_NAT:
 		let e = vd_abort(context)
 		if err_is(e):
@@ -592,7 +604,7 @@ pub F vteq(left: *Type, right: *Type) -> bool:
 		ret vteq(left.target, right.target)
 	if kind == TYPE_SLICE || kind == TYPE_CONST:
 		ret vteq(left.target, right.target)
-	if kind == TYPE_F32:
+	if kind == TYPE_F32 || vector_kind(kind):
 		ret true
 	if kind == TYPE_ARRAY:
 		ret left.field_count == right.field_count && vteq(left.target, right.target)
@@ -810,6 +822,10 @@ pub F vlayout_held(context: *VProgram, ty: *Type, token: *Token) -> Err:
 	if kind == TYPE_F32:
 		ty.size = 4
 		ty.alignment = 4
+	if vector_kind(kind):
+		# Aligned as its elements: a vector is read from and written to any place of an array of them.
+		ty.size = vector_bytes(kind)
+		ty.alignment = element_width(vector_element(kind))
 	if kind <= TYPE_F64:
 		let bytes: isize = 8
 		if kind < TYPE_F64:
@@ -1361,6 +1377,92 @@ pub F vd_resolve_type_decl_inner(context: *VProgram, declared: *Type) -> Err:
 					ret e4
 	ret err_none()
 
+# vmachine_type reports a type that an operand of an instruction may have: a bool, a number or a pointer.
+pub F vmachine_type(ty: *Type) -> bool:
+	let k = unqualified(ty).kind
+	ret k == TYPE_BOOL || k == TYPE_F32 || k == TYPE_F64 || (k >= TYPE_I8 && k <= TYPE_U64) || k == TYPE_PTR || vector_kind(k)
+
+# vmachine_xmm reports a type whose operand is in an xmm (or ymm) register.
+pub F vmachine_xmm(ty: *Type) -> bool:
+	ret vfloat_type(ty.kind) || vector_kind(ty.kind)
+
+# vmachine_signature reads the notation of an F with insn and checks its types, or those of an intrinsic.
+pub F vmachine_signature(context: *VProgram, function: *VFunction) -> Err:
+	let mem = context.lasting
+	let token = function.token
+	let ftype = function.signature
+	let result = unqualified(ftype.result)
+	if function.intrinsic != 0:
+		let k: isize = 0
+		if ftype.parameters.len > 0:
+			k = unqualified(ftype.parameters.data[0]).kind
+		let op = function.intrinsic
+		let ok = ftype.parameters.len == 1
+		let want = "(x: T) -> u32 of a T u32 or u64"
+		if op == INTRINSIC_SQRT:
+			want = "(x: T) -> T of a T f32 or f64"
+			ok = ok && (k == TYPE_F32 || k == TYPE_F64) && result.kind == k
+		elif op == INTRINSIC_BSWAP:
+			want = "(x: T) -> T of a T u32 or u64"
+			ok = ok && (k == TYPE_U32 || k == TYPE_U64) && result.kind == k
+		elif op == INTRINSIC_SPLAT:
+			want = "(x: T) -> V of a vector type V with elements T"
+			ok = ok && vector_kind(result.kind) && vector_element(result.kind) == k
+		elif op == INTRINSIC_BITS:
+			want = "(x: T) -> U of two numbers or vectors of one size, 4 bytes or more"
+			let from = unqualified(ftype.parameters.data[0])
+			ok = ok && from.size == result.size && from.size >= 4 && (vnumeric_type(k) || vector_kind(k)) && (vnumeric_type(result.kind) || vector_kind(result.kind))
+		elif op == INTRINSIC_MULHI:
+			want = "(a: T, b: T) -> T of a T u64 or i64"
+			ok = ftype.parameters.len == 2 && (k == TYPE_U64 || k == TYPE_I64) && result.kind == k && unqualified(ftype.parameters.data[1]).kind == k
+		else:
+			ok = ok && (k == TYPE_U32 || k == TYPE_U64) && result.kind == TYPE_U32
+		if !ok:
+			ret vf_fail(context, token, 501, str_cat(mem, str_cat3(mem, "intrinsic ", function.notation, " is F name"), str_cat(mem, want, " [V2-intrinsic]")))
+		ret err_none()
+	let results: isize = 1
+	if result.kind == TYPE_VOID:
+		results = 0
+	elif result.is_tuple:
+		results = result.record_fields.len
+	let wrong = insn_read(mem, function.notation, results, ftype.parameters.len, function.insn)
+	if slen(wrong) != 0:
+		ret vf_fail(context, token, 201, str_cat3(mem, "insn: ", wrong, " [V2-insn]"))
+	function.effect = function.effect || results == 0 || insn_count(function.insn, INSN_MEM) != 0
+	let i: isize = 0
+	while i < results + ftype.parameters.len:
+		let ty = result
+		if i >= results:
+			ty = unqualified(ftype.parameters.data[i - results])
+		elif result.is_tuple:
+			ty = unqualified((result.record_fields.data[i]).typ)
+		let o = &function.insn.operands.data[i]
+		i = i + 1
+		if !vmachine_type(ty):
+			ret vf_fail(context, token, 501, "an operand of an instruction is a bool, an integer, a float, a pointer or a vector [V2-insn]")
+		let float = vmachine_xmm(ty)
+		if ty.size == 32 && !function.insn.long:
+			ret vf_fail(context, token, 501, "an operand of 32 bytes needs an encoding with vex.256 [V2-insn]")
+		if ty.size == 1:
+			function.insn.bytes = true
+		if o.place == INSN_MEM && ty.kind != TYPE_PTR:
+			ret vf_fail(context, token, 501, "the operand mem is a pointer to the memory [V2-insn]")
+		if o.place == INSN_IMM && (float || ty.kind == TYPE_PTR):
+			ret vf_fail(context, token, 501, "the operand i is an integer [V2-insn]")
+		if o.place == INSN_FIXED && (o.reg >= INSN_XMM) != float:
+			ret vf_fail(context, token, 501, "a float or a vector is in an xmm register, and any other operand in a general one [V2-insn]")
+		if i > results:
+			let r: isize = 0
+			while r < results:
+				let p = &function.insn.operands.data[r]
+				let rt = result
+				if result.is_tuple:
+					rt = unqualified((result.record_fields.data[r]).typ)
+				r = r + 1
+				if p.place == o.place && p.reg == o.reg && o.place != INSN_FIXED && vmachine_xmm(rt) != float:
+					ret vf_fail(context, token, 501, "a result and a parameter in one register are both in an xmm register or neither [V2-insn]")
+	ret err_none()
+
 pub F vd_resolve_function_inner(context: *VProgram, function: *VFunction, i: isize) -> Err:
 	let token = function.token
 	let result: *Type = null
@@ -1399,6 +1501,13 @@ pub F vd_resolve_function_inner(context: *VProgram, function: *VFunction, i: isi
 		let e5 = vpublic_type(context, ftype, token, &seen)
 		if err_is(e5):
 			ret e5
+	if function.insn != null || function.intrinsic != 0:
+		let em = vmachine_signature(context, function)
+		if err_is(em):
+			ret em
+	if slen(function.extern_symbol) > 0 && (function.insn != null || function.intrinsic != 0):
+		function.label = function.extern_symbol
+		ret err_none()
 	if slen(function.export_symbol) > 0 || slen(function.extern_symbol) > 0:
 		let idx: isize = -1
 		while idx < ftype.parameters.len:
@@ -1483,7 +1592,7 @@ pub F node_size(kind: isize) -> usize:
 		ret sizeof(NFunction)
 	if node_unary(kind):
 		ret sizeof(NUnary)
-	if kind == NODE_BINARY:
+	if kind == NODE_BINARY || kind == NODE_MMIO:
 		ret sizeof(NBinary)
 	if kind == NODE_FIELD:
 		ret sizeof(NField)
@@ -1569,7 +1678,7 @@ pub F as_unary(n: *Node) -> *NUnary:
 	ret ptrcast(*NUnary, n)
 
 pub F as_binary(n: *Node) -> *NBinary:
-	if n.kind != NODE_BINARY:
+	if n.kind != NODE_BINARY && n.kind != NODE_MMIO:
 		node_wrong_kind(n, "NBinary")
 	ret ptrcast(*NBinary, n)
 

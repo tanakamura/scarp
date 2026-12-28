@@ -101,7 +101,7 @@ pub F ssa_note_calls(f: *IrFunc):
 		k = k + 1
 		let i: isize = 0
 		while i < b.values.len:
-			if (b.values.data[i]).op == IR_CALL:
+			if (b.values.data[i]).op == IR_CALL || ((b.values.data[i]).op == IR_INSN && (b.values.data[i]).aux2 != 0):
 				f.has_call = true
 			i = i + 1
 	ret
@@ -616,6 +616,8 @@ pub F ssa_convert(f: *IrFunc, model: *IrValue, x0: *IrValue, kind: isize, out: *
 	let x = x0
 	if x.kind == kind:
 		ret x
+	if vector_kind(x.kind) || vector_kind(kind):
+		ret ssa_new1(f, model, IR_BITCAST, kind, x, out)
 	if ik_float(x.kind) != ik_float(kind):
 		if ik_float(kind):
 			ret ssa_new1(f, model, IR_BITCAST, kind, x, out)
@@ -734,8 +736,10 @@ pub F ssa_mark(work: *Vec[*IrValue], v: *IrValue):
 # ssa_needed reports a value kept for itself: one with an effect, or one that may trap.
 pub F ssa_needed(v: *IrValue) -> bool:
 	let op = v.op
+	if op == IR_INSN:
+		ret v.aux2 != 0
 	if (op == IR_STORE || op == IR_CALL || op == IR_TRAP_IF || op == IR_TRAP || op == IR_FENCE || op == IR_MEMCPY ||
-			op == IR_MEMZERO || op == IR_FCONV || op == IR_ARG):
+			op == IR_MEMZERO || op == IR_FCONV || op == IR_ARG || op == IR_MMIO_READ || op == IR_MMIO_WRITE):
 		ret true
 	if (op == IR_DIV || op == IR_REM) && !ik_float(v.kind):
 		ret !ssa_divisor_safe(v)

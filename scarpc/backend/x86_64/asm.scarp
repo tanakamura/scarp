@@ -191,6 +191,17 @@ pub F asm_opcode(op: isize) -> Str:
 	names[cvt(usize, VM_MULW)] = "mul"
 	names[cvt(usize, VM_IMULW)] = "imul"
 	names[cvt(usize, VM_BT)] = "bt"
+	names[cvt(usize, VM_BSF)] = "bsf"
+	names[cvt(usize, VM_BSR)] = "bsr"
+	names[cvt(usize, VM_TZCNT)] = "tzcnt"
+	names[cvt(usize, VM_LZCNT)] = "lzcnt"
+	names[cvt(usize, VM_POPCNT)] = "popcnt"
+	names[cvt(usize, VM_BSWAP)] = "bswap"
+	names[cvt(usize, VM_SQRTSD)] = "sqrtsd"
+	names[cvt(usize, VM_SQRTSS)] = "sqrtss"
+	names[cvt(usize, VM_INSN)] = "insn"
+	names[cvt(usize, VM_MOVV)] = "movups"
+	names[cvt(usize, VM_VZEROUPPER)] = "vzeroupper"
 	if op < 0 || op >= 128:
 		ret "ud2"
 	let mn = names[cvt(usize, op)]
@@ -204,7 +215,10 @@ pub F asm_operand(out: *Buf, o: *Operand):
 	if o.kind == VM_OPERAND_REG:
 		asm_text(out, asm_reg(o.reg, o.width))
 	elif o.kind == VM_OPERAND_XMM:
-		asm_text(out, "xmm")
+		let xmm_name = "xmm"
+		if o.width == 32:
+			xmm_name = "ymm"
+		asm_text(out, xmm_name)
 		asm_number(out, cvt(u64, o.reg))
 	elif o.kind == VM_OPERAND_X87:
 		asm_text(out, "st")
@@ -530,6 +544,20 @@ pub F asm_instruction(mem: *Arena, out: *Buf, ins: Instruction, line: TextLine):
 	if ins.right != null:
 		asm_text(&spelling, ", ")
 		asm_operand(&spelling, ins.right)
+	if ins.vex && is_sse(ins.opcode):
+		spelling = buf_new(mem)
+		asm_text(&spelling, "v")
+		asm_text(&spelling, asm_opcode(ins.opcode))
+		asm_text(&spelling, " ")
+		if sse_merges(ins.opcode):
+			asm_operand(&spelling, ins.left)
+			asm_text(&spelling, ", ")
+		asm_operand(&spelling, ins.left)
+		asm_text(&spelling, ", ")
+		asm_operand(&spelling, ins.right)
+	if ins.insn != null:
+		asm_text(&spelling, " ")
+		asm_text(&spelling, ins.insn.text)
 	asm_text(out, str_cat3(mem, "  ", encoder_render(mem, line.encoded, &line.relocs), " # "))
 	buf_bytes_of(out, spelling.data, spelling.len)
 	asm_text(out, "\n")

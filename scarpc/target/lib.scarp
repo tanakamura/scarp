@@ -8,22 +8,42 @@ unit target
 
 use super::base::Arena
 use super::base::Str
+use super::base::Vec
 use super::base::arena_alloc
+use super::base::buf_byte
+use super::base::buf_new
+use super::base::buf_str
+use super::base::buf_text
+use super::base::itoa
+use super::base::slen
+use super::base::str_cat3
+use super::base::str_contains
 use super::base::str_eq
+use super::base::str_from
+use super::base::str_has_prefix
+use super::base::str_index_byte
+use super::base::str_split
+use super::base::str_sub
+use super::base::str_trim_space
+use super::base::vec_new
+use super::base::vec_push
+use super::base::vec_push_isize
 
 # The architectures: one backend each.
 pub C ARCH_X86_64: isize = 1
 pub C ARCH_WASM: isize = 2
 
-# Target is one target. name is how --target spells it, and what the compile cache keys its records with.
-# pointer_size is the bytes of a pointer, of usize and of isize; max_object the largest size of a type (isize's
-# maximum). mul_high: the machine has the high half of a 64-bit product (opt_divide). induction: a pointer stepped
-# along a loop is cheaper than its address computed from the index (opt_ivopt). wide_images: a register holds the
-# 64-bit image of a value of any integer type, so an extension that keeps the image is no operation. leaf_copies: a small aggregate is
-# copied field by field rather than in the widest pieces, which lets its fields become values. float_modes: a call may
-# change the rounding mode, so float arithmetic stays in place (SPEC-float-rounding). returns_twice: a call may return
-# more than once (SPEC-attribute-returns-twice). debug_view: the backend makes the debug view (--verify-debug, and the
-# questions debug answers). links: the compiler links its executables (--emit=exe).
+# Target is one target. name is how --target spells it, and what the compile cache keys its records with. pointer_size
+# is the bytes of a pointer, of usize and of isize; max_object the largest size of a type (isize's maximum). mul_high:
+# the machine has the high half of a 64-bit product (opt_divide). induction: a pointer stepped along a loop is cheaper
+# than its address computed from the index (opt_ivopt). wide_images: a register holds the 64-bit image of a value of any
+# integer type, so an extension that keeps the image is no operation. leaf_copies: a small aggregate is copied field by
+# field rather than in the widest pieces, which lets its fields become values. insns: the machine is the one the
+# notation of insn is for (insn.scarp). float_modes: a call may change the rounding mode, so float arithmetic stays in
+# place (SPEC-float-rounding). returns_twice: a call may return more than once (SPEC-attribute-returns-twice).
+# debug_view: the backend makes the debug view (--verify-debug, and the questions debug answers). links: the compiler
+# links its executables (--emit=exe). features is what --features says the processor has, each name between commas
+# (target_has): but for the few that choose the code of an intrinsic, the compiler knows none of them.
 pub R Target:
 	name: Str
 	arch: isize
@@ -37,6 +57,10 @@ pub R Target:
 	returns_twice: bool
 	debug_view: bool
 	links: bool
+	insns: bool
+	features: Str
+
+source insn
 
 # target_default is the name of the target of a compile without --target: the one of the compiler itself.
 pub F target_default() -> Str:
@@ -47,18 +71,50 @@ pub F target_find(mem: *Arena, name: Str) -> *Target:
 	let t = ptrcast(*Target, arena_alloc(mem, sizeof(Target)))
 	if str_eq(name, "x86_64-linux"):
 		*t = Target{name: "x86_64-linux", arch: ARCH_X86_64, pointer_size: 8, max_object: 9223372036854775807,
-			mul_high: true, induction: true, wide_images: true, leaf_copies: false, float_modes: true, returns_twice: true, debug_view: true, links: true}
+			mul_high: true, induction: true, wide_images: true, leaf_copies: false, float_modes: true, returns_twice: true, debug_view: true, links: true, insns: true, features: ","}
 		ret t
 	if str_eq(name, "wasm32"):
 		*t = Target{name: "wasm32", arch: ARCH_WASM, pointer_size: 4, max_object: 2147483647,
-			mul_high: false, induction: false, wide_images: false, leaf_copies: true, float_modes: false, returns_twice: false, debug_view: false, links: false}
+			mul_high: false, induction: false, wide_images: false, leaf_copies: true, float_modes: false, returns_twice: false, debug_view: false, links: false, insns: false, features: ","}
 		ret t
 	if str_eq(name, "wasm64"):
 		*t = Target{name: "wasm64", arch: ARCH_WASM, pointer_size: 8, max_object: 9223372036854775807,
-			mul_high: false, induction: false, wide_images: false, leaf_copies: true, float_modes: false, returns_twice: false, debug_view: false, links: false}
+			mul_high: false, induction: false, wide_images: false, leaf_copies: true, float_modes: false, returns_twice: false, debug_view: false, links: false, insns: false, features: ","}
 		ret t
 	ret null
 
 # target_names lists the names target_find knows, for the message about one it does not.
 pub F target_names() -> Str:
 	ret "x86_64-linux, wasm32, wasm64"
+
+# target_set_features gives t the features of --features: names between commas. x86-64-v2 and x86-64-v3 stand for
+# those of the levels of the System V ABI.
+pub F target_set_features(mem: *Arena, t: *Target, list: Str):
+	let b = buf_new(mem)
+	buf_str(&b, ",")
+	let names = str_split(mem, insn_lower(mem, list), ",")
+	let i: isize = 0
+	while i < names.len:
+		let name = str_trim_space(names.data[i])
+		i = i + 1
+		if name.len == 0:
+			continue
+		if str_eq(name, "x86-64-v2") || str_eq(name, "x86-64-v3"):
+			buf_str(&b, "cx16,lahf,popcnt,sse3,sse4.1,sse4.2,ssse3,")
+		if str_eq(name, "x86-64-v3"):
+			buf_str(&b, "avx,avx2,bmi1,bmi2,f16c,fma,lzcnt,movbe,")
+		buf_str(&b, name)
+		buf_str(&b, ",")
+	t.features = buf_text(&b)
+	ret
+
+# target_has reports that the processor has every feature of list (names between commas).
+pub F target_has(mem: *Arena, t: *Target, list: Str) -> bool:
+	let names = str_split(mem, insn_lower(mem, list), ",")
+	let i: isize = 0
+	while i < names.len:
+		let name = str_trim_space(names.data[i])
+		i = i + 1
+		if name.len != 0 && !str_contains(t.features, str_cat3(mem, ",", name, ",")):
+			ret false
+	ret true

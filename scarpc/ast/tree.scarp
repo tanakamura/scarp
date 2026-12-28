@@ -92,6 +92,7 @@ pub C ATTR_NORETURN: isize = 1
 pub C ATTR_RETURNS_TWICE: isize = 2
 pub C ATTR_ALIGN: isize = 3
 pub C ATTR_INLINE: isize = 4
+pub C ATTR_EFFECT: isize = 8
 
 pub R AstAttr:
 	kind: isize
@@ -109,6 +110,8 @@ pub R Func:
 	params: Vec[*AstParam]
 	ret: AstType
 	attrs: Vec[*AstAttr]
+	insn: *Token
+	needs: *Token
 	export: *Token
 	body: *AstBlock
 	head: *Token
@@ -117,7 +120,10 @@ pub R Func:
 	body_next: isize
 	body_last: isize
 
-# variadic is set when the parameters end with ... (SPEC-call-variadic).
+# variadic is set when the parameters end with ... (SPEC-call-variadic). Without a C function, symbol is null and
+# insn is the notation of the machine instruction it is, needs what that needs of the processor (null when nothing);
+# or intrinsic is the name of the compiler's operation (docs/language_v2/machine.md). A Func with insn has its body
+# for the processors without the instruction.
 pub R ExternFunc:
 	token: *Token
 	pub_flag: bool
@@ -126,6 +132,9 @@ pub R ExternFunc:
 	ret: AstType
 	attrs: Vec[*AstAttr]
 	symbol: *Token
+	insn: *Token
+	needs: *Token
+	intrinsic: *Token
 	variadic: bool
 
 # Record.union: declared with U, every field at offset 0 (SPEC-types-unions).

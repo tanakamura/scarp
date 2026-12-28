@@ -14,9 +14,10 @@ pub R EncodedField:
 pub R Encoder:
 	code: Buf
 	fields: Vec[EncodedField]
+	vex: bool
 
 pub F encoder_new(mem: *Arena) -> Encoder:
-	ret Encoder{code: buf_new(mem), fields: vec_new(mem, cvt(isize, sizeof(EncodedField)))}
+	ret Encoder{code: buf_new(mem), fields: vec_new(mem, cvt(isize, sizeof(EncodedField))), vex: false}
 
 # enc_bytes appends the bytes of s.
 pub F enc_bytes(e: *Encoder, s: Str):
@@ -332,6 +333,7 @@ pub F setcc_code(op: isize) -> isize:
 pub F encode_instruction(mem: *Arena, ins: *Instruction, defined: *Table) -> *Encoder:
 	let e = ptrcast(*Encoder, arena_alloc(mem, sizeof(Encoder)))
 	*e = encoder_new(mem)
+	e.vex = ins.vex
 	let left = ins.left
 	let right = ins.right
 	let jcc = jcc_code(ins.opcode)
@@ -357,6 +359,32 @@ pub F encode_instruction(mem: *Arena, ins: *Instruction, defined: *Table) -> *En
 		encode_arith(mem, e, 56, 7, left, right)
 	elif op == VM_BT:
 		enc_op(mem, e, size_prefix(left.width), left.width == 8, bytes_pair(mem, 15, 163), right.reg, false, left)
+	elif op == VM_BSF || op == VM_TZCNT:
+		enc_op(mem, e, bit_prefix(op), left.width == 8, bytes_pair(mem, 15, 188), left.reg, false, right)
+	elif op == VM_BSR || op == VM_LZCNT:
+		enc_op(mem, e, bit_prefix(op), left.width == 8, bytes_pair(mem, 15, 189), left.reg, false, right)
+	elif op == VM_POPCNT:
+		enc_op(mem, e, bit_prefix(op), left.width == 8, bytes_pair(mem, 15, 184), left.reg, false, right)
+	elif op == VM_BSWAP:
+		enc_byte(e, cvt(u8, 64 + cvt(u64, left.width & 8) + cvt(u64, left.reg >> 3)))
+		enc_byte(e, 15)
+		enc_byte(e, cvt(u8, 200 + cvt(u64, left.reg & 7)))
+	elif op == VM_SQRTSD:
+		encode_sse(mem, e, "\xf2", 81, left, right)
+	elif op == VM_SQRTSS:
+		encode_sse(mem, e, "\xf3", 81, left, right)
+	elif op == VM_MOVV:
+		let long = left.width == 32
+		if left.kind != VM_OPERAND_XMM:
+			encode_vector(mem, e, right.width == 32, 17, right.reg, left)
+		elif right.kind != VM_OPERAND_XMM:
+			encode_vector(mem, e, long, 16, left.reg, right)
+		else:
+			encode_vector(mem, e, long, 40, left.reg, right)
+	elif op == VM_VZEROUPPER:
+		enc_bytes(e, "\xc5\xf8\x77")
+	elif op == VM_INSN:
+		encode_insn(mem, e, ins.insn)
 	elif op == VM_TEST:
 		encode_test(mem, e, left, right)
 	elif op == VM_MOV:
@@ -371,18 +399,18 @@ pub F encode_instruction(mem: *Arena, ins: *Instruction, defined: *Table) -> *En
 		enc_op(mem, e, "", true, bytes_of1(mem, 99), left.reg, false, right)
 	elif op == VM_MOVD:
 		if left.kind == VM_OPERAND_XMM:
-			enc_op(mem, e, "\x66", false, bytes_pair(mem, 15, 110), left.reg, false, right)
+			enc_sse(mem, e, "\x66", false, 110, left.reg, -1, right)
 		else:
-			enc_op(mem, e, "\x66", false, bytes_pair(mem, 15, 126), right.reg, false, left)
+			enc_sse(mem, e, "\x66", false, 126, right.reg, -1, left)
 	elif op == VM_MOVQ:
 		if left.kind == VM_OPERAND_XMM && right.kind == VM_OPERAND_REG:
-			enc_op(mem, e, "\x66", true, bytes_pair(mem, 15, 110), left.reg, false, right)
+			enc_sse(mem, e, "\x66", true, 110, left.reg, -1, right)
 		elif left.kind == VM_OPERAND_XMM:
-			enc_op(mem, e, "\xf3", false, bytes_pair(mem, 15, 126), left.reg, false, right)
+			enc_sse(mem, e, "\xf3", false, 126, left.reg, -1, right)
 		elif left.kind == VM_OPERAND_REG:
-			enc_op(mem, e, "\x66", true, bytes_pair(mem, 15, 126), right.reg, false, left)
+			enc_sse(mem, e, "\x66", true, 126, right.reg, -1, left)
 		else:
-			enc_op(mem, e, "\x66", false, bytes_pair(mem, 15, 214), right.reg, false, left)
+			enc_sse(mem, e, "\x66", false, 214, right.reg, -1, left)
 	elif op == VM_ADDSD:
 		encode_sse(mem, e, "\xf2", 88, left, right)
 	elif op == VM_ADDSS:
@@ -400,21 +428,21 @@ pub F encode_instruction(mem: *Arena, ins: *Instruction, defined: *Table) -> *En
 	elif op == VM_DIVSS:
 		encode_sse(mem, e, "\xf3", 94, left, right)
 	elif op == VM_UCOMISD:
-		encode_sse(mem, e, "\x66", 46, left, right)
+		enc_sse(mem, e, "\x66", false, 46, left.reg, -1, right)
 	elif op == VM_UCOMISS:
-		encode_sse(mem, e, "", 46, left, right)
+		enc_sse(mem, e, "", false, 46, left.reg, -1, right)
 	elif op == VM_CVTSI2SD:
-		enc_op(mem, e, "\xf2", true, bytes_pair(mem, 15, 42), left.reg, false, right)
+		enc_sse(mem, e, "\xf2", true, 42, left.reg, left.reg, right)
 	elif op == VM_CVTSI2SS:
-		enc_op(mem, e, "\xf3", true, bytes_pair(mem, 15, 42), left.reg, false, right)
+		enc_sse(mem, e, "\xf3", true, 42, left.reg, left.reg, right)
 	elif op == VM_CVTSD2SI:
-		enc_op(mem, e, "\xf2", true, bytes_pair(mem, 15, 45), left.reg, false, right)
+		enc_sse(mem, e, "\xf2", true, 45, left.reg, -1, right)
 	elif op == VM_CVTTSD2SI:
-		enc_op(mem, e, "\xf2", true, bytes_pair(mem, 15, 44), left.reg, false, right)
+		enc_sse(mem, e, "\xf2", true, 44, left.reg, -1, right)
 	elif op == VM_CVTSS2SI:
-		enc_op(mem, e, "\xf3", true, bytes_pair(mem, 15, 45), left.reg, false, right)
+		enc_sse(mem, e, "\xf3", true, 45, left.reg, -1, right)
 	elif op == VM_CVTTSS2SI:
-		enc_op(mem, e, "\xf3", true, bytes_pair(mem, 15, 44), left.reg, false, right)
+		enc_sse(mem, e, "\xf3", true, 44, left.reg, -1, right)
 	elif op == VM_CVTSD2SS:
 		encode_sse(mem, e, "\xf2", 90, left, right)
 	elif op == VM_CVTSS2SD:
@@ -422,7 +450,7 @@ pub F encode_instruction(mem: *Arena, ins: *Instruction, defined: *Table) -> *En
 	elif op == VM_XORPS:
 		encode_sse(mem, e, "", 87, left, right)
 	elif op == VM_MOVAPS:
-		encode_sse(mem, e, "", 40, left, right)
+		enc_sse(mem, e, "", false, 40, left.reg, -1, right)
 	elif op == VM_MULW:
 		encode_unary(mem, e, 4, left)
 	elif op == VM_IMULW:
@@ -515,6 +543,69 @@ pub F encode_instruction(mem: *Arena, ins: *Instruction, defined: *Table) -> *En
 	else:
 		fatal("unreachable instruction opcode")
 	ret e
+
+# bit_prefix is the prefix that makes bsf and bsr tzcnt and lzcnt; popcnt has it too.
+pub F bit_prefix(op: isize) -> Str:
+	if op == VM_BSF || op == VM_BSR:
+		ret ""
+	ret "\xf3"
+
+# encode_insn encodes an instruction as its notation says (target/insn.scarp).
+pub F encode_insn(mem: *Arena, e: *Encoder, i: *MInsn):
+	let x = i.encoding
+	let reg = x.digit
+	if i.reg != null:
+		reg = i.reg.reg
+	if !x.vex:
+		if x.modrm:
+			enc_op(mem, e, x.prefixes, x.wide, x.opcode, reg, x.bytes && i.reg != null && i.reg.kind == VM_OPERAND_REG, i.rm)
+		else:
+			enc_op(mem, e, x.prefixes, x.wide, x.opcode, 0, false, null)
+	else:
+		let other: isize = -1
+		if i.vex != null:
+			other = i.vex.reg
+		let register: isize = 0
+		if i.reg != null:
+			register = reg
+		enc_vex(e, x.pp, x.map, x.wide, x.long, register, other, i.rm)
+		enc_bytes(e, x.opcode)
+		if x.modrm:
+			enc_modrm(mem, e, reg, i.rm)
+	if x.imm:
+		enc_byte(e, cvt(u8, i.imm))
+	ret
+
+# enc_vex writes a VEX prefix: pp counts 66, f3 and f2, map 0f, 0f38 and 0f3a; reg and rm are the operands of ModRM,
+# and other that of vvvv, -1 for none. R, X and B, which extend the registers of ModRM, are stored inverted, as vvvv is.
+pub F enc_vex(e: *Encoder, pp: isize, map: isize, wide: bool, long: bool, reg: isize, other: isize, rm: *Operand):
+	let b = rm != null && rm.kind != VM_OPERAND_RIP && rm.reg >= 8
+	let index = rm != null && rm.kind == VM_OPERAND_MEMORY && rm.index > 8
+	let vvvv: u64 = 15
+	if other >= 0:
+		vvvv = 15 - cvt(u64, other)
+	let last = vvvv << 3 | cvt(u64, pp)
+	if long:
+		last = last | 4
+	if map == 1 && !wide && !b && !index:
+		if reg < 8:
+			last = last | 128
+		enc_byte(e, 197)
+		enc_byte(e, cvt(u8, last))
+		ret
+	let first = cvt(u64, map)
+	if reg < 8:
+		first = first | 128
+	if !index:
+		first = first | 64
+	if !b:
+		first = first | 32
+	if wide:
+		last = last | 128
+	enc_byte(e, 196)
+	enc_byte(e, cvt(u8, first))
+	enc_byte(e, cvt(u8, last))
+	ret
 
 # bytes_pair is the two-byte sequence a, b.
 pub F bytes_pair(mem: *Arena, a: isize, b: isize) -> Str:
@@ -632,8 +723,48 @@ pub F encode_extend(mem: *Arena, e: *Encoder, base: isize, left: *Operand, right
 
 # encode_sse writes a scalar SSE operation: xmm, xmm/m with a mandatory prefix (none for ucomiss).
 pub F encode_sse(mem: *Arena, e: *Encoder, prefix: Str, opcode: isize, left: *Operand, right: *Operand):
-	enc_op(mem, e, prefix, false, bytes_pair(mem, 15, opcode), left.reg, false, right)
+	enc_sse(mem, e, prefix, false, opcode, left.reg, left.reg, right)
 	ret
+
+# enc_sse writes 0F opcode with a mandatory prefix, or its VEX form, where other is the register the rest of the result
+# comes from, -1 for an operation without one.
+pub F enc_sse(mem: *Arena, e: *Encoder, prefix: Str, wide: bool, opcode: isize, reg: isize, other: isize, rm: *Operand):
+	if !e.vex:
+		enc_op(mem, e, prefix, wide, bytes_pair(mem, 15, opcode), reg, false, rm)
+		ret
+	let pp: isize = 0
+	if slen(prefix) != 0:
+		if prefix[0] == 102:
+			pp = 1
+		elif prefix[0] == 243:
+			pp = 2
+		else:
+			pp = 3
+	enc_vex(e, pp, 1, wide, false, reg, other, rm)
+	enc_byte(e, cvt(u8, opcode))
+	enc_modrm(mem, e, reg, rm)
+	ret
+
+# encode_vector writes a move of a whole vector.
+pub F encode_vector(mem: *Arena, e: *Encoder, long: bool, opcode: isize, reg: isize, rm: *Operand):
+	if !e.vex:
+		enc_op(mem, e, "", false, bytes_pair(mem, 15, opcode), reg, false, rm)
+		ret
+	enc_vex(e, 0, 1, false, long, reg, -1, rm)
+	enc_byte(e, cvt(u8, opcode))
+	enc_modrm(mem, e, reg, rm)
+	ret
+
+# is_sse reports an operation on xmm registers that takes a VEX prefix (Instruction.vex), sse_merges one whose result
+# takes the rest of its register from its left operand.
+pub F is_sse(op: isize) -> bool:
+	ret (sse_merges(op) || op == VM_MOVD || op == VM_MOVQ || op == VM_UCOMISD || op == VM_UCOMISS || op == VM_CVTSD2SI || op == VM_CVTTSD2SI ||
+			op == VM_CVTSS2SI || op == VM_CVTTSS2SI || op == VM_MOVAPS || op == VM_MOVV)
+
+pub F sse_merges(op: isize) -> bool:
+	ret (op == VM_SQRTSD || op == VM_SQRTSS || op == VM_ADDSD || op == VM_ADDSS || op == VM_SUBSD || op == VM_SUBSS || op == VM_MULSD ||
+			op == VM_MULSS || op == VM_DIVSD || op == VM_DIVSS || op == VM_CVTSI2SD || op == VM_CVTSI2SS || op == VM_CVTSD2SS ||
+			op == VM_CVTSS2SD || op == VM_XORPS)
 
 # encode_imul writes the two-operand register form (0F AF) or the three-operand immediate form
 # (6B or 69) with the destination as both source and destination.

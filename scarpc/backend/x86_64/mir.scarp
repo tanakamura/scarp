@@ -28,6 +28,21 @@ pub R Instruction:
 	origins: Vec[Origin]
 	frame: *FrameRule
 	notes: *Notes
+	insn: *MInsn
+	vex: bool
+
+# MInsn is an instruction by its notation: the encoding, the registers (a general one or, from 16 on, an xmm one) and
+# memory that its places name, null for one it has not, its immediate byte, the registers it writes, and whether it
+# may write memory. text is the name of its F.
+pub R MInsn:
+	encoding: *Insn
+	reg: *Operand
+	rm: *Operand
+	vex: *Operand
+	imm: u64
+	writes: Vec[isize]
+	effect: bool
+	text: Str
 
 # Notes: the statements that begin with the instruction, and the nodes whose values are in registers after it
 # (result_regs[i] holds results[i]'s).
@@ -195,6 +210,20 @@ pub C VM_MULW: isize = 99
 pub C VM_IMULW: isize = 100
 # VM_BT puts bit right (mod 64) of the register left in the carry.
 pub C VM_BT: isize = 101
+# VM_BSF and VM_BSR leave left as it is when right is 0. VM_INSN is an instruction of the program (Instruction.insn).
+pub C VM_BSF: isize = 102
+pub C VM_BSR: isize = 103
+pub C VM_TZCNT: isize = 104
+pub C VM_LZCNT: isize = 105
+pub C VM_POPCNT: isize = 106
+pub C VM_BSWAP: isize = 107
+pub C VM_SQRTSD: isize = 108
+pub C VM_SQRTSS: isize = 109
+pub C VM_INSN: isize = 110
+# VM_MOVV moves a vector between registers or to or from memory at any address; the width of its xmm operand, 16 or
+# 32, is that of the vector. VM_VZEROUPPER clears the upper halves of the ymm registers.
+pub C VM_MOVV: isize = 111
+pub C VM_VZEROUPPER: isize = 112
 
 # Register operands are never changed once made, so one operand serves every use of a register and
 # width (reg 0..15, width 0..8), in static storage; others are made each time.
@@ -234,6 +263,12 @@ pub F vm_xmm(mem: *Arena, reg: isize) -> *Operand:
 	let o = ptrcast(*Operand, arena_alloc(mem, sizeof(Operand)))
 	o.kind = VM_OPERAND_XMM
 	o.reg = reg
+	ret o
+
+# vm_vector is the xmm or ymm register reg with a vector of width bytes.
+pub F vm_vector(mem: *Arena, reg: isize, width: isize) -> *Operand:
+	let o = vm_xmm(mem, reg)
+	o.width = width
 	ret o
 
 pub F vm_st(mem: *Arena, index: isize) -> *Operand:
@@ -288,8 +323,9 @@ pub F vm_rip(mem: *Arena, symbol: *Operand) -> *Operand:
 
 pub F vm_emit(context: *VProgram, opcode: isize, left: *Operand, right: *Operand):
 	let i = Instruction{opcode: opcode, left: left, right: right,
-		origins: vec_new(context.lasting, cvt(isize, sizeof(Origin))), frame: null, notes: null}
+		origins: vec_new(context.lasting, cvt(isize, sizeof(Origin))), frame: null, notes: null, insn: null, vex: false}
 	let state = x86_of(context)
+	i.vex = state.vex
 	if state.origin != null:
 		let o = *state.origin
 		vec_push(&i.origins, &o)

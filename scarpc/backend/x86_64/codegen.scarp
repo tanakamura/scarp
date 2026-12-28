@@ -7,6 +7,7 @@ unit
 # X86Program is what the backend keeps in a program or in a worker's context of it (VProgram.backend): the
 # instructions, data and traps of what it is generating, the next label and the origin of the next instructions; own
 # is the merged program as the linker takes it, and lines its text view (place_lines).
+# vex: the function being made has vectors of 32 bytes, and its instructions on xmm registers VEX prefixes.
 pub R X86Program:
 	machine: Vec[Instruction]
 	rodata: Vec[Data]
@@ -15,6 +16,7 @@ pub R X86Program:
 	origin: *Origin
 	own: *OwnCode
 	lines: Vec[TextLine]
+	vex: bool
 
 pub F x86_state_new(mem: *Arena) -> *X86Program:
 	let s = ptrcast(*X86Program, arena_alloc(mem, sizeof(X86Program)))
@@ -280,6 +282,8 @@ pub F vascope_labels(w: *VProgram, scope: isize):
 		k = k + 1
 		ins.left = vascope(w.lasting, ins.left, scope)
 		ins.right = vascope(w.lasting, ins.right, scope)
+		if ins.insn != null:
+			ins.insn.rm = vascope(w.lasting, ins.insn.rm, scope)
 	let d: isize = 0
 	while d < x86_of(w).rodata.len:
 		let data = &x86_of(w).rodata.data[d]

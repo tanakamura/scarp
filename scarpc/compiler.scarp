@@ -391,6 +391,7 @@ R Options:
 	plain: bool
 	entry: Str
 	output: Str
+	features: Str
 	trace: Str
 	stats: bool
 	verify_debug: bool
@@ -441,7 +442,7 @@ F option_value(args: *Vec[Str], i: *isize, out: *Str) -> Err:
 # docs/user_guide/building.md.
 F parse_options(mem: *Arena, args: *Vec[Str], opt: *Options) -> Err:
 	*opt = Options{check_only: false, assembly_only: false, plain: false, entry: str_empty(), output: str_empty(),
-		trace: str_empty(), stats: false, verify_debug: false, target: target_default(), jobs: 0, schedule_seed: 0,
+		trace: str_empty(), stats: false, verify_debug: false, target: target_default(), features: str_empty(), jobs: 0, schedule_seed: 0,
 		task_log: str_empty(), no_cache: false, verify_cache: false, cache_dir: str_empty(), emit: "obj", builtin_start: false,
 		link_map: str_empty(), link: zero(LinkOptions)}
 	opt.link.inputs = vec_new(mem, cvt(isize, sizeof(LinkInput)))
@@ -463,6 +464,8 @@ F parse_options(mem: *Arena, args: *Vec[Str], opt: *Options) -> Err:
 			e = option_value(args, &i, &opt.output)
 		elif str_eq(arg, "--target"):
 			e = option_value(args, &i, &opt.target)
+		elif str_eq(arg, "--features"):
+			e = option_value(args, &i, &opt.features)
 		elif str_eq(arg, "--trace"):
 			e = option_value(args, &i, &opt.trace)
 		elif str_eq(arg, "--task-log"):
@@ -617,6 +620,7 @@ F run(mem: *Arena, args: Vec[Str], out_code: *isize) -> Err:
 	let target = target_find(mem, opt.target)
 	if target == null:
 		ret str_cat(mem, str_cat3(mem, "UnknownTarget: ", opt.target, " is none of "), target_names())
+	target_set_features(mem, target, opt.features)
 	if opt.verify_debug && !target.debug_view:
 		ret str_cat3(mem, "NoDebugInformation: --verify-debug does not go with --target ", target.name, "")
 	if env_verify_debug() && target.debug_view:

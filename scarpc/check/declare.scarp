@@ -152,6 +152,10 @@ pub F vtype_of(context: *VProgram, owner: *VModule, t: AstType, out: **Type) -> 
 			if fn_inline != null:
 				*out = null
 				ret vf_fail(context, fn_inline.token, 201, "inline is not part of a fn type; it is valid only on an F with a body [SPEC-attribute-inline]")
+			let fn_effect = attr_find(&x.attrs, ATTR_EFFECT)
+			if fn_effect != null:
+				*out = null
+				ret vf_fail(context, fn_effect.token, 201, "effect is not part of a fn type; it is valid only on an F with insn [V2-insn]")
 			let e = vattribute_flags(context, &x.attrs, false, &flags, &align_unused)
 			if err_is(e):
 				*out = null
@@ -325,15 +329,63 @@ pub F vdeclare_function(context: *VProgram, owner: *VModule, name: *Token, param
 	context.types_private = false
 	if err_is(e5):
 		ret e5
+	let notation: *Token = null
+	let needs: *Token = null
+	function.effect = flags & ATTR_EFFECT != 0
+	if fdecl != null:
+		notation = fdecl.insn
+		needs = fdecl.needs
+	else:
+		notation = edecl.insn
+		needs = edecl.needs
+	let effect = attr_find(attrs, ATTR_EFFECT)
+	if effect != null && notation == null:
+		ret vf_fail(context, effect.token, 201, "effect is valid only on an F with insn [V2-insn]")
+	if notation != null || (edecl != null && edecl.intrinsic != null):
+		let e6 = vdeclare_machine(context, function, notation, needs, edecl, attrs)
+		if err_is(e6):
+			ret e6
 	if fdecl != null:
 		if fdecl.export != null:
 			function.export_symbol = fdecl.export.data
 		function.body = fdecl.body
 		function.decl = fdecl
-	else:
+	elif edecl.symbol != null:
 		function.extern_symbol = edecl.symbol.data
+	else:
+		function.extern_symbol = str_cat(context.lasting, ".Lscarp_machine_", itoa(context.lasting, function.id))
 	vec_push(&owner.functions, &function)
 	vec_push(&context.functions, &function)
+	ret err_none()
+
+# vdeclare_machine declares what an F with insn or intrinsic is; its types are checked with its signature
+# (vmachine_signature).
+pub F vdeclare_machine(context: *VProgram, function: *VFunction, notation: *Token, needs: *Token, edecl: *ExternFunc, attrs: *Vec[*AstAttr]) -> Err:
+	let i: isize = 0
+	while i < attrs.len:
+		if (attrs.data[i]).kind != ATTR_EFFECT:
+			ret vf_fail(context, (attrs.data[i]).token, 201, "an F with insn or intrinsic takes no attribute but effect: a call of it is the instruction already [V2-insn]")
+		i = i + 1
+	if edecl != null && edecl.variadic:
+		ret vf_fail(context, edecl.token, 201, "only an extern F takes ... [SPEC-call-variadic]")
+	if notation == null:
+		let name = edecl.intrinsic.data
+		let names = []Str{"sqrt", "clz", "ctz", "popcount", "bswap", "mulhi", "splat", "bits"}
+		let k: usize = 0
+		while k < names.len:
+			if str_eq(name, names[k]):
+				function.intrinsic = cvt(isize, k) + INTRINSIC_SQRT
+			k = k + 1
+		if function.intrinsic == 0:
+			ret vf_fail(context, edecl.intrinsic, 201, str_cat3(context.lasting, "no intrinsic is called ", name, "; there are sqrt, clz, ctz, popcount, bswap, mulhi, splat and bits [V2-intrinsic]"))
+		function.notation = name
+		function.usable = true
+		ret err_none()
+	function.notation = notation.data
+	function.insn = ptrcast(*Insn, arena_alloc(context.lasting, sizeof(Insn)))
+	if needs != null:
+		function.needs = needs.data
+	function.usable = context.target.insns && target_has(context.lasting, context.target, function.needs)
 	ret err_none()
 
 # vdeclare_data declares a V the program defines (SPEC-symbol-data): its symbol is its export, or else a local

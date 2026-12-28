@@ -171,10 +171,22 @@ pub F printer_attrs(mem: *Arena, attrs: *Vec[*AstAttr]) -> Str:
 		elif a.kind == ATTR_INLINE:
 			let s4 = "inline"
 			vec_push(&parts, &s4)
+		elif a.kind == ATTR_EFFECT:
+			let s5 = "effect"
+			vec_push(&parts, &s5)
 		else:
 			let s3 = str_cat3(mem, "align(", itoa(mem, a.bytes), ")")
 			vec_push(&parts, &s3)
 	ret str_cat3(mem, " attr(", str_join(mem, &parts, ", "), ")")
+
+# printer_insn is the insn "..." needs "..." of a declaration, or nothing.
+pub F printer_insn(mem: *Arena, insn: *Token, needs: *Token) -> Str:
+	if insn == null:
+		ret ""
+	let text = str_cat(mem, " insn ", raw_text(insn))
+	if needs != null:
+		text = str_cat3(mem, text, " needs ", raw_text(needs))
+	ret text
 
 # Expressions.
 
@@ -604,11 +616,15 @@ pub F printer_decl(mem: *Arena, decl: AstDecl) -> Vec[Str]:
 		case AstDecl::EXTERN_FUNC(x):
 			let ehead = str_cat3(mem, printer_word(mem, decl, "F"), x.name.data, printer_params_dots(mem, &x.params, x.variadic))
 			ehead = str_cat3(mem, ehead, printer_returns(mem, x.ret), printer_attrs(mem, &x.attrs))
+			if x.intrinsic != null:
+				ret one_line(mem, str_cat3(mem, ehead, " intrinsic ", raw_text(x.intrinsic)))
+			if x.insn != null:
+				ret one_line(mem, str_cat(mem, ehead, printer_insn(mem, x.insn, x.needs)))
 			ret one_line(mem, str_cat(mem, ehead, str_cat(mem, " extern ", raw_text(x.symbol))))
 		case AstDecl::FUNC(x):
 			let head = str_cat3(mem, printer_word(mem, decl, "F"), x.name.data, type_params_text(mem, &x.type_params))
 			head = str_cat3(mem, head, printer_params(mem, &x.params), printer_returns(mem, x.ret))
-			head = str_cat(mem, head, printer_attrs(mem, &x.attrs))
+			head = str_cat3(mem, head, printer_attrs(mem, &x.attrs), printer_insn(mem, x.insn, x.needs))
 			if x.export != null:
 				head = str_cat(mem, head, str_cat(mem, " export ", raw_text(x.export)))
 			let flines = one_line(mem, str_cat(mem, head, ":"))

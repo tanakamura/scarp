@@ -1,0 +1,27 @@
+unit main
+
+# ptrcast from a usize: the way back from cvt(usize, p).
+
+F printf(format: *const char, ...) -> i32 extern "printf"
+
+F align_up(p: *u8, to: usize) -> *u8:
+	ret ptrcast(*u8, (cvt(usize, p) + to - 1) & ~(to - 1))
+
+# The address of b, by way of that of a: a write through it is one to b.
+F across() -> i64:
+	let a: i64 = 1
+	let b: i64 = 2
+	let away = cvt(usize, &b) - cvt(usize, &a)
+	let p = ptrcast(*i64, cvt(usize, &a) + away)
+	*p = 40
+	ret a + b
+
+F main() -> i32 export "main":
+	let bytes = zero([64]u8)
+	let p = align_up(&bytes[1], 16)
+	*p = 7
+	printf("%d %d\n\0".data, cvt(i32, cvt(usize, p) % 16), cvt(i32, bytes[cvt(usize, p) - cvt(usize, &bytes[0])]))
+	printf("%lld\n\0".data, across())
+	if ptrcast(*u8, 0) != null:
+		ret 1
+	ret 0

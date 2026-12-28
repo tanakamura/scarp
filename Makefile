@@ -41,6 +41,7 @@ test: scarpc
 	$(PYTHON) tests/acceptance.py --compiler out/scarpc --runner out/scarp-run
 	$(PYTHON) tests/schedule_determinism.py --compiler out/scarpc
 	$(PYTHON) tests/wasm.py --compiler out/scarpc
+	$(PYTHON) tests/insn.py --compiler out/scarpc
 	$(PYTHON) tests/link.py --compiler out/scarpc --driver out/scarp-driver
 	$(PYTHON) tests/compile_cache.py --compiler out/scarpc
 	$(PYTHON) tests/source_changed.py --compiler out/scarpc

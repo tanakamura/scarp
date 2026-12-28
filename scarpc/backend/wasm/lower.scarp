@@ -80,7 +80,8 @@ pub F w_transparent(v: *IrValue) -> bool:
 # w_effect reports a value computed where it stands: it writes memory, orders it, or stops the program.
 pub F w_effect(v: *IrValue) -> bool:
 	let op = v.op
-	ret (op == IR_STORE || op == IR_CALL || op == IR_TRAP_IF || op == IR_TRAP || op == IR_FENCE || op == IR_MEMCPY || op == IR_MEMZERO)
+	ret (op == IR_STORE || op == IR_CALL || op == IR_TRAP_IF || op == IR_TRAP || op == IR_FENCE || op == IR_MEMCPY || op == IR_MEMZERO ||
+			op == IR_MMIO_READ || op == IR_MMIO_WRITE)
 
 # w_reads reports a value that no write may pass: a load, or an operation that may trap.
 pub F w_reads(v: *IrValue) -> bool:
@@ -557,6 +558,24 @@ pub F w_compute(s: *Lower, v: *IrValue):
 			code = WI_F32_DIV
 		w_float(s, code, wt)
 		ret
+	if op == IR_SQRT:
+		w_push(s, inline ir_arg(v, 0), wt)
+		w_float(s, WI_F32_SQRT, wt)
+		ret
+	if op == IR_CLZ || op == IR_CTZ || op == IR_POPCNT:
+		let from = WT_I32
+		if v.aux == 64:
+			from = WT_I64
+		w_push(s, inline ir_arg(v, 0), from)
+		if op == IR_CLZ:
+			w_int(s, WI_I32_CLZ, from)
+		elif op == IR_CTZ:
+			w_int(s, WI_I32_CTZ, from)
+		else:
+			w_int(s, WI_I32_POPCNT, from)
+		if from == WT_I64:
+			w_op(s, WI_I32_WRAP)
+		ret
 	if op == IR_NEG && ik_float(v.kind):
 		w_push(s, inline ir_arg(v, 0), wt)
 		w_float(s, WI_F32_NEG, wt)
@@ -628,10 +647,10 @@ pub F w_compute(s: *Lower, v: *IrValue):
 	if op == IR_FCONV:
 		w_convert(s, v)
 		ret
-	if op == IR_LOAD:
+	if op == IR_LOAD || op == IR_MMIO_READ:
 		w_load(s, v)
 		ret
-	if op == IR_STORE:
+	if op == IR_STORE || op == IR_MMIO_WRITE:
 		let off = w_address(s, inline ir_arg(v, 0), v.aux)
 		let store = w_store_value(s, inline ir_arg(v, 1), v.aux2)
 		w_put(s, store, off)

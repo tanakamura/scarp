@@ -43,9 +43,10 @@ pub F vcontext(mem: *Arena, target: *Target, out: **VProgram) -> Err:
 	p.target = target
 	*out = p
 	let i: isize = 0
-	while i < 20:
+	while i < TYPE_VECTOR * 2:
 		let k = i
-		if i >= 11 && i <= 18:
+		let element = vector_element(i)
+		if (i >= 11 && i <= 18) || (i >= 20 && i < TYPE_VECTOR) || (vector_kind(i) && !vnumeric_type(element)):
 			k = 0
 		let t = vtype_new(mem, k, "", null, null)
 		vec_push(&p.primitives, &t)

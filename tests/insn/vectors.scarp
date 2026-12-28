@@ -1,0 +1,90 @@
+unit main
+
+# Vectors of LANES 32-bit elements; tests/insn.py puts 4 or 8 for LANES before it compiles.
+
+F printf(format: *const char, ...) -> i32 extern "printf"
+
+F all(x: f32) -> f32xLANES intrinsic "splat"
+F all_words(x: u32) -> u32xLANES intrinsic "splat"
+F bits(x: f32xLANES) -> u32xLANES intrinsic "bits"
+F float(x: u32) -> f32 intrinsic "bits"
+F max(a: f32xLANES, b: f32xLANES) -> f32xLANES insn MAX
+F signs(x: f32xLANES) -> u32 insn SIGNS
+
+R Pair:
+	first: f32xLANES
+	count: u8
+	second: f32xLANES
+
+F dot(a: []f32, b: []f32) -> f32:
+	let s = zero(f32xLANES)
+	let i: usize = 0
+	while i < a.len:
+		s = s + *ptrcast(*f32xLANES, &a[i]) * *ptrcast(*f32xLANES, &b[i])
+		i = i + LANES
+	let sum: f32 = 0.0
+	let e = ptrcast(*f32, &s)
+	i = 0
+	while i < LANES:
+		sum = sum + e[i]
+		i = i + 1
+	ret sum
+
+F rounds(x: u32xLANES, y: u32xLANES) -> (u32xLANES, u32xLANES):
+	let a = x
+	let b = y
+	let i: usize = 0
+	while i < 10:
+		a = a + b
+		b = b ^ a
+		b = b << 7 | b >> 25
+		i = i + 1
+	ret (a, b)
+
+F turn(p: Pair) -> Pair:
+	ret Pair{first: p.second, count: cvt(u8, p.count + 1), second: p.first}
+
+# More vectors than there are registers, held across a call, and some of them on the stack.
+F many(a: f32xLANES, b: f32xLANES, c: f32xLANES, d: f32xLANES, e: f32xLANES, f: f32xLANES, g: f32xLANES, h: f32xLANES, i: f32xLANES,
+		j: f32xLANES) -> f32xLANES:
+	let k = (a + b) * c
+	let l = (c - d) * e
+	let m = (e + f) * g
+	let n = (g - h) * i
+	let o = (i + j) * a
+	printf("many\n\0".data)
+	ret k + l * m - n * o + a * b + c * d + e * f + g * h + i * j
+
+F show(name: Str, x: *u32):
+	printf("%s\0".data, name.data)
+	let i: usize = 0
+	while i < LANES:
+		printf(" %08x\0".data, x[i])
+		i = i + 1
+	printf("\n\0".data)
+	ret
+
+T Str = []const char
+
+F main() -> i32 export "main":
+	let a = zero([64]f32)
+	let b = zero([64]f32)
+	let i: usize = 0
+	while i < 64:
+		a[i] = cvt(f32, i) - 20.0
+		b[i] = 0.5
+		i = i + 1
+	printf("%g %g\n\0".data, cvt(f64, dot([]f32{len: 64, data: &a[0]}, []f32{len: 64, data: &b[0]})), cvt(f64, float(1078530011)))
+	let x = *ptrcast(*f32xLANES, &a[17])
+	let y = max(x, zero(f32xLANES)) / all(4.0)
+	show("max\0", ptrcast(*u32, &y))
+	printf("signs %x\n\0".data, signs(x))
+	let r = rounds(bits(x), all_words(3))
+	show("first\0", ptrcast(*u32, &r.0))
+	show("second\0", ptrcast(*u32, &r.1))
+	let p = turn(Pair{first: x, count: 6, second: y})
+	show("turned\0", ptrcast(*u32, &p.second))
+	printf("%u\n\0".data, cvt(u32, p.count))
+	let z = many(x, y, all(1.0), x, y, all(2.0), x, y, all(3.0), x)
+	show("many\0", ptrcast(*u32, &z))
+	ret 0

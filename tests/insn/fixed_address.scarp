@@ -1,0 +1,26 @@
+unit main
+
+# Registers at an address that is a number, as a device has them: memory mapped there.
+
+F printf(format: *const char, ...) -> i32 extern "printf"
+F mmap(at: *void, size: usize, protection: i32, flags: i32, file: i32, offset_: i64) -> *void extern "mmap"
+
+C REGISTERS = 4294967296
+
+R Device:
+	data: u32
+	status: u32
+	wide: u64
+
+F main() -> i32 export "main":
+	# PROT_READ | PROT_WRITE; MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE
+	let made = mmap(ptrcast(*void, REGISTERS), 4096, 3, 1048610, -1, 0)
+	if cvt(usize, made) != REGISTERS:
+		printf("not there\n\0".data)
+		ret 1
+	let device = ptrcast(*Device, REGISTERS)
+	device.status = 5
+	device.wide = 6
+	*ptrcast(*u32, REGISTERS + 4) = cvt(u32, device.status + 1)
+	printf("%u %u %llu\n\0".data, device.data, *ptrcast(*const u32, 4294967300), device.wide)
+	ret 0

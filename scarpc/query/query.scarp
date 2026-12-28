@@ -796,11 +796,16 @@ pub F decl_tokens(out: *Vec[*Token], d: AstDecl):
 			tok_add(out, x.token)
 			tok_add(out, x.name)
 			tok_list(out, &x.type_params)
+			tok_add(out, x.insn)
+			tok_add(out, x.needs)
 			tok_add(out, x.export)
 		case AstDecl::EXTERN_FUNC(x):
 			tok_add(out, x.token)
 			tok_add(out, x.name)
 			tok_add(out, x.symbol)
+			tok_add(out, x.insn)
+			tok_add(out, x.needs)
+			tok_add(out, x.intrinsic)
 		case AstDecl::RECORD(x):
 			tok_add(out, x.token)
 			tok_list(out, &x.type_params)

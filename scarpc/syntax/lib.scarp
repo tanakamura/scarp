@@ -49,6 +49,7 @@ use super::base::vec_push
 use super::base::vec_push_isize
 use super::target::Target
 use super::ast::ATTR_ALIGN
+use super::ast::ATTR_EFFECT
 use super::ast::ATTR_INLINE
 use super::ast::ATTR_NORETURN
 use super::ast::ATTR_RETURNS_TWICE

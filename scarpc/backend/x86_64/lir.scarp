@@ -38,7 +38,29 @@ pub R LOp:
 	index: isize
 	scale: isize
 
+# LInsn is an instruction by its notation (VM_INSN): the text of -S, whether it may write memory, its operands by place, null for one it has not, whether
+# those are written, read or both (a bit each: LI_WRITES, LI_READS), its immediate, and the registers of its own that
+# it reads and writes.
+pub C LI_WRITES: isize = 1
+pub C LI_READS: isize = 2
+
+pub R LInsn:
+	encoding: *Insn
+	text: Str
+	effect: bool
+	reg: *LOp
+	rm: *LOp
+	vex: *LOp
+	reg_use: isize
+	rm_use: isize
+	vex_use: isize
+	imm: u64
+	uses: Vec[isize]
+	defs: Vec[isize]
+
+# LCall is a call: the registers of its arguments, and those it loses. wide: a vector of 32 bytes is among them.
 pub R LCall:
+	wide: bool
 	uses: Vec[isize]
 	defs: Vec[isize]
 
@@ -52,6 +74,7 @@ pub R LInst:
 	b: *LOp
 	move: bool
 	call: *LCall
+	insn: *LInsn
 	rets: Vec[isize]
 	node: *Node
 	role: isize
@@ -80,11 +103,16 @@ pub R LTrap:
 	node: *Node
 	ctx: isize
 
+# size[r] is the bytes of the value of register r: 8, or those of a vector. vex: the function has vectors of 32 bytes
+# (X86Program.vex); wide_result: it gives one back.
 pub R LFunc:
 	ir: *IrFunc
 	blocks: Vec[*LBlock]
 	nregs: isize
 	class: Vec[isize]
+	size: Vec[isize]
+	vex: bool
+	wide_result: bool
 	no_spill: Vec[bool]
 	spill_slots: Table
 	split_slots: Table
@@ -142,9 +170,16 @@ pub F lfunc_new_reg(lf: *LFunc, class: isize) -> isize:
 	let r = lf.nregs
 	lf.nregs = lf.nregs + 1
 	inline vec_push_isize(&lf.class, class)
+	inline vec_push_isize(&lf.size, 8)
 	let no = false
 	vec_push(&lf.no_spill, &no)
 	ret r
+
+# lfunc_new_like makes a register for the values of register r.
+pub F lfunc_new_like(lf: *LFunc, r: isize) -> isize:
+	let t = lfunc_new_reg(lf, lf.class.data[r])
+	lf.size.data[t] = lf.size.data[r]
+	ret t
 
 pub F caller_saved_gp(ar: *Arena) -> Vec[isize]:
 	let v: Vec[isize] = vec_new(ar, cvt(isize, sizeof(isize)))
@@ -177,18 +212,49 @@ pub F is_setcc(op: isize) -> bool:
 	ret (op == VM_SETA || op == VM_SETAE || op == VM_SETB || op == VM_SETBE || op == VM_SETE || op == VM_SETG ||
 			op == VM_SETGE || op == VM_SETL || op == VM_SETLE || op == VM_SETNE || op == VM_SETNP || op == VM_SETP)
 
+pub F insn_effects(x: *LInsn, defs: *Vec[isize], uses: *Vec[isize]):
+	let place: isize = 0
+	while place < 3:
+		let o = x.reg
+		let use_ = x.reg_use
+		if place == 1:
+			o = x.rm
+			use_ = x.rm_use
+		if place == 2:
+			o = x.vex
+			use_ = x.vex_use
+		place = place + 1
+		mem_regs(o, uses)
+		if use_ & LI_WRITES != 0:
+			inline push_reg(defs, inline lreg_of(o))
+		if use_ & LI_READS != 0:
+			inline push_reg(uses, inline lreg_of(o))
+	let k: isize = 0
+	while k < x.uses.len:
+		inline push_reg(uses, x.uses.data[k])
+		k = k + 1
+	k = 0
+	while k < x.defs.len:
+		inline push_reg(defs, x.defs.data[k])
+		k = k + 1
+	ret
+
 # linst_effects lists the registers an instruction defines and uses (rsp and rbp are never listed).
 pub F linst_effects(i: *LInst, defs: *Vec[isize], uses: *Vec[isize]):
 	defs.len = 0
 	uses.len = 0
 	let a = i.a
 	let b = i.b
+	if i.op == VM_INSN:
+		insn_effects(i.insn, defs, uses)
+		ret
 	mem_regs(a, uses)
 	mem_regs(b, uses)
 	let ra = inline lreg_of(a)
 	let rb = inline lreg_of(b)
 	let op = i.op
-	if (op == VM_MOV || op == VM_MOVZX || op == VM_MOVSX || op == VM_MOVSXD || op == VM_LEA || op == VM_MOVQ || op == VM_MOVD ||
+	if (op == VM_MOV || op == VM_MOVZX || op == VM_MOVSX || op == VM_MOVSXD || op == VM_LEA || op == VM_MOVQ || op == VM_MOVD || op == VM_MOVV ||
+			op == VM_TZCNT || op == VM_LZCNT || op == VM_POPCNT || op == VM_SQRTSD || op == VM_SQRTSS ||
 			(op >= VM_CVTSI2SD && op <= VM_CVTSS2SD)):
 		inline push_reg(defs, ra)
 		inline push_reg(uses, rb)
@@ -203,7 +269,7 @@ pub F linst_effects(i: *LInst, defs: *Vec[isize], uses: *Vec[isize]):
 	if (op == VM_ADD || op == VM_SUB || op == VM_AND || op == VM_OR || op == VM_XOR || op == VM_IMUL || op == VM_NEG ||
 			op == VM_NOT || op == VM_SHL || op == VM_SHR || op == VM_SAR || op == VM_ADDSD || op == VM_ADDSS ||
 			op == VM_SUBSD || op == VM_SUBSS || op == VM_MULSD || op == VM_MULSS || op == VM_DIVSD || op == VM_DIVSS ||
-			op == VM_XORPS):
+			op == VM_XORPS || op == VM_BSF || op == VM_BSR || op == VM_BSWAP):
 		inline push_reg(defs, ra)
 		inline push_reg(uses, ra)
 		inline push_reg(uses, rb)

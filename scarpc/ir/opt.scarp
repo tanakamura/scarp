@@ -10,11 +10,17 @@ unit
 # call it stays where it is.
 pub F opt_pure(f: *IrFunc, v: *IrValue) -> bool:
 	let op = v.op
-	if f.has_call && f.target.float_modes && ik_float(v.kind) && (op == IR_ADD || op == IR_SUB || op == IR_MUL || op == IR_DIV):
+	if f.has_call && f.target.float_modes && op == IR_VECTOR && ik_float(vector_element(v.kind)):
 		ret false
+	if f.has_call && f.target.float_modes && ik_xmm(v.kind) && (op == IR_ADD || op == IR_SUB || op == IR_MUL || op == IR_DIV || op == IR_SQRT || op == IR_INSN):
+		ret false
+	if op == IR_INSN:
+		ret v.aux2 == 0
 	if (op == IR_ADD || op == IR_SUB || op == IR_MUL || op == IR_AND || op == IR_OR || op == IR_XOR || op == IR_SHL ||
 			op == IR_SHR || op == IR_SAR || op == IR_NEG || op == IR_NOT || op == IR_CMP || op == IR_EXT || op == IR_BITCAST ||
-			op == IR_OFF_PTR || op == IR_MULHU || op == IR_MULHS):
+			op == IR_OFF_PTR || op == IR_MULHU || op == IR_MULHS ||
+			op == IR_CLZ || op == IR_CTZ || op == IR_POPCNT || op == IR_BSWAP || op == IR_SQRT || op == IR_INSN_RESULT || op == IR_VECTOR ||
+			op == IR_SPLAT):
 		ret true
 	if op == IR_DIV || op == IR_REM:
 		ret ik_float(v.kind) || ssa_divisor_safe(v)
@@ -301,6 +307,9 @@ pub F opt_fold(f: *IrFunc, v: *IrValue) -> bool:
 		if opt_const(x) && !ik_float(x.kind):
 			opt_set_const(v, opt_bits(x))
 			ret true
+		if v.kind == IK_PTR && x.kind != IK_PTR:
+			# A pointer from a number may point anywhere: what the number was made from says nothing of it (mem_base).
+			ret false
 		if opt_ext_same(x.kind, v.kind):
 			opt_copy(v, x)
 			ret true
@@ -311,6 +320,11 @@ pub F opt_fold(f: *IrFunc, v: *IrValue) -> bool:
 		ret false
 	if ik_float(v.kind) || v.args.len == 0:
 		ret false
+	if op == IR_CLZ || op == IR_CTZ || op == IR_POPCNT || op == IR_BSWAP:
+		if !opt_const(inline ir_arg(v, 0)):
+			ret false
+		opt_set_const(v, opt_bit_count(op, v, opt_bits(inline ir_arg(v, 0))))
+		ret true
 	if op == IR_NEG || op == IR_NOT:
 		let x = inline ir_arg(v, 0)
 		if !opt_const(x):
@@ -403,6 +417,30 @@ pub F ir_const_like(f: *IrFunc, model: *IrValue, bits: u64) -> *IrValue:
 	k.node = model.node
 	k.ctx = model.ctx
 	ret k
+
+# opt_bit_count is the operation v, IR_CLZ to IR_BSWAP, of the constant x.
+pub F opt_bit_count(op: isize, v: *IrValue, x: u64) -> u64:
+	let bits = cvt(u64, v.aux)
+	if op == IR_BSWAP:
+		bits = cvt(u64, ik_width(v.kind)) * 8
+	let n: u64 = 0
+	let i: u64 = 0
+	while i < bits:
+		let bit = x >> i & 1
+		if op == IR_BSWAP:
+			n = n | bit << (bits - 8 - (i & 56) + (i & 7))
+		elif op == IR_POPCNT:
+			n = n + bit
+		elif op == IR_CLZ && bit != 0:
+			n = i + 1
+		elif op == IR_CTZ && bit != 0:
+			ret i
+		i = i + 1
+	if op == IR_CTZ:
+		ret bits
+	if op == IR_CLZ:
+		ret bits - n
+	ret n
 
 pub F opt_fold_consts(v: *IrValue, a: u64, b: u64) -> bool:
 	let op = v.op
@@ -823,6 +861,8 @@ pub F opt_upper(x0: *IrValue, depth: isize) -> u64:
 		if opt_const(a):
 			ret opt_min(opt_bits(a), opt_upper(b, depth + 1))
 		ret opt_min(opt_upper(a, depth + 1), opt_upper(b, depth + 1))
+	if x.op == IR_CLZ || x.op == IR_CTZ || x.op == IR_POPCNT:
+		ret cvt(u64, x.aux)
 	if x.op == IR_OR || x.op == IR_XOR:
 		# No bit above the highest one either side may have.
 		let bits = opt_upper(inline ir_arg(x, 0), depth + 1) | opt_upper(inline ir_arg(x, 1), depth + 1)

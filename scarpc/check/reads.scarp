@@ -60,6 +60,13 @@ pub F function_text(mem: *Arena, f: *VFunction) -> Str:
 	buf_str(&b, f.export_symbol)
 	buf_str(&b, " x")
 	buf_str(&b, f.extern_symbol)
+	if f.insn != null || f.intrinsic != 0:
+		buf_str(&b, " insn")
+		buf_str(&b, itoa(mem, f.intrinsic))
+		buf_str(&b, ":")
+		buf_str(&b, f.notation)
+		buf_str(&b, " needs ")
+		buf_str(&b, f.needs)
 	buf_str(&b, " v")
 	buf_str(&b, itoa(mem, f.visible))
 	buf_str(&b, " i")

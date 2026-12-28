@@ -393,6 +393,10 @@ pub F vcheck_expr_core(fc: *VCheckContext, e: AstExpr, want: *Type, out: **Node)
 				if as_function(place).function.type_params.data != null:
 					*out = null
 					ret vf_fail(context, token, 501, "a generic function has no single type; call it [SPEC-types-generics]")
+				let machine = as_function(place).function
+				if slen(machine.extern_symbol) != 0 && (machine.insn != null || machine.intrinsic != 0):
+					*out = null
+					ret vf_fail(context, token, 501, "an instruction has no address; call it, or give it a body [V2-insn]")
 				vfate(fc.program, place, fate_folded())
 				let pointer = vpointer(fc.program, owner, place_type.target.target, token)
 				let fnode = vnode_struct(fc, NODE_FUNCTION_ADDRESS, pointer, token)
@@ -538,12 +542,18 @@ pub F vcheck_expr_core(fc: *VCheckContext, e: AstExpr, want: *Type, out: **Node)
 				*out = null
 				ret e21
 			let value: *Node = null
-			let e22 = vcheck_value(fc, x.operand, &value)
+			let e22 = vaddress_literal(fc, x.operand, token, &value)
+			if err_is(e22) == false && value == null:
+				e22 = vcheck_value(fc, x.operand, &value)
 			if err_is(e22):
 				*out = null
 				ret e22
 			let observed2: *Type = null
-			let e23 = vobserved_type(context, token, value.type_ref, "SPEC-memory-pointers", &observed2)
+			let e23 = err_none()
+			if value.kind == NODE_LITERAL:
+				observed2 = value.type_ref
+			else:
+				e23 = vobserved_type(context, token, value.type_ref, "SPEC-memory-pointers", &observed2)
 			if err_is(e23):
 				*out = null
 				ret e23
@@ -552,10 +562,12 @@ pub F vcheck_expr_core(fc: *VCheckContext, e: AstExpr, want: *Type, out: **Node)
 			if target_plain.kind != TYPE_PTR:
 				*out = null
 				ret vd_constraint(context, type_token(x.target), "data pointer", target, "SPEC-memory-pointers")
-			if source2.kind != TYPE_PTR:
+			# An address, as cvt(usize, p) gives it (V2-pointer-address).
+			let address = source2.kind == usize_kind(context.target) && !source2.enum_type
+			if source2.kind != TYPE_PTR && !address:
 				*out = null
-				ret vd_constraint(context, token, "data pointer", value.type_ref, "SPEC-memory-pointers")
-			if vplain(target_plain.target).kind == TYPE_FUNCTION || vplain(source2.target).kind == TYPE_FUNCTION:
+				ret vd_constraint(context, token, "data pointer or usize", value.type_ref, "SPEC-memory-pointers")
+			if vplain(target_plain.target).kind == TYPE_FUNCTION || (!address && vplain(source2.target).kind == TYPE_FUNCTION):
 				*out = null
 				ret vf_fail(context, token, 501, "ptrcast cannot convert function pointers [SPEC-memory-pointers]")
 			let pnode = vnode_struct(fc, NODE_CAST, target, token)
@@ -692,6 +704,29 @@ pub F vcheck_measure(fc: *VCheckContext, syntax: AstType, token: *Token, align: 
 	*out = node
 	ret err_none()
 
+# vmachine_missing fails when f is an instruction the target does not have and has no body to call instead.
+pub F vmachine_missing(context: *VProgram, f: *VFunction, token: *Token) -> Err:
+	if f.insn == null || f.usable || slen(f.extern_symbol) == 0:
+		ret err_none()
+	let mem = context.lasting
+	if !context.target.insns:
+		ret vf_fail(context, token, 501, str_cat(mem, str_cat3(mem, f.name, " is an x86-64 instruction, which ", context.target.name), " does not have; give it a body [V2-insn]"))
+	ret vf_fail(context, token, 501, str_cat3(mem, str_cat3(mem, f.name, " needs ", f.needs), ", which the target does not have", "; compile with --features or give it a body [V2-insn]"))
+
+# vimmediate checks the argument for parameter i of the instruction f: one that goes into its code is a constant.
+pub F vimmediate(context: *VProgram, f: *VFunction, i: isize, argument: *Node) -> Err:
+	let at = f.insn.operands.len - f.parameters.len + i
+	if f.insn.operands.data[at].place != INSN_IMM:
+		ret err_none()
+	let value = argument
+	if value.kind == NODE_AUTOVIEW:
+		value = as_unary(value).value
+	if value.kind == NODE_LITERAL:
+		let bits = cvt(i64, as_literal(value).bits)
+		if bits >= -128 && bits <= 255:
+			ret err_none()
+	ret vf_fail(context, argument.token, 501, "this argument is a byte of the instruction: an integer literal or a C from -128 to 255 [V2-insn]")
+
 # vcheck_call checks callee storage, arity and copied argument types. SPEC-call-evaluation.
 pub F vcheck_call(fc: *VCheckContext, e: *Call, want: *Type, out: **Node) -> Err:
 	let context = fc.program
@@ -709,6 +744,14 @@ pub F vcheck_call(fc: *VCheckContext, e: *Call, want: *Type, out: **Node) -> Err
 					*out = null
 					ret vf_fail(context, token, 502, "inline call of a variant: a variant is a value, not an F with attr(inline) [SPEC-attribute-inline]")
 				ret vcheck_variant(fc, vty, vvar, e.args, want, token, out)
+			if str_eq(name.token.data, "mmio_read") || str_eq(name.token.data, "mmio_write"):
+				let builtin = false
+				let be = vundeclared(fc, name.token, &builtin)
+				if err_is(be):
+					*out = null
+					ret be
+				if builtin:
+					ret vcheck_mmio(fc, e, str_eq(name.token.data, "mmio_write"), out)
 		else:
 	let target: *Node = null
 	let e1 = vcheck_expr(fc, e.callee, null, &target)
@@ -739,6 +782,11 @@ pub F vcheck_call(fc: *VCheckContext, e: *Call, want: *Type, out: **Node) -> Err
 		if err_is(inline_ok):
 			*out = null
 			ret inline_ok
+	if selected.kind == NODE_FUNCTION:
+		let missing = vmachine_missing(context, as_function(selected).function, token)
+		if err_is(missing):
+			*out = null
+			ret missing
 	let inferred: Vec[*Node] = vec_new(fc.program.lasting, cvt(isize, sizeof(*Node)))
 	let has_inferred = false
 	if selected.kind == NODE_FUNCTION && as_function(selected).function.type_params.data != null:
@@ -779,6 +827,11 @@ pub F vcheck_call(fc: *VCheckContext, e: *Call, want: *Type, out: **Node) -> Err
 		if err_is(e4):
 			*out = null
 			ret e4
+		if selected.kind == NODE_FUNCTION && as_function(selected).function.usable && as_function(selected).function.insn != null:
+			let e7 = vimmediate(context, as_function(selected).function, i, argument)
+			if err_is(e7):
+				*out = null
+				ret e7
 		vec_push(&as_call(node).arguments, &argument)
 		i = i + 1
 	if variadic:
@@ -798,6 +851,65 @@ pub F vcheck_call(fc: *VCheckContext, e: *Call, want: *Type, out: **Node) -> Err
 		as_call(node).function_type = vcall_signature(fc.program, call_type, &further)
 	if e.inline:
 		ret vexpand_inline(fc, node, token, out)
+	*out = node
+	ret err_none()
+
+# vundeclared reports that the program gives the name of token no meaning where it stands: the names of the language's
+# own operations that version 1 leaves to the program (docs/language_v2/mmio.md).
+pub F vundeclared(fc: *VCheckContext, token: *Token, out: *bool) -> Err:
+	*out = false
+	let local: *VLocal = null
+	let e = vlocal_find(fc, token, &local)
+	if err_is(e) || local != null:
+		ret e
+	let found: *VDeclaration = null
+	let e2 = vfindpath(fc.program, vcheck_function_owner(fc), token.data, VSPACE_VALUE, token, &found)
+	if err_is(e2):
+		ret e2
+	*out = found == null
+	ret err_none()
+
+# vcheck_mmio checks mmio_read(p) and mmio_write(p, x).
+pub F vcheck_mmio(fc: *VCheckContext, e: *Call, writes: bool, out: **Node) -> Err:
+	let context = fc.program
+	let token = e.token
+	*out = null
+	if e.inline:
+		ret vf_fail(context, token, 502, "mmio_read and mmio_write are no F, for inline to expand [V2-mmio]")
+	if writes && e.args.len != 2:
+		ret vf_fail(context, token, 502, "mmio_write takes a pointer and the value to write [V2-mmio]")
+	if !writes && e.args.len != 1:
+		ret vf_fail(context, token, 502, "mmio_read takes a pointer [V2-mmio]")
+	let pointer: *Node = null
+	let e1 = vcheck_value(fc, e.args.data[0], &pointer)
+	if err_is(e1):
+		ret e1
+	if vnat(pointer.type_ref):
+		*out = vnat_node(fc, token)
+		ret err_none()
+	let observed: *Type = null
+	let e2 = vobserved_type(context, token, pointer.type_ref, "V2-mmio", &observed)
+	if err_is(e2):
+		ret e2
+	let source = vplain(observed)
+	if source.kind != TYPE_PTR:
+		ret vd_constraint(context, token, "data pointer", pointer.type_ref, "V2-mmio")
+	let value_type = vplain(source.target)
+	if value_type.enum_type || (!vnumeric_type(value_type.kind) && value_type.kind != TYPE_PTR):
+		ret vf_fail(context, token, 501, str_cat3(context.lasting, "one access is of a number or a pointer, not of ", vd_type_name(context.lasting, value_type), " [V2-mmio]"))
+	let value: *Node = null
+	let result = value_type
+	if writes:
+		if source.target.kind == TYPE_CONST:
+			ret vf_fail(context, token, 501, "mmio_write through a pointer to const [V2-mmio]")
+		let e3 = vcheck_expr(fc, e.args.data[1], value_type, &value)
+		if err_is(e3):
+			ret e3
+		result = vprim(context, TYPE_VOID)
+	let node = vnode_struct(fc, NODE_MMIO, result, token)
+	as_binary(node).left = pointer
+	as_binary(node).right = value
+	as_binary(node).operand_type = value_type
 	*out = node
 	ret err_none()
 

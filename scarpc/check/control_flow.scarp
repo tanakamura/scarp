@@ -51,6 +51,8 @@ pub F vexpr_continues(node: *Node) -> bool:
 		if operation == OP_LNOT:
 			ret true
 		ret vexpr_continues(as_binary(node).right)
+	if kind == NODE_MMIO:
+		ret vexpr_continues(as_binary(node).left) && vexpr_continues(as_binary(node).right)
 	if kind == NODE_CONVERT:
 		ret vexpr_continues(as_unary(node).value)
 	if kind == NODE_FIELD:

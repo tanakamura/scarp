@@ -693,6 +693,13 @@ pub F value_flow_step(mem: *Arena, f: *ValueFlow, i: Instruction, v: *Values):
 	if (op == VM_CMP || op == VM_TEST || op == VM_UCOMISD || op == VM_UCOMISS || op == VM_PUSH || op == VM_RET || op == VM_UD2 ||
 			op == VM_LABEL || op == VM_FLD || op == VM_FILD || op == VM_FLDCW || op == VM_FUCOMIP || op == VM_FADD || op == VM_FSUB ||
 			op == VM_FRNDINT || op == VM_FNCLEX):
+	elif op == VM_INSN:
+		let wi: isize = 0
+		while wi < i.insn.writes.len:
+			values_kill(v, Location{register: i.insn.writes.data[wi], memory: false, offset: 0, width: 0})
+			wi = wi + 1
+		if i.insn.effect:
+			value_flow_store_through_pointer(f, v)
 	elif op == VM_CQO:
 		values_kill(v, Location{register: VM_REG_RDX, memory: false, offset: 0, width: 0})
 	elif op == VM_DIV || op == VM_IDIV || op == VM_MULW || op == VM_IMULW:
@@ -843,7 +850,7 @@ pub F node_children(mem: *Arena, n: *Node) -> Vec[*Node]:
 	let out = node_vec_new(mem)
 	let kind = n.kind
 	let list: *Vec[*Node] = null
-	if kind == NODE_BINARY:
+	if kind == NODE_BINARY || kind == NODE_MMIO:
 		node_push_child(&out, as_binary(n).left)
 		node_push_child(&out, as_binary(n).right)
 	elif kind == NODE_SET:

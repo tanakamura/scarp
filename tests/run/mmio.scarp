@@ -1,0 +1,48 @@
+unit main
+
+# mmio_read and mmio_write of each width, on memory of the program's own.
+
+F printf(format: *const char, ...) -> i32 extern "printf"
+
+R Registers:
+	a: u8
+	b: i8
+	c: u16
+	d: i16
+	e: u32
+	f: i32
+	g: u64
+	h: f32
+	i: f64
+	next: *Registers
+
+F count(r: *Registers) -> *Registers:
+	mmio_write(&r.e, cvt(u32, mmio_read(&r.e) + 1))
+	ret r
+
+F first(p: *const u64) -> u64:
+	ret mmio_read(p)
+
+F main() -> i32 export "main":
+	let r = zero(Registers)
+	mmio_write(&r.a, 200)
+	mmio_write(&r.b, -100)
+	mmio_write(&r.c, 60000)
+	mmio_write(&r.d, -30000)
+	mmio_write(&r.f, -2000000000)
+	mmio_write(&r.g, 18446744073709551615)
+	mmio_write(&r.h, 1.5)
+	mmio_write(&r.i, -2.25)
+	mmio_write(&r.next, &r)
+	printf("%d %d %d %d\n\0".data, cvt(i32, mmio_read(&r.a)), cvt(i32, mmio_read(&r.b)), cvt(i32, mmio_read(&r.c)), cvt(i32, mmio_read(&r.d)))
+	printf("%d %llx %d\n\0".data, mmio_read(&r.f), first(&r.g), cvt(i32, cvt(f64, mmio_read(&r.h)) * 100.0 + mmio_read(&r.i) * 4.0, rtz))
+	# The pointer is computed once, and an ordinary access around it sees its write.
+	r.e = 7
+	mmio_write(&count(mmio_read(&r.next)).c, 9)
+	mmio_read(&r.e)
+	printf("%u %u\n\0".data, r.e, cvt(u32, r.c))
+	# A variable whose address goes to them is in memory.
+	let x: u32 = 5
+	mmio_write(&x, 6)
+	printf("%u %u\n\0".data, x, mmio_read(&x))
+	ret 0

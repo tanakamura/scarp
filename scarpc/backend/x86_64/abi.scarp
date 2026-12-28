@@ -68,6 +68,9 @@ pub F vabi_memory(qualified_ty: *Type, offset_value: isize) -> bool:
 	let ty = unqualified(qualified_ty)
 	let size = ty.size
 	let alignment = ty.alignment
+	if vector_kind(ty.kind):
+		# In a register by itself; an aggregate with one in it goes by memory.
+		ret false
 	if size > 16 || alignment == 0:
 		ret true
 	if offset_value % alignment != 0:
@@ -78,13 +81,13 @@ pub F vabi_memory(qualified_ty: *Type, offset_value: isize) -> bool:
 		while i < ty.record_fields.len:
 			let field = ty.record_fields.data[i]
 			i = i + 1
-			if vabi_memory(field.typ, offset_value + field.offset):
+			if vector_kind(unqualified(field.typ).kind) || vabi_memory(field.typ, offset_value + field.offset):
 				ret true
 	if kind == TYPE_ARRAY:
 		let element = unqualified(ty.target)
 		let ai: isize = 0
 		while ai < ty.field_count:
-			if vabi_memory(element, offset_value + ai * element.size):
+			if vector_kind(element.kind) || vabi_memory(element, offset_value + ai * element.size):
 				ret true
 			ai = ai + 1
 	ret false
@@ -103,6 +106,9 @@ pub F x86_piece(pieces: *Vec[AbiPiece], ty: *Type, index: isize, reg: isize):
 # xmm0 then xmm1 for the SSE ones.
 pub F x86_results(mem: *Arena, result: *Type, pieces: *Vec[AbiPiece]):
 	let classes = vabi_values(mem, (result.size + 7) / 8)
+	if vector_kind(result.kind):
+		x86_piece(pieces, result, 0, LREG_XMM)
+		ret
 	vclassify(result, &classes, 0)
 	let gp: isize = 0
 	let fp: isize = 0
@@ -149,7 +155,13 @@ pub F x86_abi(mem: *Arena, qualified_ft: *Type) -> *AbiPlan:
 		let use_stack = vabi_memory(ty, 0)
 		let need_gp: isize = 0
 		let need_fp: isize = 0
-		if !use_stack:
+		if vector_kind(ty.kind):
+			# One register, as an eightbyte of the class.
+			classes.len = 1
+			vabi_value_set(&classes, 0, VABI_CLASS_SSE)
+			need_fp = 1
+			use_stack = fp + need_fp > 8
+		elif !use_stack:
 			vclassify(ty, &classes, 0)
 			let ci: isize = 0
 			while ci < classes.len:
@@ -161,6 +173,9 @@ pub F x86_abi(mem: *Arena, qualified_ft: *Type) -> *AbiPlan:
 			use_stack = gp + need_gp > 6 || fp + need_fp > 8
 		if use_stack:
 			let argument_alignment = inline imax(ty.alignment, 8)
+			if vector_kind(ty.kind):
+				# As the C ABI has __m128 and __m256.
+				argument_alignment = ty.size
 			stack_alignment = inline imax(stack_alignment, argument_alignment)
 			stack_bytes = inline alignTo(stack_bytes, argument_alignment)
 			location.place = ABI_STACK

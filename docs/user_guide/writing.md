@@ -352,6 +352,8 @@ F consumer() -> i64:
   - `...` は extern の `F` と `fn(...)` 型にだけ書ける。
 - C の struct・union は `R`・`U` で同じ field を同じ順に書けば、同じ配置で値渡しもできる。ヘッダから生成するには `tools/c2scarp` を使う。
 - union の field は整数・浮動小数・pointer と、それだけでできた配列・record・union。`U{f: e}` は f 以外の byte を 0 にする。
+- 機械語命令は `F ... insn "符号化"`、`sqrt`・`popcount` などは `intrinsic` で宣言する（[機械語命令](../language_v2/machine.md)）。SIMD の型は `f32x8` など（[ベクトル](../language_v2/vectors.md)）。
+- デバイスのレジスタは `mmio_read(p)`・`mmio_write(p, x)` で読み書きする（[MMIO](../language_v2/mmio.md)）。数値のアドレスは `ptrcast(*T, n)` でポインタにする。
 - `malloc` の結果は `ptrcast(*u8, malloc(n))` のように型を付ける。
 - 実行時の出力関数（`scarp_print_i64`・`scarp_print_u64`・`scarp_print_char`・`scarp_newline`・`scarp_exit`）は
   `runtime/scarp_rt.scarp` にある。使うときは extern で宣言し、runtime と一緒に link する（[ビルドと実行](building.md)）。

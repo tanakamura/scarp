@@ -49,6 +49,8 @@ pub F ir_type_kind(pointer: isize, qualified: *Type) -> isize:
 		ret IK_F32
 	if k == TYPE_PTR || k == TYPE_VIEW || k == TYPE_FUNCTION:
 		ret pointer
+	if vector_kind(k):
+		ret k
 	ret 0
 
 pub F ig_kind(g: *IrGen, qualified: *Type) -> isize:
@@ -263,15 +265,24 @@ pub R Piece:
 
 # ig_pieces lists the pieces of the aggregate type ty from offset at. Where the target asks for it (leaf_copies) they
 # are its fields and elements, as the code reads and writes them one by one: a slot that is only copied and accessed so
-# becomes values (ssa_promote). Otherwise, and for what has no one shape (a union, the data of an enum, a long array),
+# becomes values (ssa_promote). So are those of a small tuple, as an instruction gives. Otherwise, and for what has no one shape (a union, the data of an enum, a long array),
 # they are the widest pieces that fit.
 pub F ig_pieces(g: *IrGen, ty: *Type) -> Vec[Piece]:
 	let out: Vec[Piece] = vec_new(g.f.arena, cvt(isize, sizeof(Piece)))
-	if g.f.target.leaf_copies:
+	if g.f.target.leaf_copies || (ty.is_tuple && ty.record_fields.len <= 4 && ty.size <= 32 && !ig_holds_vector(ty)):
 		ig_leaf_pieces(g, &out, ty, 0)
 	else:
 		ig_even_pieces(&out, 0, ty.size, 8)
 	ret out
+
+# ig_holds_vector reports a vector among the fields of the record ty.
+pub F ig_holds_vector(ty: *Type) -> bool:
+	let i: isize = 0
+	while i < ty.record_fields.len:
+		if vector_kind(unqualified(ty.record_fields.data[i].typ).kind):
+			ret true
+		i = i + 1
+	ret false
 
 pub F ig_even_pieces(out: *Vec[Piece], from: isize, size: isize, widest: isize):
 	let at: isize = 0
@@ -343,6 +354,10 @@ pub F ig_copy(g: *IrGen, dst: *IrValue, src: *IrValue, qualified: *Type):
 	ret
 
 pub F ig_piece_kind(w: isize) -> isize:
+	if w == 32:
+		ret TYPE_VECTOR + 32 + IK_U8
+	if w == 16:
+		ret TYPE_VECTOR + IK_U8
 	if w == 8:
 		ret IK_U64
 	if w == 4:
@@ -560,13 +575,25 @@ pub F ig_expr_inner(g: *IrGen, n: *Node) -> *IrValue:
 	if kind == NODE_ADDRESS:
 		ret ig_place(g, as_unary(n).value)
 	if kind == NODE_CAST:
-		ret ig_observe(g, as_unary(n).value)
+		let pointer = ig_observe(g, as_unary(n).value)
+		if pointer.kind != IK_PTR:
+			ret ig_op1(g, IR_EXT, IK_PTR, pointer)
+		ret pointer
 	if kind == NODE_SUPPRESS_VIEW:
 		ret ig_expr(g, as_unary(n).value)
 	if kind == NODE_EXTERNAL:
 		ret ig_place(g, n)
 	if kind == NODE_FUNCTION_ADDRESS:
 		ret ig_sym_addr(g, ig_function_symbol(g, as_function(n).function))
+	if kind == NODE_MMIO:
+		let access = as_binary(n)
+		let place = ig_observe(g, access.left)
+		let accessed = ig_kind(g, access.operand_type)
+		if access.right == null:
+			ret ig_op1(g, IR_MMIO_READ, accessed, place)
+		let written = ig_op2(g, IR_MMIO_WRITE, IK_VOID, place, ig_observe(g, access.right))
+		written.aux2 = ik_width(accessed)
+		ret written
 	if kind == NODE_OFFSET:
 		let base = ig_observe(g, as_index(n).base)
 		let index = ig_observe(g, as_index(n).index)
@@ -600,6 +627,8 @@ pub F ig_expr_inner(g: *IrGen, n: *Node) -> *IrValue:
 		ig_store(g, t, 0, ig_const(g, g.f.word, cvt(u64, token.data.len)), word)
 		ig_store(g, t, word, ig_sym_addr(g, ig_string_symbol(g, as_string(n).label)), word)
 		ret t
+	if kind == NODE_ZERO && vector_kind(ty.kind):
+		ret ig_emit(g, IR_CONST, ty.kind)
 	if kind == NODE_RECORD || kind == NODE_ZERO:
 		let t = ig_temp(g, ty)
 		if kind == NODE_ZERO || !vapacked_record(ty):
@@ -917,6 +946,15 @@ pub F ig_operation(g: *IrGen, n: *Node) -> *IrValue:
 	let b: *IrValue = null
 	if x.right != null:
 		b = ig_observe(g, x.right)
+	if vector_kind(k):
+		if op != OP_SHL && op != OP_SHR:
+			let made = ig_op2(g, IR_VECTOR, k, a, b)
+			made.aux = cvt(i64, op)
+			ret made
+		let shifted = ig_op1(g, IR_VECTOR, k, a)
+		shifted.aux = cvt(i64, op)
+		shifted.aux2 = cvt(isize, as_literal(vconstant_node(x.right)).bits)
+		ret shifted
 	if ik_float(k):
 		# SPEC-float-operators: + - * / and negation; the comparisons are ordered ones but for !=.
 		if op == OP_ADD:
@@ -992,6 +1030,10 @@ pub F ig_call(g: *IrGen, n: *Node) -> *IrValue:
 # address of an object nothing else reads before the call returns), else to a temporary of its own.
 pub F ig_call_into(g: *IrGen, n: *Node, into: *IrValue) -> *IrValue:
 	let c = as_call(n)
+	if n.flags == 0 && c.function.intrinsic != 0:
+		ret ig_intrinsic(g, c)
+	if n.flags == 0 && c.function.insn != null && c.function.usable:
+		ret ig_insn(g, n, into)
 	let ft = unqualified(c.function_type)
 	let plan = ig_plan(g, ft)
 	let result = unqualified(n.type_ref)
@@ -1079,6 +1121,131 @@ pub F ig_call_into(g: *IrGen, n: *Node, into: *IrValue) -> *IrValue:
 		ig_abi_store(g, t, plan.results.data[ci], chunks.data[ci])
 		ci = ci + 1
 	ret t
+
+# ig_argument is the value of the argument i of the call c of a machine operation, a scalar.
+pub F ig_argument(g: *IrGen, c: *NCall, i: isize) -> *IrValue:
+	ret ig_copy_observed(g, c.arguments.data[i], unqualified(unqualified(c.function_type).parameters.data[i]))
+
+# ig_insn makes the call n of an F with insn that instruction. The results of one with several go to a temporary, or
+# to into when it is given.
+pub F ig_insn(g: *IrGen, n: *Node, into: *IrValue) -> *IrValue:
+	let c = as_call(n)
+	let result = unqualified(n.type_ref)
+	let args: Vec[*IrValue] = vec_new(g.f.arena, cvt(isize, sizeof(*IrValue)))
+	let i: isize = 0
+	while i < c.arguments.len:
+		let value = ig_argument(g, c, i)
+		vec_push(&args, &value)
+		i = i + 1
+	let several = ig_aggregate(result)
+	let kind = IK_VOID
+	if !several && result.kind != TYPE_VOID:
+		kind = ig_kind(g, result)
+	let v = ig_emit(g, IR_INSN, kind)
+	v.args = args
+	v.sym = ig_function_symbol(g, c.function)
+	v.aux = cvt(i64, c.function.id)
+	if c.function.effect:
+		v.aux2 = 1
+	if !several:
+		ret v
+	let parts: Vec[*IrValue] = vec_new(g.f.arena, cvt(isize, sizeof(*IrValue)))
+	i = 0
+	while i < result.record_fields.len:
+		let part = ig_op1(g, IR_INSN_RESULT, ig_kind(g, (result.record_fields.data[i]).typ), v)
+		part.aux = cvt(i64, i)
+		vec_push(&parts, &part)
+		i = i + 1
+	let held = into
+	if held == null:
+		held = ig_temp(g, result)
+	i = 0
+	while i < parts.len:
+		let field = result.record_fields.data[i]
+		ig_store(g, held, field.offset, parts.data[i], ik_width((parts.data[i]).kind))
+		i = i + 1
+	ret held
+
+# ig_intrinsic makes the call c of an intrinsic: the operation, or what gives the same on a target without it.
+pub F ig_intrinsic(g: *IrGen, c: *NCall) -> *IrValue:
+	let op = c.function.intrinsic
+	let x = ig_argument(g, c, 0)
+	let k = x.kind
+	if op == INTRINSIC_SQRT:
+		ret ig_op1(g, IR_SQRT, k, x)
+	if op == INTRINSIC_SPLAT:
+		ret ig_op1(g, IR_SPLAT, ig_kind(g, unqualified(c.function_type).result), x)
+	if op == INTRINSIC_BITS:
+		let to = ig_kind(g, unqualified(c.function_type).result)
+		if ik_xmm(k) || ik_xmm(to):
+			ret ig_op1(g, IR_BITCAST, to, x)
+		ret ig_op1(g, IR_EXT, to, x)
+	if op == INTRINSIC_MULHI:
+		ret ig_mulhi(g, k, x, ig_argument(g, c, 1))
+	if op == INTRINSIC_BSWAP:
+		if g.f.target.insns:
+			ret ig_op1(g, IR_BSWAP, k, x)
+		# Halves, then quarters, and so on down to bytes change places.
+		let width = cvt(u64, ik_width(k)) * 8
+		let shift = width / 2
+		let masks = []u64{4294967295, 281470681808895, 71777214294589695}
+		let m: usize = 0
+		if width == 32:
+			m = 1
+		while shift >= 8:
+			let mask = ig_const(g, k, masks[m])
+			m = m + 1
+			let count = ig_const(g, k, shift)
+			let high = ig_op2(g, IR_AND, k, ig_op2(g, IR_SHR, k, x, count), mask)
+			x = ig_op2(g, IR_OR, k, ig_op2(g, IR_SHL, k, ig_op2(g, IR_AND, k, x, mask), count), high)
+			shift = shift / 2
+		ret x
+	if op == INTRINSIC_POPCOUNT && g.f.target.insns && !target_has(g.program.lasting, g.f.target, "popcnt"):
+		# The ones of each 2 bits, of each 4, of each byte, then their sum in the top byte.
+		let w = IK_U64
+		if k != w:
+			x = ig_op1(g, IR_EXT, w, x)
+		let odd = ig_op2(g, IR_AND, w, ig_op2(g, IR_SHR, w, x, ig_const(g, w, 1)), ig_const(g, w, 6148914691236517205))
+		x = ig_op2(g, IR_SUB, w, x, odd)
+		let twos = ig_const(g, w, 3689348814741910323)
+		x = ig_op2(g, IR_ADD, w, ig_op2(g, IR_AND, w, x, twos), ig_op2(g, IR_AND, w, ig_op2(g, IR_SHR, w, x, ig_const(g, w, 2)), twos))
+		x = ig_op2(g, IR_AND, w, ig_op2(g, IR_ADD, w, x, ig_op2(g, IR_SHR, w, x, ig_const(g, w, 4))), ig_const(g, w, 1085102592571150095))
+		x = ig_op2(g, IR_SHR, w, ig_op2(g, IR_MUL, w, x, ig_const(g, w, 72340172838076673)), ig_const(g, w, 56))
+		ret ig_op1(g, IR_EXT, IK_U32, x)
+	let count = IR_CLZ
+	if op == INTRINSIC_CTZ:
+		count = IR_CTZ
+	if op == INTRINSIC_POPCOUNT:
+		count = IR_POPCNT
+	let v = ig_op1(g, count, IK_U32, x)
+	v.aux = cvt(i64, ik_width(k) * 8)
+	ret v
+
+# ig_mulhi is the high half of the 128-bit product of x and y, of kind k (u64 or i64).
+pub F ig_mulhi(g: *IrGen, k: isize, x: *IrValue, y: *IrValue) -> *IrValue:
+	if g.f.target.mul_high:
+		if ik_signed(k):
+			ret ig_op2(g, IR_MULHS, k, x, y)
+		ret ig_op2(g, IR_MULHU, k, x, y)
+	# By halves: the products of the halves, and the carry out of the middle ones.
+	let w = IK_U64
+	let low = ig_const(g, w, 4294967295)
+	let half = ig_const(g, w, 32)
+	let x0 = ig_op2(g, IR_AND, w, x, low)
+	let x1 = ig_op2(g, IR_SHR, w, x, half)
+	let y0 = ig_op2(g, IR_AND, w, y, low)
+	let y1 = ig_op2(g, IR_SHR, w, y, half)
+	let middle = ig_op2(g, IR_ADD, w, ig_op2(g, IR_MUL, w, x1, y0), ig_op2(g, IR_SHR, w, ig_op2(g, IR_MUL, w, x0, y0), half))
+	let other = ig_op2(g, IR_ADD, w, ig_op2(g, IR_MUL, w, x0, y1), ig_op2(g, IR_AND, w, middle, low))
+	let high = ig_op2(g, IR_ADD, w, ig_op2(g, IR_MUL, w, x1, y1), ig_op2(g, IR_SHR, w, middle, half))
+	high = ig_op2(g, IR_ADD, w, high, ig_op2(g, IR_SHR, w, other, half))
+	if ik_signed(k):
+		# A negative side counts 2^64 too much of the other one.
+		let sign = ig_const(g, w, 63)
+		high = ig_op2(g, IR_SUB, w, high, ig_op2(g, IR_AND, w, ig_op2(g, IR_SAR, k, x, sign), y))
+		high = ig_op2(g, IR_SUB, w, high, ig_op2(g, IR_AND, w, ig_op2(g, IR_SAR, k, y, sign), x))
+		ret ig_op1(g, IR_EXT, k, high)
+	ret high
 
 # ig_call_operand adds an operand to the call v (IrCall): value, declared as kind, in register reg or on the stack.
 pub F ig_call_operand(v: *IrValue, value: *IrValue, kind: isize, reg: isize, stack: isize, size: isize):

@@ -69,6 +69,7 @@ use base::vec_push
 use target::target_default
 use target::target_find
 use target::target_names
+use target::target_set_features
 use ast::Diagnostic
 use ast::VSource
 use check::VProgram

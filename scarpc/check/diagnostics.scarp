@@ -31,6 +31,18 @@ pub F vd_type(output: *Buf, ty: *Type):
 	if kind == TYPE_F32:
 		buf_str(output, "f32")
 		ret
+	if vector_kind(kind):
+		let element = vector_element(kind)
+		if element == TYPE_F32 || element == TYPE_F64:
+			buf_byte(output, 102)
+		elif element % 2 == 0:
+			buf_byte(output, 105)
+		else:
+			buf_byte(output, 117)
+		buf_int(output, cvt(i64, element_width(element) * 8))
+		buf_byte(output, 120)
+		buf_int(output, cvt(i64, vector_bytes(kind) / element_width(element)))
+		ret
 	if kind == TYPE_RECORD && ty.is_tuple:
 		buf_byte(output, 40)
 		let f: isize = 0

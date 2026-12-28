@@ -356,6 +356,22 @@ pub F vindex_operand(fc: *VCheckContext, e: AstExpr, pointer: bool, out: **Node)
 		ret w1
 	ret vwiden(fc, widened, vprim(context, usize_kind(context.target)), target, token, out)
 
+# vaddress_literal makes an integer literal, the operand of a ptrcast, a usize; out is null for any other operand.
+pub F vaddress_literal(fc: *VCheckContext, e: AstExpr, token: *Token, out: **Node) -> Err:
+	let context = fc.program
+	*out = null
+	let v = zero(I128)
+	let is_const = false
+	let err = vconst_int(fc, e, &v, &is_const)
+	if err_is(err) || !is_const:
+		ret err
+	if v.hi != 0 || (context.target.pointer_size == 4 && v.lo > 4294967295):
+		ret vf_fail(context, token, 501, "an address is a usize, which this literal does not fit [V2-pointer-address]")
+	let node = vnode_struct(fc, NODE_LITERAL, vprim(context, usize_kind(context.target)), token)
+	as_literal(node).bits = v.lo
+	*out = node
+	ret err_none()
+
 # vcheck_cvt converts between numeric types; the source type is the operand's.
 # SPEC-expression-integers, SPEC-float-conversions.
 pub F vcheck_cvt(fc: *VCheckContext, e: *Cvt, out: **Node) -> Err:
@@ -667,6 +683,18 @@ pub F vcheck_binary(fc: *VCheckContext, e: *Binary, out: **Node) -> Err:
 			ret e2
 	let lk = lt.kind
 	let rk = rt.kind
+	if vector_kind(lk) || vector_kind(rk):
+		let ve = vvector_operation(context, token, op, lt, rt, right)
+		if err_is(ve):
+			*out = null
+			ret ve
+		let vnode = vnode_struct(fc, NODE_BINARY, lt, token)
+		as_binary(vnode).operator = op
+		as_binary(vnode).operand_type = lt
+		as_binary(vnode).left = left
+		as_binary(vnode).right = right
+		*out = vnode
+		ret err_none()
 	if vinteger_kind(lk) && vinteger_kind(rk):
 		if shift:
 			if signedp(rk):
@@ -736,6 +764,45 @@ pub F vcheck_binary(fc: *VCheckContext, e: *Binary, out: **Node) -> Err:
 	as_binary(node5).left = left
 	as_binary(node5).right = right
 	*out = node5
+	ret err_none()
+
+# vconstant_node is the literal n is, or the view of one; null for another expression.
+pub F vconstant_node(n: *Node) -> *Node:
+	let value = n
+	if value.kind == NODE_AUTOVIEW || value.kind == NODE_CONVERT:
+		value = as_unary(value).value
+	if value.kind == NODE_AUTOVIEW:
+		value = as_unary(value).value
+	if value.kind != NODE_LITERAL:
+		ret null
+	ret value
+
+# vvector_operation checks the operator op of vectors: one the processor has an instruction for, element by element.
+pub F vvector_operation(context: *VProgram, token: *Token, op: isize, lt: *Type, rt: *Type, right: *Node) -> Err:
+	let mem = context.lasting
+	let element = vector_element(lt.kind)
+	let width = element_width(element)
+	let float = vfloat_type(element)
+	if op == OP_SHL || op == OP_SHR:
+		if !vector_kind(lt.kind):
+			ret vd_constraint(context, token, "integer type", rt, "V2-vector")
+		let count = vconstant_node(right)
+		if count == null || as_literal(count).bits >= cvt(u64, width * 8):
+			ret vf_fail(context, token, 501, "a vector is shifted by a constant less than the bits of an element [V2-vector]")
+		if float || width == 1 || (op == OP_SHR && element == TYPE_I64):
+			ret vf_fail(context, token, 501, str_cat3(mem, "there is no instruction for this shift of ", vd_type_name(mem, lt), " [V2-vector]"))
+		ret err_none()
+	if lt.kind != rt.kind:
+		ret vd_mismatch(context, token, lt, rt)
+	let ok = op == OP_ADD || op == OP_SUB
+	if float:
+		ok = ok || op == OP_MUL || op == OP_DIV
+	else:
+		ok = ok || op == OP_AND || op == OP_OR || op == OP_XOR || (op == OP_MUL && (width == 2 || width == 4))
+	if !ok:
+		ret vf_fail(context, token, 501, str_cat3(mem, "there is no such operator of ", vd_type_name(mem, lt), "; an F with insn may give the instruction [V2-vector]"))
+	if op == OP_MUL && !float && width == 4 && !target_has(mem, context.target, "sse4.1"):
+		ret vf_fail(context, token, 501, str_cat3(mem, "* of ", vd_type_name(mem, lt), " needs sse4.1, which the target does not have; compile with --features [V2-vector]"))
 	ret err_none()
 
 # vexpect_node checks a viewed result against the type its position requires.

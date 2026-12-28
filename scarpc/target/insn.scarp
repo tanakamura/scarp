@@ -1,0 +1,290 @@
+unit
+
+# The notation of one machine instruction, as F name(...) -> R insn "..." writes it (docs/language_v2/machine.md):
+# where each operand goes, then the encoding as the processor's manual has it. The compiler has no table of
+# instructions: this is all it knows of one.
+#
+#     operands ":" encoding
+#
+# The operands are the results, then the parameters: letters (rvm), or names between commas (rax,r,m64). One place
+# named by a result and a parameter is one register that the instruction reads and writes.
+
+# The places of an operand: ModRM.reg, ModRM.rm (a register, or memory of width bytes when it is not 0), VEX.vvvv, the
+# immediate byte, a register of the instruction's own, and the memory a pointer operand points at (ModRM.rm).
+pub C INSN_REG: isize = 1
+pub C INSN_RM: isize = 2
+pub C INSN_VEX: isize = 3
+pub C INSN_IMM: isize = 4
+pub C INSN_FIXED: isize = 5
+pub C INSN_MEM: isize = 6
+
+# The number of xmm0 among the registers of INSN_FIXED; the general ones are 0 (rax) to 15.
+pub C INSN_XMM: isize = 32
+
+pub R InsnOperand:
+	place: isize
+	reg: isize
+	width: isize
+
+# Insn is an instruction. prefixes are the legacy prefixes, opcode the bytes after them and REX. With vex set, pp and
+# map are those of the VEX prefix, and long its L bit. digit is ModRM.reg of /0 to /7, -1 for /r or no ModRM. clobbers
+# are the registers it writes that are no operands. bytes tells that an operand is of one byte, whose register may take
+# a REX prefix to name (spl to dil).
+pub R Insn:
+	operands: Vec[InsnOperand]
+	prefixes: Str
+	opcode: Str
+	wide: bool
+	vex: bool
+	pp: isize
+	map: isize
+	long: bool
+	modrm: bool
+	digit: isize
+	imm: bool
+	bytes: bool
+	clobbers: Vec[isize]
+
+pub F insn_lower(mem: *Arena, s: Str) -> Str:
+	let b = buf_new(mem)
+	let i: usize = 0
+	while i < s.len:
+		let c = cvt(u8, s[i])
+		i = i + 1
+		if c >= 65 && c <= 90:
+			c = cvt(u8, c + 32)
+		if c == 9:
+			c = 32
+		buf_byte(&b, c)
+	ret buf_text(&b)
+
+# insn_register is the number of the register named s, or -1.
+pub F insn_register(s: Str) -> isize:
+	let names = []Str{"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"}
+	let i: usize = 0
+	while i < names.len:
+		if str_eq(names[i], s):
+			ret cvt(isize, i)
+		i = i + 1
+	if str_has_prefix(s, "xmm"):
+		let n = insn_number(str_from(s, 3))
+		if n >= 0 && n < 16:
+			ret INSN_XMM + n
+	ret -1
+
+# insn_number reads the decimal number s, or gives -1.
+pub F insn_number(s: Str) -> isize:
+	if s.len == 0 || s.len > 4:
+		ret -1
+	let n: isize = 0
+	let i: usize = 0
+	while i < s.len:
+		let c = cvt(isize, s[i])
+		i = i + 1
+		if c < 48 || c > 57:
+			ret -1
+		n = n * 10 + c - 48
+	ret n
+
+# insn_hex reads a byte of two hexadecimal digits, or gives -1.
+pub F insn_hex(s: Str) -> isize:
+	if s.len != 2:
+		ret -1
+	let n: isize = 0
+	let i: usize = 0
+	while i < 2:
+		let c = cvt(isize, s[i])
+		i = i + 1
+		if c >= 48 && c <= 57:
+			n = n * 16 + c - 48
+		elif c >= 97 && c <= 102:
+			n = n * 16 + c - 87
+		else:
+			ret -1
+	ret n
+
+pub F insn_place(s: Str, out: *InsnOperand) -> bool:
+	*out = InsnOperand{place: 0, reg: 0, width: 0}
+	if str_eq(s, "r"):
+		out.place = INSN_REG
+	elif str_eq(s, "m"):
+		out.place = INSN_RM
+	elif str_eq(s, "v"):
+		out.place = INSN_VEX
+	elif str_eq(s, "i"):
+		out.place = INSN_IMM
+	elif str_eq(s, "mem"):
+		out.place = INSN_MEM
+	elif str_eq(s, "m32") || str_eq(s, "m64") || str_eq(s, "m128") || str_eq(s, "m256"):
+		out.place = INSN_RM
+		out.width = insn_number(str_from(s, 1)) / 8
+	else:
+		out.place = INSN_FIXED
+		out.reg = insn_register(s)
+		# The stack and frame pointers are the compiler's.
+		ret out.reg >= 0 && out.reg != 4 && out.reg != 5
+	ret true
+
+# insn_operands reads the operands' part; it returns what is wrong with it, or nothing.
+pub F insn_operands(mem: *Arena, x: *Insn, text: Str) -> Str:
+	if text.len == 0:
+		ret ""
+	let o = InsnOperand{place: 0, reg: 0, width: 0}
+	if str_index_byte(text, 44) >= 0 || insn_place(text, &o):
+		let names = str_split(mem, text, ",")
+		let i: isize = 0
+		while i < names.len:
+			let name = str_trim_space(names.data[i])
+			i = i + 1
+			if !insn_place(name, &o):
+				ret str_cat3(mem, "no operand is called '", name, "' (r, v, m, m32, m64, m128, m256, i, mem or a register but rsp and rbp)")
+			vec_push(&x.operands, &o)
+		ret ""
+	let i: isize = 0
+	while i < slen(text):
+		if !insn_place(str_sub(text, i, i + 1), &o):
+			ret str_cat3(mem, "no operand is called '", str_sub(text, i, i + 1), "' (letters r, v, m and i, or names between commas)")
+		vec_push(&x.operands, &o)
+		i = i + 1
+	ret ""
+
+# insn_vex reads vex.256.66.0f38.w1: the parts in any order, those that say nothing here (nds, wig, lz) skipped.
+pub F insn_vex(mem: *Arena, x: *Insn, word: Str) -> Str:
+	let parts = str_split(mem, word, ".")
+	x.vex = true
+	let i: isize = 1
+	while i < parts.len:
+		let p = parts.data[i]
+		i = i + 1
+		if str_eq(p, "66"):
+			x.pp = 1
+		elif str_eq(p, "f3"):
+			x.pp = 2
+		elif str_eq(p, "f2"):
+			x.pp = 3
+		elif str_eq(p, "0f"):
+			x.map = 1
+		elif str_eq(p, "0f38"):
+			x.map = 2
+		elif str_eq(p, "0f3a"):
+			x.map = 3
+		elif str_eq(p, "w1"):
+			x.wide = true
+		elif str_eq(p, "256") || str_eq(p, "l1"):
+			x.long = true
+		elif !(str_eq(p, "w0") || str_eq(p, "wig") || str_eq(p, "128") || str_eq(p, "l0") || str_eq(p, "lz") || str_eq(p, "lig") ||
+				str_eq(p, "np") || str_eq(p, "nds") || str_eq(p, "ndd") || str_eq(p, "dds")):
+			ret str_cat3(mem, "'", p, "' is no part of a VEX prefix")
+	if x.map == 0:
+		ret "a VEX prefix names its opcode map: 0f, 0f38 or 0f3a"
+	ret ""
+
+# insn_encoding reads the encoding's part.
+pub F insn_encoding(mem: *Arena, x: *Insn, text: Str) -> Str:
+	let prefixes = buf_new(mem)
+	let opcode = buf_new(mem)
+	let words = str_split(mem, text, " ")
+	let i: isize = 0
+	while i < words.len:
+		let w = words.data[i]
+		i = i + 1
+		if w.len == 0 || str_eq(w, "np"):
+			continue
+		let byte = insn_hex(w)
+		if byte >= 0:
+			if x.modrm || x.imm:
+				ret str_cat3(mem, "the opcode byte ", w, " stands after /r or ib")
+			let prefix = byte == 102 || byte == 240 || byte == 242 || byte == 243
+			if prefix && opcode.len == 0 && !x.vex && !x.wide:
+				buf_byte(&prefixes, cvt(u8, byte))
+			else:
+				buf_byte(&opcode, cvt(u8, byte))
+		elif str_eq(w, "rex.w"):
+			if x.vex || opcode.len != 0:
+				ret "rex.w stands right before the opcode"
+			x.wide = true
+		elif str_has_prefix(w, "vex."):
+			if x.vex || opcode.len != 0 || prefixes.len != 0:
+				ret "the VEX prefix comes first"
+			let e = insn_vex(mem, x, w)
+			if e.len != 0:
+				ret e
+		elif w.len == 2 && w[0] == 47:
+			if x.modrm:
+				ret "one of /r and /0 to /7"
+			x.modrm = true
+			if w[1] != 114:
+				x.digit = insn_number(str_from(w, 1))
+				if x.digit < 0 || x.digit > 7:
+					ret str_cat3(mem, "'", w, "' is none of /r and /0 to /7")
+		elif str_eq(w, "ib"):
+			x.imm = true
+		elif w[0] == 126:
+			let r = insn_register(str_from(w, 1))
+			if r < 0 || r == 4 || r == 5:
+				ret str_cat3(mem, "'", w, "' names no register it may write")
+			inline vec_push_isize(&x.clobbers, r)
+		else:
+			ret str_cat3(mem, "'", w, "' is no part of an encoding")
+	if opcode.len == 0:
+		ret "there is no opcode"
+	if x.vex && opcode.len != 1:
+		ret "the opcode after a VEX prefix is one byte"
+	x.prefixes = buf_text(&prefixes)
+	x.opcode = buf_text(&opcode)
+	ret ""
+
+# insn_count is the number of distinct operands at place.
+pub F insn_count(x: *Insn, place: isize) -> isize:
+	let n: isize = 0
+	let i: isize = 0
+	while i < x.operands.len:
+		if x.operands.data[i].place == place:
+			n = n + 1
+		i = i + 1
+	ret n
+
+# insn_read reads the notation text of an instruction with results results and parameters parameters into x; it
+# returns what is wrong with it, or nothing.
+pub F insn_read(mem: *Arena, text0: Str, results: isize, parameters: isize, x: *Insn) -> Str:
+	*x = Insn{operands: vec_new(mem, cvt(isize, sizeof(InsnOperand))), prefixes: "", opcode: "", wide: false, vex: false, pp: 0, map: 0,
+		long: false, modrm: false, digit: -1, imm: false, bytes: false, clobbers: vec_new(mem, cvt(isize, sizeof(isize)))}
+	let text = insn_lower(mem, text0)
+	let colon = str_index_byte(text, 58)
+	if colon < 0:
+		ret "the notation is operands, ':' and the encoding, as in \"rvm: vex.lz.f2.0f38.w1 f5 /r\""
+	let e = insn_operands(mem, x, str_trim_space(str_sub(text, 0, colon)))
+	if e.len == 0:
+		e = insn_encoding(mem, x, str_from(text, colon + 1))
+	if e.len != 0:
+		ret e
+	if x.operands.len != results + parameters:
+		ret str_cat3(mem, str_cat3(mem, "the notation has ", itoa(mem, cvt(i64, x.operands.len)), " operands, the function "), itoa(mem, cvt(i64, results + parameters)),
+			" (its results, then its parameters)")
+	let i: isize = 0
+	while i < x.operands.len:
+		let o = &x.operands.data[i]
+		let j: isize = 0
+		while j < i:
+			let p = &x.operands.data[j]
+			if p.place == o.place && p.reg == o.reg && !(j < results && i >= results):
+				ret "two results, or two parameters, have one place"
+			j = j + 1
+		if i < results && (o.place == INSN_IMM || o.place == INSN_MEM || o.width != 0):
+			ret "a result is in a register"
+		i = i + 1
+	let rm = insn_count(x, INSN_RM) != 0 || insn_count(x, INSN_MEM) != 0
+	let reg = insn_count(x, INSN_REG) != 0
+	if insn_count(x, INSN_RM) != 0 && insn_count(x, INSN_MEM) != 0:
+		ret "m and mem are one place"
+	if x.modrm != rm:
+		ret "an operand m or mem goes with /r or a digit"
+	if x.modrm && reg != (x.digit < 0):
+		ret "an operand r goes with /r, and none with a digit"
+	if !x.modrm && reg:
+		ret "an operand r goes with /r"
+	if insn_count(x, INSN_VEX) != 0 && !x.vex:
+		ret "an operand v goes with a VEX prefix"
+	if x.imm != (insn_count(x, INSN_IMM) != 0):
+		ret "an operand i goes with ib"
+	ret ""

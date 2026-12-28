@@ -1112,6 +1112,11 @@ pub F parse_attrs(p: *Parser) -> Vec[*AstAttr]:
 			c.bytes = cvt(isize, bits)
 			c.token = tok
 			vec_push(&result, &c)
+		elif p_is_word(p, "effect"):
+			let f = ptrcast(*AstAttr, arena_alloc(p.mem, sizeof(AstAttr)))
+			f.kind = ATTR_EFFECT
+			f.token = p_token(p, p_next(p))
+			vec_push(&result, &f)
 		elif p_is_word(p, "inline"):
 			let d = ptrcast(*AstAttr, arena_alloc(p.mem, sizeof(AstAttr)))
 			d.kind = ATTR_INLINE
@@ -1179,8 +1184,23 @@ pub F parse_function(p: *Parser, start: isize) -> AstDecl:
 	let attrs = parse_attrs(p)
 	if type_params.data != null && (p_is_word(p, "extern") || p_is_word(p, "export")):
 		p_fail(p, p_peek(p), 201, "a generic function has no C symbol [SPEC-types-generics]")
-	if p_is_word(p, "extern"):
-		let symbol = parse_linkage(p, "extern")
+	# insn, needs and intrinsic are words only here: elsewhere they are names.
+	let insn: *Token = null
+	let needs: *Token = null
+	let intrinsic: *Token = null
+	if p_is_word(p, "insn") || p_is_word(p, "intrinsic"):
+		if type_params.data != null:
+			p_fail(p, p_peek(p), 201, "a generic function is no machine instruction [V2-insn]")
+		if p_is_word(p, "intrinsic"):
+			intrinsic = parse_linkage(p, "intrinsic")
+		else:
+			insn = parse_linkage(p, "insn")
+			if p_is_word(p, "needs"):
+				needs = parse_linkage(p, "needs")
+	if p_is_word(p, "extern") || intrinsic != null || (insn != null && !p_is_op(p, ":")):
+		let symbol: *Token = null
+		if insn == null && intrinsic == null:
+			symbol = parse_linkage(p, "extern")
 		let tok = p_span(p, start, "F")
 		p_expect_newline(p, "an extern function, which has no body")
 		let ef = ptrcast(*ExternFunc, arena_alloc(p.mem, sizeof(ExternFunc)))
@@ -1190,6 +1210,9 @@ pub F parse_function(p: *Parser, start: isize) -> AstDecl:
 		ef.ret = ret_type
 		ef.attrs = attrs
 		ef.symbol = symbol
+		ef.insn = insn
+		ef.needs = needs
+		ef.intrinsic = intrinsic
 		ef.variadic = variadic
 		ret AstDecl::EXTERN_FUNC(ef)
 	if variadic:
@@ -1207,6 +1230,8 @@ pub F parse_function(p: *Parser, start: isize) -> AstDecl:
 	f.params = params
 	f.ret = ret_type
 	f.attrs = attrs
+	f.insn = insn
+	f.needs = needs
 	f.export = export
 	let head = p_span(p, start, "F")
 	f.head = head
