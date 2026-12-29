@@ -1,0 +1,306 @@
+unit
+
+# The instructions that the operators and the splat of vectors are made of. The compiler knows these few by number;
+# every other one is of the program, which writes it in the notation of target/insn.scarp.
+
+pub E VectorOp:
+	ADDPS
+	ADDPD
+	SUBPS
+	SUBPD
+	MULPS
+	MULPD
+	DIVPS
+	DIVPD
+	PADDB
+	PADDW
+	PADDD
+	PADDQ
+	PSUBB
+	PSUBW
+	PSUBD
+	PSUBQ
+	PMULLW
+	PMULLD
+	PAND
+	POR
+	PXOR
+	PSRLW
+	PSRLD
+	PSRLQ
+	PSRAW
+	PSRAD
+	PSLLW
+	PSLLD
+	PSLLQ
+	PSHUFLW
+	PSHUFD
+	PUNPCKLBW
+	BROADCASTB
+	BROADCASTW
+	BROADCASTD
+	BROADCASTQ
+
+# VectorForm is where the operands go. PAIR: ModRM.reg = its left operand with ModRM.rm. SHIFT: ModRM.rm shifted by the
+# immediate byte. ONE: ModRM.reg from ModRM.rm. ONE_IMM: that with an immediate byte. With a VEX prefix PAIR and SHIFT
+# name their result apart from the left operand.
+pub E VectorForm:
+	PAIR
+	SHIFT
+	ONE
+	ONE_IMM
+
+# VectorCode is the encoding of a VectorOp: pp and map count the prefixes and the opcode maps as Insn does, digit is
+# ModRM.reg of a SHIFT, -1 for the others. name is that of the instruction with a VEX prefix: without it, it has no v.
+pub R VectorCode:
+	name: Str
+	form: VectorForm
+	pp: isize
+	map: isize
+	opcode: isize
+	digit: isize
+
+pub F vector_code(op: VectorOp) -> VectorCode:
+	match op:
+		case VectorOp::ADDPS:
+			ret vector_pair("vaddps", 0, 1, 0x58)
+		case VectorOp::ADDPD:
+			ret vector_pair("vaddpd", 1, 1, 0x58)
+		case VectorOp::SUBPS:
+			ret vector_pair("vsubps", 0, 1, 0x5C)
+		case VectorOp::SUBPD:
+			ret vector_pair("vsubpd", 1, 1, 0x5C)
+		case VectorOp::MULPS:
+			ret vector_pair("vmulps", 0, 1, 0x59)
+		case VectorOp::MULPD:
+			ret vector_pair("vmulpd", 1, 1, 0x59)
+		case VectorOp::DIVPS:
+			ret vector_pair("vdivps", 0, 1, 0x5E)
+		case VectorOp::DIVPD:
+			ret vector_pair("vdivpd", 1, 1, 0x5E)
+		case VectorOp::PADDB:
+			ret vector_pair("vpaddb", 1, 1, 0xFC)
+		case VectorOp::PADDW:
+			ret vector_pair("vpaddw", 1, 1, 0xFD)
+		case VectorOp::PADDD:
+			ret vector_pair("vpaddd", 1, 1, 0xFE)
+		case VectorOp::PADDQ:
+			ret vector_pair("vpaddq", 1, 1, 0xD4)
+		case VectorOp::PSUBB:
+			ret vector_pair("vpsubb", 1, 1, 0xF8)
+		case VectorOp::PSUBW:
+			ret vector_pair("vpsubw", 1, 1, 0xF9)
+		case VectorOp::PSUBD:
+			ret vector_pair("vpsubd", 1, 1, 0xFA)
+		case VectorOp::PSUBQ:
+			ret vector_pair("vpsubq", 1, 1, 0xFB)
+		case VectorOp::PMULLW:
+			ret vector_pair("vpmullw", 1, 1, 0xD5)
+		case VectorOp::PMULLD:
+			ret vector_pair("vpmulld", 1, 2, 0x40)
+		case VectorOp::PAND:
+			ret vector_pair("vpand", 1, 1, 0xDB)
+		case VectorOp::POR:
+			ret vector_pair("vpor", 1, 1, 0xEB)
+		case VectorOp::PXOR:
+			ret vector_pair("vpxor", 1, 1, 0xEF)
+		case VectorOp::PSRLW:
+			ret vector_shift("vpsrlw", 0x71, 2)
+		case VectorOp::PSRLD:
+			ret vector_shift("vpsrld", 0x72, 2)
+		case VectorOp::PSRLQ:
+			ret vector_shift("vpsrlq", 0x73, 2)
+		case VectorOp::PSRAW:
+			ret vector_shift("vpsraw", 0x71, 4)
+		case VectorOp::PSRAD:
+			ret vector_shift("vpsrad", 0x72, 4)
+		case VectorOp::PSLLW:
+			ret vector_shift("vpsllw", 0x71, 6)
+		case VectorOp::PSLLD:
+			ret vector_shift("vpslld", 0x72, 6)
+		case VectorOp::PSLLQ:
+			ret vector_shift("vpsllq", 0x73, 6)
+		case VectorOp::PSHUFLW:
+			ret VectorCode{name: "vpshuflw", form: VectorForm::ONE_IMM, pp: 3, map: 1, opcode: 0x70, digit: -1}
+		case VectorOp::PSHUFD:
+			ret VectorCode{name: "vpshufd", form: VectorForm::ONE_IMM, pp: 1, map: 1, opcode: 0x70, digit: -1}
+		case VectorOp::PUNPCKLBW:
+			ret vector_pair("vpunpcklbw", 1, 1, 0x60)
+		case VectorOp::BROADCASTB:
+			ret vector_broadcast("vpbroadcastb", 0x78)
+		case VectorOp::BROADCASTW:
+			ret vector_broadcast("vpbroadcastw", 0x79)
+		case VectorOp::BROADCASTD:
+			ret vector_broadcast("vpbroadcastd", 0x58)
+		case VectorOp::BROADCASTQ:
+			ret vector_broadcast("vpbroadcastq", 0x59)
+
+F vector_pair(name: Str, pp: isize, map: isize, opcode: isize) -> VectorCode:
+	ret VectorCode{name: name, form: VectorForm::PAIR, pp: pp, map: map, opcode: opcode, digit: -1}
+
+F vector_shift(name: Str, opcode: isize, digit: isize) -> VectorCode:
+	ret VectorCode{name: name, form: VectorForm::SHIFT, pp: 1, map: 1, opcode: opcode, digit: digit}
+
+F vector_broadcast(name: Str, opcode: isize) -> VectorCode:
+	ret VectorCode{name: name, form: VectorForm::ONE, pp: 1, map: 2, opcode: opcode, digit: -1}
+
+# vector_insn is the encoding c as an Insn: with a VEX prefix, on 32 bytes if long, or with the legacy prefix and the
+# bytes of the opcode map.
+pub F vector_insn(mem: *Arena, c: *VectorCode, vex: bool, long: bool) -> *Insn:
+	let x = ptrcast(*Insn, arena_alloc(mem, sizeof(Insn)))
+	x.vex = vex
+	x.long = long
+	x.modrm = true
+	x.digit = c.digit
+	match c.form:
+		case VectorForm::SHIFT:
+			x.imm = true
+		case VectorForm::ONE_IMM:
+			x.imm = true
+		case VectorForm::PAIR:
+		case VectorForm::ONE:
+	let opcode = buf_new(mem)
+	if vex:
+		x.pp = c.pp
+		x.map = c.map
+	else:
+		let prefixes = []Str{"", "\x66", "\xf3", "\xf2"}
+		let maps = []Str{"", "\x0f", "\x0f\x38", "\x0f\x3a"}
+		x.prefixes = prefixes[cvt(usize, c.pp)]
+		buf_str(&opcode, maps[cvt(usize, c.map)])
+	buf_byte(&opcode, cvt(u8, c.opcode))
+	x.opcode = buf_text(&opcode)
+	ret x
+
+# isel_simd makes the instruction op: d from the registers a and, for a PAIR, b, with the immediate byte imm.
+pub F isel_simd(s: *ISel, op: VectorOp, vex: bool, long: bool, d: isize, a: isize, b: isize, imm: isize):
+	let ar = s.lf.arena
+	let c = vector_code(op)
+	let i = ptrcast(*LInsn, arena_alloc(ar, sizeof(LInsn)))
+	i.encoding = vector_insn(s.f.program.lasting, &c, vex, long)
+	i.text = c.name
+	if !vex:
+		i.text = str_from(c.name, 1)
+	i.uses = vec_new(ar, cvt(isize, sizeof(isize)))
+	i.defs = vec_new(ar, cvt(isize, sizeof(isize)))
+	i.imm = cvt(u64, imm)
+	match c.form:
+		case VectorForm::PAIR:
+			if vex:
+				isel_insn_operand(i, INSN_REG, lreg(ar, d, 8), LI_WRITES)
+				isel_insn_operand(i, INSN_VEX, lreg(ar, a, 8), LI_READS)
+			else:
+				isel_move(s, d, a)
+				isel_insn_operand(i, INSN_REG, lreg(ar, d, 8), LI_WRITES | LI_READS)
+			isel_insn_operand(i, INSN_RM, lreg(ar, b, 8), LI_READS)
+		case VectorForm::SHIFT:
+			if vex:
+				isel_insn_operand(i, INSN_VEX, lreg(ar, d, 8), LI_WRITES)
+				isel_insn_operand(i, INSN_RM, lreg(ar, a, 8), LI_READS)
+			else:
+				isel_move(s, d, a)
+				isel_insn_operand(i, INSN_RM, lreg(ar, d, 8), LI_WRITES | LI_READS)
+		case VectorForm::ONE:
+			isel_insn_operand(i, INSN_REG, lreg(ar, d, 8), LI_WRITES)
+			isel_insn_operand(i, INSN_RM, lreg(ar, a, 8), LI_READS)
+		case VectorForm::ONE_IMM:
+			isel_insn_operand(i, INSN_REG, lreg(ar, d, 8), LI_WRITES)
+			isel_insn_operand(i, INSN_RM, lreg(ar, a, 8), LI_READS)
+	let made = isel_emit(s, VM_INSN, null, null)
+	made.insn = i
+	ret
+
+# vector_place is the place of an element's width among the instructions for each: 0 for a byte to 3 for 8 of them.
+F vector_place(element: isize) -> usize:
+	let at: usize = 0
+	while cvt(isize, 1) << at < element_width(element):
+		at = at + 1
+	ret at
+
+# vector_op is the instruction of the operator op on elements of a kind. The checker lets only those by that have one
+# (vvector_operation).
+F vector_op(op: isize, element: isize) -> VectorOp:
+	let at = vector_place(element)
+	if ik_float(element):
+		let single = element == IK_F32
+		if op == OP_ADD && single:
+			ret VectorOp::ADDPS
+		if op == OP_ADD:
+			ret VectorOp::ADDPD
+		if op == OP_SUB && single:
+			ret VectorOp::SUBPS
+		if op == OP_SUB:
+			ret VectorOp::SUBPD
+		if op == OP_MUL && single:
+			ret VectorOp::MULPS
+		if op == OP_MUL:
+			ret VectorOp::MULPD
+		if op == OP_DIV && single:
+			ret VectorOp::DIVPS
+		if op == OP_DIV:
+			ret VectorOp::DIVPD
+	elif op == OP_ADD:
+		ret ([]VectorOp{VectorOp::PADDB, VectorOp::PADDW, VectorOp::PADDD, VectorOp::PADDQ})[at]
+	elif op == OP_SUB:
+		ret ([]VectorOp{VectorOp::PSUBB, VectorOp::PSUBW, VectorOp::PSUBD, VectorOp::PSUBQ})[at]
+	elif op == OP_AND:
+		ret VectorOp::PAND
+	elif op == OP_OR:
+		ret VectorOp::POR
+	elif op == OP_XOR:
+		ret VectorOp::PXOR
+	elif op == OP_MUL && at == 1:
+		ret VectorOp::PMULLW
+	elif op == OP_MUL && at == 2:
+		ret VectorOp::PMULLD
+	elif op == OP_SHL && at >= 1:
+		ret ([]VectorOp{VectorOp::PSLLW, VectorOp::PSLLD, VectorOp::PSLLQ})[at - 1]
+	elif op == OP_SHR && ik_signed(element) && at >= 1 && at <= 2:
+		ret ([]VectorOp{VectorOp::PSRAW, VectorOp::PSRAD})[at - 1]
+	elif op == OP_SHR && !ik_signed(element) && at >= 1:
+		ret ([]VectorOp{VectorOp::PSRLW, VectorOp::PSRLD, VectorOp::PSRLQ})[at - 1]
+	fatal("no instruction for an operator of vectors")
+	ret VectorOp::PXOR
+
+# isel_vector makes the operator of IR_VECTOR.
+pub F isel_vector(s: *ISel, v: *IrValue):
+	let op = cvt(isize, v.aux)
+	let long = s.lf.vex && vector_bytes(v.kind) == 32
+	let a = isel_reg(s, inline ir_arg(v, 0))
+	let b: isize = -1
+	let count: isize = 0
+	if op == OP_SHL || op == OP_SHR:
+		count = v.aux2
+	else:
+		b = isel_reg(s, inline ir_arg(v, 1))
+	isel_simd(s, vector_op(op, vector_element(v.kind)), s.lf.vex, long, isel_def(s, v), a, b, count)
+	ret
+
+# isel_splat makes IR_SPLAT: the element to an xmm register, then to each place of the vector.
+pub F isel_splat(s: *ISel, v: *IrValue):
+	let element = vector_element(v.kind)
+	let bytes = vector_bytes(v.kind)
+	let x = isel_reg(s, inline ir_arg(v, 0))
+	if !ik_float(element):
+		let held = isel_new_fp(s)
+		isel_move(s, held, x)
+		x = held
+	let d = isel_def(s, v)
+	let at = vector_place(element)
+	if s.lf.vex && (bytes == 32 || target_has(s.f.program.lasting, s.f.target, "avx2")):
+		let codes = []VectorOp{VectorOp::BROADCASTB, VectorOp::BROADCASTW, VectorOp::BROADCASTD, VectorOp::BROADCASTQ}
+		isel_simd(s, codes[at], true, bytes == 32, d, x, -1, 0)
+		ret
+	if at == 3:
+		isel_simd(s, VectorOp::PSHUFD, false, false, d, x, -1, 68)
+		ret
+	if at == 0:
+		let pair = isel_new_kind(s, v.kind)
+		isel_simd(s, VectorOp::PUNPCKLBW, false, false, pair, x, x, 0)
+		x = pair
+	if at <= 1:
+		let low = isel_new_kind(s, v.kind)
+		isel_simd(s, VectorOp::PSHUFLW, false, false, low, x, -1, 0)
+		x = low
+	isel_simd(s, VectorOp::PSHUFD, false, false, d, x, -1, 0)
+	ret

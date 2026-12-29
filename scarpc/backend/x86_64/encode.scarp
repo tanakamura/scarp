@@ -1,8 +1,8 @@
 unit
 
 # Port of bootstrap/go/backend/encode.go: the machine encoding of structured instructions.
-# Byte sequences of the Go code ([]byte literals) are
-# Str values whose bytes are the sequence; a single byte of a computed value is a u8.
+# An opcode is a number whose bytes, the highest first, are the opcode's (0x0FAF is 0F AF), a prefix the number of its
+# byte, 0 for none.
 
 # EncodedField is a 4-byte relative field in the instruction bytes that refers to target.
 pub R EncodedField:
@@ -26,6 +26,21 @@ pub F enc_bytes(e: *Encoder, s: Str):
 
 pub F enc_byte(e: *Encoder, b: u8):
 	buf_byte(&e.code, b)
+	ret
+
+# enc_prefix appends a legacy prefix, or nothing for 0.
+pub F enc_prefix(e: *Encoder, prefix: isize):
+	if prefix != 0:
+		buf_byte(&e.code, cvt(u8, prefix))
+	ret
+
+# enc_opcode appends the one to three bytes of an opcode.
+pub F enc_opcode(e: *Encoder, opcode: isize):
+	if opcode > 0xFFFF:
+		buf_byte(&e.code, cvt(u8, opcode >> 16))
+	if opcode > 0xFF:
+		buf_byte(&e.code, cvt(u8, opcode >> 8))
+	buf_byte(&e.code, cvt(u8, opcode))
 	ret
 
 # enc_number appends an unsigned value of size bytes in little-endian order.
@@ -134,7 +149,16 @@ pub F byte_statement_buf(mem: *Arena, c: *Buf) -> Str:
 # reg field is either a register number or an opcode extension (digit). rm is the register, memory
 # or RIP-relative operand in ModRM.rm; null means no ModRM. byte_reg tells whether reg names an 8-bit
 # register, which needs REX to reach spl..dil.
-pub F enc_op(mem: *Arena, e: *Encoder, prefix: Str, wide: bool, opcode: Str, reg: isize, byte_reg: bool, rm: *Operand):
+pub F enc_op(mem: *Arena, e: *Encoder, prefix: isize, wide: bool, opcode: isize, reg: isize, byte_reg: bool, rm: *Operand):
+	enc_prefix(e, prefix)
+	enc_rex(e, wide, reg, byte_reg, rm)
+	enc_opcode(e, opcode)
+	if rm != null:
+		enc_modrm(mem, e, reg, rm)
+	ret
+
+# enc_rex writes the REX prefix of the operands of enc_op, if they need one.
+pub F enc_rex(e: *Encoder, wide: bool, reg: isize, byte_reg: bool, rm: *Operand):
 	let rex: u64 = 0
 	if wide:
 		rex = rex | 8
@@ -149,22 +173,18 @@ pub F enc_op(mem: *Arena, e: *Encoder, prefix: Str, wide: bool, opcode: Str, reg
 			rex = rex | 2
 		if rm.kind == VM_OPERAND_REG && rm.width == 1 && needs_byte_rex(rm.reg):
 			forced = true
-	enc_bytes(e, prefix)
 	if rex != 0 || forced:
 		enc_byte(e, cvt(u8, 64 + rex))
-	enc_bytes(e, opcode)
-	if rm != null:
-		enc_modrm(mem, e, reg, rm)
 	ret
 
 # enc_op_register emits an opcode whose low three bits name the register (push, pop, mov immediate).
-pub F enc_op_register(e: *Encoder, prefix: Str, wide: bool, base: u8, reg: isize, byte_reg: bool):
+pub F enc_op_register(e: *Encoder, prefix: isize, wide: bool, base: u8, reg: isize, byte_reg: bool):
 	let rex: u64 = 0
 	if wide:
 		rex = rex | 8
 	if reg >= 8:
 		rex = rex | 1
-	enc_bytes(e, prefix)
+	enc_prefix(e, prefix)
 	if rex != 0 || (byte_reg && needs_byte_rex(reg)):
 		enc_byte(e, cvt(u8, 64 + rex))
 	enc_byte(e, cvt(u8, cvt(u64, base) + cvt(u64, reg & 7)))
@@ -227,23 +247,16 @@ pub F is_memory(o: *Operand) -> bool:
 	ret o.kind == VM_OPERAND_MEMORY || o.kind == VM_OPERAND_RIP
 
 # size_prefix is the operand-size override needed for 16-bit operations.
-pub F size_prefix(size: isize) -> Str:
+pub F size_prefix(size: isize) -> isize:
 	if size == 2:
-		ret "\x66"
-	ret ""
+		ret 0x66
+	ret 0
 
 # opcode_for selects the byte-operand form (base) or the wider form (base+1) of an opcode pair.
-pub F opcode_for(mem: *Arena, base: u8, size: isize) -> Str:
+pub F opcode_for(base: isize, size: isize) -> isize:
 	if size == 1:
-		ret bytes_of1(mem, base)
-	ret bytes_of1(mem, cvt(u8, cvt(u64, base) + 1))
-
-# bytes_of1 is the one-byte sequence b.
-pub F bytes_of1(mem: *Arena, b: u8) -> Str:
-	let out = arena_alloc(mem, 2)
-	*out = b
-	let one = []const char{len: 1, data: ptrcast(*const char, out)}
-	ret one
+		ret base
+	ret base + 1
 
 # immediate_size is the number of immediate bytes for an operation of the given size.
 pub F immediate_size(size: isize) -> isize:
@@ -338,11 +351,11 @@ pub F encode_instruction(mem: *Arena, ins: *Instruction, defined: *Table) -> *En
 	let right = ins.right
 	let jcc = jcc_code(ins.opcode)
 	if jcc >= 0:
-		encode_branch(mem, e, bytes_pair(mem, 15, jcc), left, defined, false)
+		encode_branch(mem, e, 0x0F00 + jcc, left, defined, false)
 		ret e
 	let setcc = setcc_code(ins.opcode)
 	if setcc >= 0:
-		enc_op(mem, e, "", false, bytes_pair(mem, 15, setcc), 0, false, left)
+		enc_op(mem, e, 0, false, 0x0F00 + setcc, 0, false, left)
 		ret e
 	let op = ins.opcode
 	if op == VM_ADD:
@@ -358,21 +371,21 @@ pub F encode_instruction(mem: *Arena, ins: *Instruction, defined: *Table) -> *En
 	elif op == VM_CMP:
 		encode_arith(mem, e, 56, 7, left, right)
 	elif op == VM_BT:
-		enc_op(mem, e, size_prefix(left.width), left.width == 8, bytes_pair(mem, 15, 163), right.reg, false, left)
+		enc_op(mem, e, size_prefix(left.width), left.width == 8, 0x0FA3, right.reg, false, left)
 	elif op == VM_BSF || op == VM_TZCNT:
-		enc_op(mem, e, bit_prefix(op), left.width == 8, bytes_pair(mem, 15, 188), left.reg, false, right)
+		enc_op(mem, e, bit_prefix(op), left.width == 8, 0x0FBC, left.reg, false, right)
 	elif op == VM_BSR || op == VM_LZCNT:
-		enc_op(mem, e, bit_prefix(op), left.width == 8, bytes_pair(mem, 15, 189), left.reg, false, right)
+		enc_op(mem, e, bit_prefix(op), left.width == 8, 0x0FBD, left.reg, false, right)
 	elif op == VM_POPCNT:
-		enc_op(mem, e, bit_prefix(op), left.width == 8, bytes_pair(mem, 15, 184), left.reg, false, right)
+		enc_op(mem, e, bit_prefix(op), left.width == 8, 0x0FB8, left.reg, false, right)
 	elif op == VM_BSWAP:
 		enc_byte(e, cvt(u8, 64 + cvt(u64, left.width & 8) + cvt(u64, left.reg >> 3)))
 		enc_byte(e, 15)
 		enc_byte(e, cvt(u8, 200 + cvt(u64, left.reg & 7)))
 	elif op == VM_SQRTSD:
-		encode_sse(mem, e, "\xf2", 81, left, right)
+		encode_sse(mem, e, 0xF2, 81, left, right)
 	elif op == VM_SQRTSS:
-		encode_sse(mem, e, "\xf3", 81, left, right)
+		encode_sse(mem, e, 0xF3, 81, left, right)
 	elif op == VM_MOVV:
 		let long = left.width == 32
 		if left.kind != VM_OPERAND_XMM:
@@ -383,7 +396,7 @@ pub F encode_instruction(mem: *Arena, ins: *Instruction, defined: *Table) -> *En
 			encode_vector(mem, e, long, 40, left.reg, right)
 	elif is_cmov(op):
 		let codes = []isize{68, 69, 76, 78, 79, 77, 66, 70, 71, 67}
-		enc_op(mem, e, "", left.width == 8, bytes_pair(mem, 15, codes[cvt(usize, op - VM_CMOV)]), left.reg, false, right)
+		enc_op(mem, e, 0, left.width == 8, 0x0F00 + codes[cvt(usize, op - VM_CMOV)], left.reg, false, right)
 	elif op == VM_VZEROUPPER:
 		enc_bytes(e, "\xc5\xf8\x77")
 	elif op == VM_INSN:
@@ -393,67 +406,67 @@ pub F encode_instruction(mem: *Arena, ins: *Instruction, defined: *Table) -> *En
 	elif op == VM_MOV:
 		encode_mov(mem, e, left, right)
 	elif op == VM_LEA:
-		enc_op(mem, e, "", left.width == 8, bytes_of1(mem, 141), left.reg, false, right)
+		enc_op(mem, e, 0, left.width == 8, 0x8D, left.reg, false, right)
 	elif op == VM_MOVZX:
 		encode_extend(mem, e, 182, left, right)
 	elif op == VM_MOVSX:
 		encode_extend(mem, e, 190, left, right)
 	elif op == VM_MOVSXD:
-		enc_op(mem, e, "", true, bytes_of1(mem, 99), left.reg, false, right)
+		enc_op(mem, e, 0, true, 0x63, left.reg, false, right)
 	elif op == VM_MOVD:
 		if left.kind == VM_OPERAND_XMM:
-			enc_sse(mem, e, "\x66", false, 110, left.reg, -1, right)
+			enc_sse(mem, e, 0x66, false, 110, left.reg, -1, right)
 		else:
-			enc_sse(mem, e, "\x66", false, 126, right.reg, -1, left)
+			enc_sse(mem, e, 0x66, false, 126, right.reg, -1, left)
 	elif op == VM_MOVQ:
 		if left.kind == VM_OPERAND_XMM && right.kind == VM_OPERAND_REG:
-			enc_sse(mem, e, "\x66", true, 110, left.reg, -1, right)
+			enc_sse(mem, e, 0x66, true, 110, left.reg, -1, right)
 		elif left.kind == VM_OPERAND_XMM:
-			enc_sse(mem, e, "\xf3", false, 126, left.reg, -1, right)
+			enc_sse(mem, e, 0xF3, false, 126, left.reg, -1, right)
 		elif left.kind == VM_OPERAND_REG:
-			enc_sse(mem, e, "\x66", true, 126, right.reg, -1, left)
+			enc_sse(mem, e, 0x66, true, 126, right.reg, -1, left)
 		else:
-			enc_sse(mem, e, "\x66", false, 214, right.reg, -1, left)
+			enc_sse(mem, e, 0x66, false, 214, right.reg, -1, left)
 	elif op == VM_ADDSD:
-		encode_sse(mem, e, "\xf2", 88, left, right)
+		encode_sse(mem, e, 0xF2, 88, left, right)
 	elif op == VM_ADDSS:
-		encode_sse(mem, e, "\xf3", 88, left, right)
+		encode_sse(mem, e, 0xF3, 88, left, right)
 	elif op == VM_SUBSD:
-		encode_sse(mem, e, "\xf2", 92, left, right)
+		encode_sse(mem, e, 0xF2, 92, left, right)
 	elif op == VM_SUBSS:
-		encode_sse(mem, e, "\xf3", 92, left, right)
+		encode_sse(mem, e, 0xF3, 92, left, right)
 	elif op == VM_MULSD:
-		encode_sse(mem, e, "\xf2", 89, left, right)
+		encode_sse(mem, e, 0xF2, 89, left, right)
 	elif op == VM_MULSS:
-		encode_sse(mem, e, "\xf3", 89, left, right)
+		encode_sse(mem, e, 0xF3, 89, left, right)
 	elif op == VM_DIVSD:
-		encode_sse(mem, e, "\xf2", 94, left, right)
+		encode_sse(mem, e, 0xF2, 94, left, right)
 	elif op == VM_DIVSS:
-		encode_sse(mem, e, "\xf3", 94, left, right)
+		encode_sse(mem, e, 0xF3, 94, left, right)
 	elif op == VM_UCOMISD:
-		enc_sse(mem, e, "\x66", false, 46, left.reg, -1, right)
+		enc_sse(mem, e, 0x66, false, 46, left.reg, -1, right)
 	elif op == VM_UCOMISS:
-		enc_sse(mem, e, "", false, 46, left.reg, -1, right)
+		enc_sse(mem, e, 0, false, 46, left.reg, -1, right)
 	elif op == VM_CVTSI2SD:
-		enc_sse(mem, e, "\xf2", true, 42, left.reg, left.reg, right)
+		enc_sse(mem, e, 0xF2, true, 42, left.reg, left.reg, right)
 	elif op == VM_CVTSI2SS:
-		enc_sse(mem, e, "\xf3", true, 42, left.reg, left.reg, right)
+		enc_sse(mem, e, 0xF3, true, 42, left.reg, left.reg, right)
 	elif op == VM_CVTSD2SI:
-		enc_sse(mem, e, "\xf2", true, 45, left.reg, -1, right)
+		enc_sse(mem, e, 0xF2, true, 45, left.reg, -1, right)
 	elif op == VM_CVTTSD2SI:
-		enc_sse(mem, e, "\xf2", true, 44, left.reg, -1, right)
+		enc_sse(mem, e, 0xF2, true, 44, left.reg, -1, right)
 	elif op == VM_CVTSS2SI:
-		enc_sse(mem, e, "\xf3", true, 45, left.reg, -1, right)
+		enc_sse(mem, e, 0xF3, true, 45, left.reg, -1, right)
 	elif op == VM_CVTTSS2SI:
-		enc_sse(mem, e, "\xf3", true, 44, left.reg, -1, right)
+		enc_sse(mem, e, 0xF3, true, 44, left.reg, -1, right)
 	elif op == VM_CVTSD2SS:
-		encode_sse(mem, e, "\xf2", 90, left, right)
+		encode_sse(mem, e, 0xF2, 90, left, right)
 	elif op == VM_CVTSS2SD:
-		encode_sse(mem, e, "\xf3", 90, left, right)
+		encode_sse(mem, e, 0xF3, 90, left, right)
 	elif op == VM_XORPS:
-		encode_sse(mem, e, "", 87, left, right)
+		encode_sse(mem, e, 0, 87, left, right)
 	elif op == VM_MOVAPS:
-		enc_sse(mem, e, "", false, 40, left.reg, -1, right)
+		enc_sse(mem, e, 0, false, 40, left.reg, -1, right)
 	elif op == VM_MULW:
 		encode_unary(mem, e, 4, left)
 	elif op == VM_IMULW:
@@ -469,7 +482,7 @@ pub F encode_instruction(mem: *Arena, ins: *Instruction, defined: *Table) -> *En
 	elif op == VM_NOT:
 		encode_unary(mem, e, 2, left)
 	elif op == VM_CQO:
-		enc_op(mem, e, "", true, bytes_of1(mem, 153), 0, false, null)
+		enc_op(mem, e, 0, true, 0x99, 0, false, null)
 	elif op == VM_SHL:
 		encode_shift(mem, e, 4, left, right)
 	elif op == VM_SHR:
@@ -480,53 +493,53 @@ pub F encode_instruction(mem: *Arena, ins: *Instruction, defined: *Table) -> *En
 		encode_shift(mem, e, 7, left, right)
 	elif op == VM_CALL:
 		if left.kind == VM_OPERAND_SYMBOL || left.kind == VM_OPERAND_LABEL:
-			encode_branch(mem, e, bytes_of1(mem, 232), left, defined, true)
+			encode_branch(mem, e, 0xE8, left, defined, true)
 		else:
-			enc_op(mem, e, "", false, bytes_of1(mem, 255), 2, false, left)
+			enc_op(mem, e, 0, false, 0xFF, 2, false, left)
 	elif op == VM_JMP:
-		encode_branch(mem, e, bytes_of1(mem, 233), left, defined, true)
+		encode_branch(mem, e, 0xE9, left, defined, true)
 	elif op == VM_RET:
 		enc_byte(e, 195)
 	elif op == VM_UD2:
-		enc_bytes(e, bytes_pair(mem, 15, 11))
+		enc_opcode(e, 0x0F0B)
 	elif op == VM_MFENCE:
 		enc_byte(e, 15)
 		enc_byte(e, 174)
 		enc_byte(e, 240)
 	elif op == VM_PUSH:
 		if left.kind == VM_OPERAND_REG:
-			enc_op_register(e, "", false, 80, left.reg, false)
+			enc_op_register(e, 0, false, 80, left.reg, false)
 		else:
-			enc_op(mem, e, "", false, bytes_of1(mem, 255), 6, false, left)
+			enc_op(mem, e, 0, false, 0xFF, 6, false, left)
 	elif op == VM_POP:
 		if left.kind == VM_OPERAND_REG:
-			enc_op_register(e, "", false, 88, left.reg, false)
+			enc_op_register(e, 0, false, 88, left.reg, false)
 		else:
-			enc_op(mem, e, "", false, bytes_of1(mem, 143), 0, false, left)
+			enc_op(mem, e, 0, false, 0x8F, 0, false, left)
 	elif op == VM_REP_MOVSB:
-		enc_bytes(e, bytes_pair(mem, 243, 164))
+		enc_opcode(e, 0xF3A4)
 	elif op == VM_REP_STOSB:
-		enc_bytes(e, bytes_pair(mem, 243, 170))
+		enc_opcode(e, 0xF3AA)
 	elif op == VM_FLD:
 		encode_float_load(mem, e, left)
 	elif op == VM_FSTP:
 		encode_float_store(mem, e, left)
 	elif op == VM_FILD:
 		if left.width == 2:
-			enc_op(mem, e, "", false, bytes_of1(mem, 223), 0, false, left)
+			enc_op(mem, e, 0, false, 0xDF, 0, false, left)
 		elif left.width == 4:
-			enc_op(mem, e, "", false, bytes_of1(mem, 219), 0, false, left)
+			enc_op(mem, e, 0, false, 0xDB, 0, false, left)
 		elif left.width == 8:
-			enc_op(mem, e, "", false, bytes_of1(mem, 223), 5, false, left)
+			enc_op(mem, e, 0, false, 0xDF, 5, false, left)
 		else:
 			fatal("unreachable fild width")
 	elif op == VM_FISTP:
 		if left.width == 2:
-			enc_op(mem, e, "", false, bytes_of1(mem, 223), 3, false, left)
+			enc_op(mem, e, 0, false, 0xDF, 3, false, left)
 		elif left.width == 4:
-			enc_op(mem, e, "", false, bytes_of1(mem, 219), 3, false, left)
+			enc_op(mem, e, 0, false, 0xDB, 3, false, left)
 		elif left.width == 8:
-			enc_op(mem, e, "", false, bytes_of1(mem, 223), 7, false, left)
+			enc_op(mem, e, 0, false, 0xDF, 7, false, left)
 		else:
 			fatal("unreachable fistp width")
 	elif op == VM_FADD:
@@ -534,26 +547,26 @@ pub F encode_instruction(mem: *Arena, ins: *Instruction, defined: *Table) -> *En
 	elif op == VM_FSUB:
 		encode_float_arith(mem, e, 4, left)
 	elif op == VM_FRNDINT:
-		enc_bytes(e, bytes_pair(mem, 217, 252))
+		enc_opcode(e, 0xD9FC)
 	elif op == VM_FUCOMIP:
-		enc_bytes(e, bytes_pair(mem, 223, 232 + right.reg))
+		enc_opcode(e, 0xDFE8 + right.reg)
 	elif op == VM_FNSTCW:
-		enc_op(mem, e, "", false, bytes_of1(mem, 217), 7, false, left)
+		enc_op(mem, e, 0, false, 0xD9, 7, false, left)
 	elif op == VM_FLDCW:
-		enc_op(mem, e, "", false, bytes_of1(mem, 217), 5, false, left)
+		enc_op(mem, e, 0, false, 0xD9, 5, false, left)
 	elif op == VM_FNCLEX:
-		enc_bytes(e, bytes_pair(mem, 219, 226))
+		enc_opcode(e, 0xDBE2)
 	elif op == VM_FNSTSW:
-		enc_bytes(e, bytes_pair(mem, 223, 224))
+		enc_opcode(e, 0xDFE0)
 	else:
 		fatal("unreachable instruction opcode")
 	ret e
 
 # bit_prefix is the prefix that makes bsf and bsr tzcnt and lzcnt; popcnt has it too.
-pub F bit_prefix(op: isize) -> Str:
+pub F bit_prefix(op: isize) -> isize:
 	if op == VM_BSF || op == VM_BSR:
-		ret ""
-	ret "\xf3"
+		ret 0
+	ret 0xF3
 
 # encode_insn encodes an instruction as its notation says (target/insn.scarp).
 pub F encode_insn(mem: *Arena, e: *Encoder, i: *MInsn):
@@ -562,10 +575,11 @@ pub F encode_insn(mem: *Arena, e: *Encoder, i: *MInsn):
 	if i.reg != null:
 		reg = i.reg.reg
 	if !x.vex:
+		enc_bytes(e, x.prefixes)
 		if x.modrm:
-			enc_op(mem, e, x.prefixes, x.wide, x.opcode, reg, x.bytes && i.reg != null && i.reg.kind == VM_OPERAND_REG, i.rm)
+			enc_rex(e, x.wide, reg, x.bytes && i.reg != null && i.reg.kind == VM_OPERAND_REG, i.rm)
 		else:
-			enc_op(mem, e, x.prefixes, x.wide, x.opcode, 0, false, null)
+			enc_rex(e, x.wide, 0, false, null)
 	else:
 		let other: isize = -1
 		if i.vex != null:
@@ -574,9 +588,9 @@ pub F encode_insn(mem: *Arena, e: *Encoder, i: *MInsn):
 		if i.reg != null:
 			register = reg
 		enc_vex(e, x.pp, x.map, x.wide, x.long, register, other, i.rm)
-		enc_bytes(e, x.opcode)
-		if x.modrm:
-			enc_modrm(mem, e, reg, i.rm)
+	enc_bytes(e, x.opcode)
+	if x.modrm:
+		enc_modrm(mem, e, reg, i.rm)
 	if x.imm:
 		enc_byte(e, cvt(u8, i.imm))
 	ret
@@ -612,20 +626,10 @@ pub F enc_vex(e: *Encoder, pp: isize, map: isize, wide: bool, long: bool, reg: i
 	enc_byte(e, cvt(u8, last))
 	ret
 
-# bytes_pair is the two-byte sequence a, b.
-pub F bytes_pair(mem: *Arena, a: isize, b: isize) -> Str:
-	let s = zero([2]u8)
-	s[0] = cvt(u8, a)
-	s[1] = cvt(u8, b)
-	let out = arena_alloc(mem, 3)
-	memcpy(out, &s[0], 2)
-	let two = []const char{len: 2, data: ptrcast(*const char, out)}
-	ret two
-
 # encode_branch writes a jump or call opcode and its rel32 field (layout_jumps shortens the near ones). An undefined symbol target of call
 # or jmp is a PLT32 relocation.
-pub F encode_branch(mem: *Arena, e: *Encoder, opcode: Str, target: *Operand, defined: *Table, call_or_jump: bool):
-	enc_bytes(e, opcode)
+pub F encode_branch(mem: *Arena, e: *Encoder, opcode: isize, target: *Operand, defined: *Table, call_or_jump: bool):
+	enc_opcode(e, opcode)
 	let is_defined = false
 	if target.kind == VM_OPERAND_SYMBOL:
 		is_defined = table_has_str(defined, target.name)
@@ -641,22 +645,22 @@ pub F encode_arith(mem: *Arena, e: *Encoder, base: isize, digit: isize, left: *O
 	let size = left.width
 	if right.kind == VM_OPERAND_IMMEDIATE:
 		if size == 1:
-			enc_op(mem, e, "", false, bytes_of1(mem, 128), digit, false, left)
+			enc_op(mem, e, 0, false, 0x80, digit, false, left)
 			enc_number(e, right.first, 1)
 		elif fits_imm8(right.first, size):
-			enc_op(mem, e, size_prefix(size), size == 8, bytes_of1(mem, 131), digit, false, left)
+			enc_op(mem, e, size_prefix(size), size == 8, 0x83, digit, false, left)
 			enc_number(e, right.first, 1)
 		else:
-			encode_imm32(mem, e, size_prefix(size), size == 8, bytes_of1(mem, 129), digit, left, right.first)
+			encode_imm32(mem, e, size_prefix(size), size == 8, 0x81, digit, left, right.first)
 		ret
 	if right.kind == VM_OPERAND_REG:
-		enc_op(mem, e, size_prefix(size), size == 8, opcode_for(mem, cvt(u8, base), size), right.reg, right.width == 1, left)
+		enc_op(mem, e, size_prefix(size), size == 8, opcode_for(base, size), right.reg, right.width == 1, left)
 	else:
-		enc_op(mem, e, size_prefix(size), size == 8, opcode_for(mem, cvt(u8, base + 2), size), left.reg, left.width == 1, right)
+		enc_op(mem, e, size_prefix(size), size == 8, opcode_for(base + 2, size), left.reg, left.width == 1, right)
 	ret
 
 # encode_imm32 writes an opcode with a register/memory operand and an immediate of operand size.
-pub F encode_imm32(mem: *Arena, e: *Encoder, prefix: Str, wide: bool, opcode: Str, digit: isize, operand: *Operand, value: u64):
+pub F encode_imm32(mem: *Arena, e: *Encoder, prefix: isize, wide: bool, opcode: isize, digit: isize, operand: *Operand, value: u64):
 	if operand.width == 8 && !fits_imm32(value, 8):
 		fatal("immediate does not fit a sign-extended imm32")
 	enc_op(mem, e, prefix, wide, opcode, digit, false, operand)
@@ -668,12 +672,12 @@ pub F encode_test(mem: *Arena, e: *Encoder, left: *Operand, right: *Operand):
 	let size = left.width
 	if right.kind == VM_OPERAND_IMMEDIATE:
 		if size == 1:
-			enc_op(mem, e, "", false, bytes_of1(mem, 246), 0, false, left)
+			enc_op(mem, e, 0, false, 0xF6, 0, false, left)
 			enc_number(e, right.first, 1)
 		else:
-			encode_imm32(mem, e, size_prefix(size), size == 8, bytes_of1(mem, 247), 0, left, right.first)
+			encode_imm32(mem, e, size_prefix(size), size == 8, 0xF7, 0, left, right.first)
 		ret
-	enc_op(mem, e, size_prefix(size), size == 8, opcode_for(mem, 132, size), right.reg, right.width == 1, left)
+	enc_op(mem, e, size_prefix(size), size == 8, opcode_for(0x84, size), right.reg, right.width == 1, left)
 	ret
 
 # encode_mov writes the move forms: register or memory from a register or immediate, and register
@@ -684,17 +688,17 @@ pub F encode_mov(mem: *Arena, e: *Encoder, left: *Operand, right: *Operand):
 		encode_mov_immediate(mem, e, left, right.first)
 	elif right.kind == VM_OPERAND_IMMEDIATE:
 		if size == 1:
-			enc_op(mem, e, "", false, bytes_of1(mem, 198), 0, false, left)
+			enc_op(mem, e, 0, false, 0xC6, 0, false, left)
 			enc_number(e, right.first, 1)
 		elif size == 2:
-			enc_op(mem, e, "\x66", false, bytes_of1(mem, 199), 0, false, left)
+			enc_op(mem, e, 0x66, false, 0xC7, 0, false, left)
 			enc_number(e, right.first, 2)
 		else:
-			encode_imm32(mem, e, "", size == 8, bytes_of1(mem, 199), 0, left, right.first)
+			encode_imm32(mem, e, 0, size == 8, 0xC7, 0, left, right.first)
 	elif left.kind == VM_OPERAND_REG && is_memory(right):
-		enc_op(mem, e, size_prefix(size), size == 8, opcode_for(mem, 138, size), left.reg, left.width == 1, right)
+		enc_op(mem, e, size_prefix(size), size == 8, opcode_for(0x8A, size), left.reg, left.width == 1, right)
 	else:
-		enc_op(mem, e, size_prefix(size), size == 8, opcode_for(mem, 136, size), right.reg, right.width == 1, left)
+		enc_op(mem, e, size_prefix(size), size == 8, opcode_for(0x88, size), right.reg, right.width == 1, left)
 	ret
 
 # encode_mov_immediate writes mov reg, imm. A 64-bit value that fits a sign-extended imm32 uses the C7
@@ -702,19 +706,19 @@ pub F encode_mov(mem: *Arena, e: *Encoder, left: *Operand, right: *Operand):
 pub F encode_mov_immediate(mem: *Arena, e: *Encoder, reg: *Operand, value: u64):
 	if reg.width == 8:
 		if fits_imm32(value, 8):
-			enc_op(mem, e, "", true, bytes_of1(mem, 199), 0, false, reg)
+			enc_op(mem, e, 0, true, 0xC7, 0, false, reg)
 			enc_number(e, value, 4)
 		else:
-			enc_op_register(e, "", true, 184, reg.reg, false)
+			enc_op_register(e, 0, true, 184, reg.reg, false)
 			enc_number(e, value, 8)
 	elif reg.width == 4:
-		enc_op_register(e, "", false, 184, reg.reg, false)
+		enc_op_register(e, 0, false, 184, reg.reg, false)
 		enc_number(e, value, 4)
 	elif reg.width == 2:
-		enc_op_register(e, "\x66", false, 184, reg.reg, false)
+		enc_op_register(e, 0x66, false, 184, reg.reg, false)
 		enc_number(e, value, 2)
 	else:
-		enc_op_register(e, "", false, 176, reg.reg, true)
+		enc_op_register(e, 0, false, 176, reg.reg, true)
 		enc_number(e, value, 1)
 	ret
 
@@ -723,28 +727,27 @@ pub F encode_extend(mem: *Arena, e: *Encoder, base: isize, left: *Operand, right
 	let opcode = base
 	if right.width == 2:
 		opcode = opcode + 1
-	enc_op(mem, e, size_prefix(left.width), left.width == 8, bytes_pair(mem, 15, opcode), left.reg, false, right)
+	enc_op(mem, e, size_prefix(left.width), left.width == 8, 0x0F00 + opcode, left.reg, false, right)
 	ret
 
 # encode_sse writes a scalar SSE operation: xmm, xmm/m with a mandatory prefix (none for ucomiss).
-pub F encode_sse(mem: *Arena, e: *Encoder, prefix: Str, opcode: isize, left: *Operand, right: *Operand):
+pub F encode_sse(mem: *Arena, e: *Encoder, prefix: isize, opcode: isize, left: *Operand, right: *Operand):
 	enc_sse(mem, e, prefix, false, opcode, left.reg, left.reg, right)
 	ret
 
 # enc_sse writes 0F opcode with a mandatory prefix, or its VEX form, where other is the register the rest of the result
 # comes from, -1 for an operation without one.
-pub F enc_sse(mem: *Arena, e: *Encoder, prefix: Str, wide: bool, opcode: isize, reg: isize, other: isize, rm: *Operand):
+pub F enc_sse(mem: *Arena, e: *Encoder, prefix: isize, wide: bool, opcode: isize, reg: isize, other: isize, rm: *Operand):
 	if !e.vex:
-		enc_op(mem, e, prefix, wide, bytes_pair(mem, 15, opcode), reg, false, rm)
+		enc_op(mem, e, prefix, wide, 0x0F00 + opcode, reg, false, rm)
 		ret
 	let pp: isize = 0
-	if slen(prefix) != 0:
-		if prefix[0] == 102:
-			pp = 1
-		elif prefix[0] == 243:
-			pp = 2
-		else:
-			pp = 3
+	if prefix == 0x66:
+		pp = 1
+	elif prefix == 0xF3:
+		pp = 2
+	elif prefix == 0xF2:
+		pp = 3
 	enc_vex(e, pp, 1, wide, false, reg, other, rm)
 	enc_byte(e, cvt(u8, opcode))
 	enc_modrm(mem, e, reg, rm)
@@ -753,7 +756,7 @@ pub F enc_sse(mem: *Arena, e: *Encoder, prefix: Str, wide: bool, opcode: isize, 
 # encode_vector writes a move of a whole vector.
 pub F encode_vector(mem: *Arena, e: *Encoder, long: bool, opcode: isize, reg: isize, rm: *Operand):
 	if !e.vex:
-		enc_op(mem, e, "", false, bytes_pair(mem, 15, opcode), reg, false, rm)
+		enc_op(mem, e, 0, false, 0x0F00 + opcode, reg, false, rm)
 		ret
 	enc_vex(e, 0, 1, false, long, reg, -1, rm)
 	enc_byte(e, cvt(u8, opcode))
@@ -777,17 +780,17 @@ pub F encode_imul(mem: *Arena, e: *Encoder, left: *Operand, right: *Operand):
 	let size = left.width
 	if right.kind == VM_OPERAND_IMMEDIATE:
 		if fits_imm8(right.first, size):
-			enc_op(mem, e, size_prefix(size), size == 8, bytes_of1(mem, 107), left.reg, false, left)
+			enc_op(mem, e, size_prefix(size), size == 8, 0x6B, left.reg, false, left)
 			enc_number(e, right.first, 1)
 		else:
-			encode_imm32(mem, e, size_prefix(size), size == 8, bytes_of1(mem, 105), left.reg, left, right.first)
+			encode_imm32(mem, e, size_prefix(size), size == 8, 0x69, left.reg, left, right.first)
 		ret
-	enc_op(mem, e, size_prefix(size), size == 8, bytes_pair(mem, 15, 175), left.reg, false, right)
+	enc_op(mem, e, size_prefix(size), size == 8, 0x0FAF, left.reg, false, right)
 	ret
 
 # encode_unary writes the F6/F7 group: not (2), neg (3), div (6), idiv (7).
 pub F encode_unary(mem: *Arena, e: *Encoder, digit: isize, operand: *Operand):
-	enc_op(mem, e, size_prefix(operand.width), operand.width == 8, opcode_for(mem, 246, operand.width), digit, false, operand)
+	enc_op(mem, e, size_prefix(operand.width), operand.width == 8, opcode_for(0xF6, operand.width), digit, false, operand)
 	ret
 
 # encode_shift writes shl/shr/sar by 1, by an 8-bit immediate, or by cl.
@@ -796,42 +799,42 @@ pub F encode_shift(mem: *Arena, e: *Encoder, digit: isize, left: *Operand, right
 	let prefix = size_prefix(size)
 	let wide = size == 8
 	if right.kind == VM_OPERAND_IMMEDIATE && right.first == 1:
-		enc_op(mem, e, prefix, wide, opcode_for(mem, 208, size), digit, false, left)
+		enc_op(mem, e, prefix, wide, opcode_for(0xD0, size), digit, false, left)
 	elif right.kind == VM_OPERAND_IMMEDIATE:
-		enc_op(mem, e, prefix, wide, opcode_for(mem, 192, size), digit, false, left)
+		enc_op(mem, e, prefix, wide, opcode_for(0xC0, size), digit, false, left)
 		enc_number(e, right.first, 1)
 	else:
-		enc_op(mem, e, prefix, wide, opcode_for(mem, 210, size), digit, false, left)
+		enc_op(mem, e, prefix, wide, opcode_for(0xD2, size), digit, false, left)
 	ret
 
 # encode_float_load writes fld from memory (by its width) or from st(i).
 pub F encode_float_load(mem: *Arena, e: *Encoder, operand: *Operand):
 	if operand.kind == VM_OPERAND_X87:
-		enc_bytes(e, bytes_pair(mem, 217, 192 + operand.reg))
+		enc_opcode(e, 0xD9C0 + operand.reg)
 	elif operand.width == 4:
-		enc_op(mem, e, "", false, bytes_of1(mem, 217), 0, false, operand)
+		enc_op(mem, e, 0, false, 0xD9, 0, false, operand)
 	elif operand.width == 8:
-		enc_op(mem, e, "", false, bytes_of1(mem, 221), 0, false, operand)
+		enc_op(mem, e, 0, false, 0xDD, 0, false, operand)
 	else:
-		enc_op(mem, e, "", false, bytes_of1(mem, 219), 5, false, operand)
+		enc_op(mem, e, 0, false, 0xDB, 5, false, operand)
 	ret
 
 # encode_float_store writes fstp to memory (by its width) or to st(i).
 pub F encode_float_store(mem: *Arena, e: *Encoder, operand: *Operand):
 	if operand.kind == VM_OPERAND_X87:
-		enc_bytes(e, bytes_pair(mem, 221, 216 + operand.reg))
+		enc_opcode(e, 0xDDD8 + operand.reg)
 	elif operand.width == 4:
-		enc_op(mem, e, "", false, bytes_of1(mem, 217), 3, false, operand)
+		enc_op(mem, e, 0, false, 0xD9, 3, false, operand)
 	elif operand.width == 8:
-		enc_op(mem, e, "", false, bytes_of1(mem, 221), 3, false, operand)
+		enc_op(mem, e, 0, false, 0xDD, 3, false, operand)
 	else:
-		enc_op(mem, e, "", false, bytes_of1(mem, 219), 7, false, operand)
+		enc_op(mem, e, 0, false, 0xDB, 7, false, operand)
 	ret
 
 # encode_float_arith writes fadd (digit 0) or fsub (digit 4) with a float32 or float64 memory operand.
 pub F encode_float_arith(mem: *Arena, e: *Encoder, digit: isize, operand: *Operand):
 	if operand.width == 4:
-		enc_op(mem, e, "", false, bytes_of1(mem, 216), digit, false, operand)
+		enc_op(mem, e, 0, false, 0xD8, digit, false, operand)
 	else:
-		enc_op(mem, e, "", false, bytes_of1(mem, 220), digit, false, operand)
+		enc_op(mem, e, 0, false, 0xDC, digit, false, operand)
 	ret

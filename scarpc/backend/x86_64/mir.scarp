@@ -33,7 +33,7 @@ pub R Instruction:
 
 # MInsn is an instruction by its notation: the encoding, the registers (a general one or, from 16 on, an xmm one) and
 # memory that its places name, null for one it has not, its immediate byte, the registers it writes, and whether it
-# may write memory. text is the name of its F.
+# may write memory. text is the name of its F, or the instruction that the compiler made of an operator of vectors.
 pub R MInsn:
 	encoding: *Insn
 	reg: *Operand

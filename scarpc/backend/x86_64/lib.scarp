@@ -8,6 +8,7 @@ source mir
 source codegen
 source lir
 source isel
+source vector
 source peephole
 source emit
 source asm
@@ -18,14 +19,14 @@ source start
 use super::super::base::{
 	Arena, Buf, Err, Str, Table, Vec, alignTo, arena_alloc, buf_byte, buf_bytes_of, buf_hex, buf_int, buf_new,
 	buf_reserve, buf_str, buf_text, buf_uint, clock_ns, err_none, fatal, heap_table_new, heap_vec_new, imax, imin, itoa,
-	memcpy, slen, str_cat, str_cat3, str_contains, str_count, str_dup, str_empty, str_from, str_has_prefix, str_index,
+	slen, str_cat, str_cat3, str_count, str_dup, str_empty, str_from, str_has_prefix, str_index,
 	str_index_byte, str_last_index_byte, str_sub, str_trim_space, tab_get_of, tab_put_of, table_free, table_get,
 	table_get_str, table_has_str, table_merge, table_new, table_put, table_put_str, table_reserve, vec_free,
 	vec_make_zero, vec_new, vec_push, vec_push_isize, vec_reserve
 }
-use super::super::target::{INSN_FIXED, INSN_IMM, INSN_MEM, INSN_REG, INSN_RM, INSN_XMM, Insn, insn_read, target_has}
+use super::super::target::{INSN_FIXED, INSN_IMM, INSN_MEM, INSN_REG, INSN_RM, INSN_VEX, INSN_XMM, Insn, target_has}
 use super::super::ast::{
-	FENCE_FULL, OP_ADD, OP_AND, OP_DIV, OP_MUL, OP_OR, OP_SHL, OP_SHR, OP_SUB, TYPE_ARRAY, TYPE_BOOL, TYPE_F32,
+	FENCE_FULL, OP_ADD, OP_AND, OP_DIV, OP_MUL, OP_OR, OP_SHL, OP_SHR, OP_SUB, OP_XOR, TYPE_ARRAY, TYPE_BOOL, TYPE_F32,
 	TYPE_F64, TYPE_I16, TYPE_I32, TYPE_I8, TYPE_RECORD, TYPE_SLICE, TYPE_STORAGE, TYPE_U16, TYPE_U32, TYPE_U8,
 	TYPE_VECTOR, TYPE_VOID, Token, element_width, vector_bytes, vector_element, vector_kind
 }
@@ -38,7 +39,7 @@ use super::super::check::{
 }
 use super::super::ir::{
 	ABI_STACK, AbiPiece, AbiPlan, BK_IF, BK_PLAIN, BK_RET, CC_A, CC_AE, CC_B, CC_BE, CC_EQ, CC_GE, CC_GT, CC_LE, CC_LT,
-	CC_NE, IK_BOOL, IK_F32, IK_F64, IK_I16, IK_I32, IK_I8, IK_PTR, IK_U16, IK_U32, IK_U64, IK_U8, IK_VOID, IR_ADD,
+	CC_NE, IK_BOOL, IK_F32, IK_I16, IK_I32, IK_I8, IK_PTR, IK_U16, IK_U32, IK_U64, IK_U8, IK_VOID, IR_ADD,
 	IR_AND, IR_ARG, IR_BITCAST, IR_BSWAP, IR_CALL, IR_CALL_RESULT, IR_CLZ, IR_CMP, IR_CONST, IR_COPY, IR_CTZ, IR_DIV,
 	IR_EXT, IR_F2F, IR_FCONV, IR_FENCE, IR_FTOI, IR_INCOMING, IR_INSN, IR_INSN_RESULT, IR_ITOF, IR_LOAD, IR_MEMCPY,
 	IR_MEMZERO, IR_MMIO_READ, IR_MMIO_WRITE, IR_MUL, IR_MULHS, IR_MULHU, IR_NEG, IR_NOT, IR_OFF_PTR, IR_OR, IR_PHI,

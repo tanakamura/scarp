@@ -208,6 +208,58 @@ def vectors(compiler, work, lanes):
     assert compile_text(compiler, path, text, '--target', 'wasm32').returncode != 0
 
 
+def operator_functions(size):
+    """An F for each operator and the splat of each type of vectors of size bytes, and the instruction it is made of."""
+    made = []
+    for at, bits in enumerate((8, 16, 32, 64)):
+        letter = 'bwdq'[at]
+        for sign in 'ui':
+            kind = f'{sign}{bits}'
+            operators = {'+': f'padd{letter}', '-': f'psub{letter}', '&': 'pand', '|': 'por', '^': 'pxor'}
+            if bits in (16, 32):
+                operators['*'] = f'pmull{letter}'
+            if bits > 8:
+                operators['<< 3'] = f'psll{letter}'
+                if sign == 'u' or bits < 64:
+                    operators['>> 3'] = f'ps{"r" + ("l" if sign == "u" else "a")}{letter}'
+            made += [(kind, operator, name) for operator, name in operators.items()]
+            made.append((kind, 'splat', f'broadcast{letter}'))
+    for kind, letter in (('f32', 's'), ('f64', 'd')):
+        made += [(kind, operator, name + 'p' + letter) for operator, name in {'+': 'add', '-': 'sub', '*': 'mul', '/': 'div'}.items()]
+        made.append((kind, 'splat', f'broadcast{"d" if letter == "s" else "q"}'))
+    return [(kind, f'{kind}x{size * 8 // int(kind[1:])}', operator, name) for kind, operator, name in made]
+
+
+def operators(compiler, work, size, features):
+    """Each operator of vectors is the instruction of its name: what the compiler calls it, in -S, is what objdump reads."""
+    functions, text = operator_functions(size), 'unit e\n'
+    for i, (kind, vector, operator, _) in enumerate(functions):
+        if operator == 'splat':
+            text += f'F s{i}(x: {kind}) -> {vector} intrinsic "splat"\nF f{i}(p: *{vector}, x: {kind}) export "f{i}":\n\t*p = s{i}(x)\n\tret\n'
+        else:
+            right = operator if ' ' in operator else operator + ' b'
+            text += f'F f{i}(p: *{vector}, a: {vector}, b: {vector}) export "f{i}":\n\t*p = a {right}\n\tret\n'
+    path = work / f'operators{size}.{features}.scarp'
+    made = compile_text(compiler, path, text, '--features', features)
+    assert made.returncode == 0, diagnostics(made)
+    run(compiler, path, '-S', '-o', path.with_suffix('.s'), '--no-cache', '--features', features)
+    called = re.findall(r'# insn (\w+)$', path.with_suffix('.s').read_text(), re.M)
+    listing = run('objdump', '-d', '--no-show-raw-insn', path.with_suffix('.o')).stdout.decode()
+    bodies = dict(re.findall(r'<(?:\w+::)?f(\d+)>:\n((?:.+\n)+)', listing))
+    # The splat of 16 bytes without avx2 is made of shuffles.
+    shuffles = {'b': ['punpcklbw', 'pshuflw', 'pshufd'], 'w': ['pshuflw', 'pshufd'], 'd': ['pshufd'], 'q': ['pshufd']}
+    want, found = [], []
+    for i, (_, _, operator, name) in enumerate(functions):
+        names = ['v' + name if size == 32 else name]
+        if operator == 'splat':
+            names = ['vp' + name] if size == 32 else shuffles[name[-1]]
+        want += names
+        words = re.findall(r'\t(\w+)', bodies[str(i)])
+        found += [word for word in words if word in names]
+        assert all(word in words for word in names), (operator, names, bodies[str(i)])
+    assert called == want == found, (size, [pair for pair in zip(called, want, found) if len(set(pair)) != 1])
+
+
 def mmio(compiler, work):
     """Each access is done by one instruction of its width, as often as it is reached, in order."""
     head = 'unit e\nR U:\n\tdata: u32\n\tstatus: u32\n\tbyte: u8\n'
@@ -275,6 +327,7 @@ def main():
         jobs += [pool.submit(fixture, compiler, work, target, '--target', target) for target in ('wasm32', 'wasm64')]
         if {'avx2', 'sse4_1'} <= flags:
             jobs += [pool.submit(vectors, compiler, work, lanes) for lanes in LANES] + [pool.submit(vector_abi, compiler, work)]
+        jobs += [pool.submit(operators, compiler, work, 16, 'sse4.1'), pool.submit(operators, compiler, work, 32, 'x86-64-v3')]
         jobs.append(pool.submit(mmio, compiler, work))
         jobs.append(pool.submit(fixed_address, compiler, work))
         jobs += [pool.submit(encoding, compiler, work, i, *case) for i, case in enumerate(ENCODINGS)]
@@ -282,7 +335,7 @@ def main():
         jobs += [pool.submit(uses, compiler, work), pool.submit(cached, compiler, work)]
         failed = [job.exception() for job in jobs if job.exception()]
     assert not failed, '\n'.join(map(str, failed))
-    print(f'machine instructions: {len(ENCODINGS)} encodings, {len(WRONG)} wrong notations, the fixture on each target, vectors of 16 and 32 bytes PASS')
+    print(f'machine instructions: {len(ENCODINGS)} encodings, {len(WRONG)} wrong notations, the fixture on each target, vectors of 16 and 32 bytes, each operator of them PASS')
 
 
 if __name__ == '__main__':
