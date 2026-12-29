@@ -9,68 +9,16 @@ source regalloc
 source reload
 source order
 
-use super::super::base::Arena
-use super::super::base::MEM_TASK
-use super::super::base::Str
-use super::super::base::Table
-use super::super::base::Vec
-use super::super::base::arena_alloc
-use super::super::base::arena_free
-use super::super::base::arena_new
-use super::super::base::clock_ns
-use super::super::base::fatal
-use super::super::base::free
-use super::super::base::imax
-use super::super::base::imin
-use super::super::base::mem_give
-use super::super::base::mem_take
-use super::super::base::memset
-use super::super::base::read
-use super::super::base::tab_get_of
-use super::super::base::tab_put_of
-use super::super::base::table_new
-use super::super::base::vec_make_zero
-use super::super::base::vec_new
-use super::super::base::vec_push
-use super::super::base::vec_push_isize
-use super::super::base::vec_reserve
+use super::super::base::{
+	Arena, MEM_TASK, Str, Table, Vec, arena_alloc, arena_free, arena_new, clock_ns, fatal, free, imax, imin, mem_give,
+	mem_take, memset, read, tab_get_of, tab_put_of, table_new, vec_make_zero, vec_new, vec_push, vec_push_isize,
+	vec_reserve
+}
 use super::super::target::Insn
-use super::super::ast::vector_bytes
-use super::super::ast::vector_kind
-use super::super::check::Node
-use super::super::check::flag_get_of
-use super::super::check::flag_set_of
-use super::super::check::span_mark
-use super::super::ir::BK_IF
-use super::super::ir::IK_PTR
-use super::super::ir::IR_ADD
-use super::super::ir::IR_AND
-use super::super::ir::IR_CMP
-use super::super::ir::IR_CONST
-use super::super::ir::IR_COPY
-use super::super::ir::IR_DIV
-use super::super::ir::IR_LOAD
-use super::super::ir::IR_MMIO_READ
-use super::super::ir::IR_MMIO_WRITE
-use super::super::ir::IR_OFF_PTR
-use super::super::ir::IR_PHI
-use super::super::ir::IR_REM
-use super::super::ir::IR_SAR
-use super::super::ir::IR_SELECT
-use super::super::ir::IR_SHL
-use super::super::ir::IR_SHR
-use super::super::ir::IR_SLOT_ADDR
-use super::super::ir::IR_STORE
-use super::super::ir::IR_SYM_ADDR
-use super::super::ir::IR_TRAP_IF
-use super::super::ir::IrBlock
-use super::super::ir::IrFunc
-use super::super::ir::IrSlot
-use super::super::ir::IrValue
-use super::super::ir::ORIGIN_CODE
-use super::super::ir::ik_float
-use super::super::ir::ik_width
-use super::super::ir::ik_xmm
-use super::super::ir::ir_arg
-use super::super::ir::ir_slot_new
-use super::super::ir::opt_same_operand
+use super::super::ast::{vector_bytes, vector_kind}
+use super::super::check::{Node, flag_get_of, flag_set_of, span_mark}
+use super::super::ir::{
+	BK_IF, IK_PTR, IR_ADD, IR_AND, IR_CMP, IR_CONST, IR_COPY, IR_DIV, IR_LOAD, IR_MMIO_READ, IR_MMIO_WRITE, IR_OFF_PTR,
+	IR_PHI, IR_REM, IR_SAR, IR_SELECT, IR_SHL, IR_SHR, IR_SLOT_ADDR, IR_STORE, IR_SYM_ADDR, IR_TRAP_IF, IrBlock, IrFunc,
+	IrSlot, IrValue, ORIGIN_CODE, ik_float, ik_width, ik_xmm, ir_arg, ir_slot_new, opt_same_operand
+}

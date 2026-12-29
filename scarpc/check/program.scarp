@@ -72,9 +72,10 @@ pub R VModule:
 	externals_indexed: isize
 
 # VImport is one use binding of a module. scope is the static_if branch that declares it (0 outside
-# every branch) (SPEC-static-if).
+# every branch) (SPEC-static-if). group is the path of the module of a use of several names, else null.
 pub R VImport:
 	path: Str
+	group: *Token
 	alias: Str
 	owner: *VModule
 	target: *VDeclaration

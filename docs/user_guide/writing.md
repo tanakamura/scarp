@@ -32,7 +32,7 @@ F scarp_newline() extern "scarp_newline"
 | `source sphere` | 同じ module の続き。`sphere.scarp`（名前なしの `unit` で始まる）を読む |
 | `pub F ...`・`pub R ...` など | ほかの module から見える宣言。書かなければ module（と子孫）だけから見える |
 | `math::vec3`・`super::Entry`・`root::math::Vec3`・`self::f` | ほかの module の宣言。名前を書く位置ならどこでも書ける |
-| `use root::math`・`use store::Counter`・`use self::sorting::sort as sort_values` | module 内の別名 |
+| `use root::math`・`use store::Counter`・`use self::sorting::sort as sort_values` | module 内の別名。同じ module の名前は `use root::math::{sin, cos as c}` とまとめて書ける |
 
 - 名前空間は module ごと。名前は今の module と use の別名だけから探し、親や兄弟の module は探さない。
 - 子は親の private な宣言を `super::x` で使える。親は子の `pub` な宣言だけを使える。

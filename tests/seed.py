@@ -79,6 +79,74 @@ def good(seed, compiler, work, number, statement, written):
     assert text == run(compiler, 'fmt', path).stdout and f'\t{written or statement}\n' in text, (statement, text)
 
 
+# A program of modules, where use binds several names; and uses that are errors.
+MODULES = {
+    'main.scarp': """unit main
+
+mod b
+use b::{One, two as deux, three}
+use b::x::{four}
+use b::{x}
+
+F main() -> i32 export "main":
+	let o = One{n: 1}
+	ret cvt(i32, o.n + deux() + three() + four() + x::four())
+""",
+    'b/lib.scarp': """unit b
+
+pub mod x
+
+pub R One:
+	n: i64
+
+pub F two() -> i64:
+	ret 2
+
+pub F three() -> i64:
+	ret 3
+""",
+    'b/x/lib.scarp': """unit x
+
+use super::{two}
+use super::super::{main as start}
+
+pub F four() -> i64:
+	ret two() + 2
+"""}
+USES = [
+    'use b::{}', 'use b::{One', 'use b::{One two}', 'use b::{x::four}', 'use b::{*}', 'use b::{,}', 'use {b}', 'use b:: {One}', 'use b::{One} as c',
+    'use nope::{p, q, r}', 'use b::One::{a}', 'use b::{nope, One}', 'use b::{One, One}', 'use b::{true}', 'use b::{super}', 'pub use b::{One}',
+    'use super::{b}', 'use self::{b}',
+]
+
+
+def uses(seed, compiler, work):
+    top = work/'modules'
+    for name, text in MODULES.items():
+        (top/name).parent.mkdir(parents=True, exist_ok=True)
+        (top/name).write_text(text)
+    main = top/'main.scarp'
+    counts = []
+    for each in seed, compiler:
+        assert run(each, main, '-o', work/'modules.o').returncode == 0
+        subprocess.run(['cc', work/'modules.o', '-o', work/'modules.out'], check=True)
+        assert run(work/'modules.out').returncode == 14
+        # What fmt writes is what it reads: these are written so.
+        assert all(run(each, 'fmt', top/name).stdout == text for name, text in MODULES.items())
+        counts.append(run(each, 'refs', main, 'two').stdout.count(' Use '))
+    assert counts == [2, 2], counts
+    long = top/'long.scarp'
+    long.write_text('unit long\nuse b::{\n' + ',\n'.join(f'a_name_{i}' + ' as c' * (i % 7 == 0) for i in range(40)) + ',\n}\n')
+    text = run(seed, 'fmt', long).stdout
+    assert text == run(compiler, 'fmt', long).stdout and 5 < text.count('\n') < 10 and max(map(len, text.split('\n'))) <= 117, text
+    long.write_text(text)
+    assert run(compiler, 'fmt', long).stdout == text
+    for use in USES:
+        main.write_text(f'unit main\nmod b\n{use}\nF main() -> i32 export "main":\n\tret 0\n')
+        found = diagnostics(seed, main)
+        assert len(found) == 1 and found == diagnostics(compiler, main), (use, found, diagnostics(compiler, main))
+
+
 def own(seed, work):
     """A program's own mmio_read is that."""
     path = work/'own.scarp'
@@ -96,13 +164,13 @@ def main():
     seed, compiler = args.seed.resolve(), args.compiler.resolve()
     with tempfile.TemporaryDirectory(prefix='seed-') as directory, ThreadPoolExecutor(8) as pool:
         work = Path(directory)
-        jobs = [pool.submit(own, seed, work)] + [pool.submit(fixture, seed, work, name) for name in FIXTURES]
+        jobs = [pool.submit(own, seed, work), pool.submit(uses, seed, compiler, work)] + [pool.submit(fixture, seed, work, name) for name in FIXTURES]
         jobs += [pool.submit(errors, seed, compiler, work, i, s) for i, s in enumerate(ERRORS)]
         jobs += [pool.submit(good, seed, compiler, work, i, *g) for i, g in enumerate(GOOD)]
         failed = [repr(job.exception()) for job in jobs if job.exception()]
     if failed:
         raise SystemExit('\n'.join(failed))
-    print(f'seed: {len(FIXTURES)} fixtures, {len(ERRORS)} errors and {len(GOOD)} statements as in scarpc PASS')
+    print(f'seed: {len(FIXTURES)} fixtures, {len(ERRORS) + len(USES)} errors and {len(GOOD)} statements as in scarpc PASS')
 
 
 if __name__ == '__main__':

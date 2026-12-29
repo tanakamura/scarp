@@ -8,22 +8,8 @@ source kinds
 source report
 source tree
 
-use super::base::Arena
-use super::base::Err
-use super::base::Str
-use super::base::Table
-use super::base::Vec
-use super::base::arena_alloc
-use super::base::errDiagnostic
-use super::base::flag_set_str
-use super::base::slen
-use super::base::str_empty
-use super::base::str_eq
-use super::base::str_from
-use super::base::str_index_byte
-use super::base::str_sub
-use super::base::table_new
-use super::base::vec_new
-use super::base::vec_push
-use super::target::Target
-use super::target::insn_number
+use super::base::{
+	Arena, Err, Str, Table, Vec, arena_alloc, errDiagnostic, flag_set_str, slen, str_empty, str_eq, str_from,
+	str_index_byte, str_sub, table_new, vec_new, vec_push
+}
+use super::target::{Target, insn_number}

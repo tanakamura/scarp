@@ -142,14 +142,27 @@ pub F vload_item(context: *VProgram, owner: *VModule, decl: AstDecl, loader: *Lo
 				alias = str_from(alias, at2 + 2)
 			if d.alias != null:
 				alias = d.alias.data
-			let imp = ptrcast(*VImport, arena_alloc(context.lasting, sizeof(VImport)))
-			*imp = VImport{path: d.path.data, alias: alias, owner: owner, target: null, space: 0, state: 0, token: d.token, at: d.path, scope: static_top(owner)}
-			vec_push(&owner.imports, &imp)
+			if d.names.len == 0:
+				vimport(context, owner, d.path.data, null, alias, d.token, d.path)
+			let i: isize = 0
+			while i < d.names.len:
+				let item = d.names.data[i]
+				i = i + 1
+				alias = item.name.data
+				if item.alias != null:
+					alias = item.alias.data
+				vimport(context, owner, str_cat3(context.lasting, d.path.data, "::", item.name.data), d.path, alias, item.name, item.name)
 		case AstDecl::STATIC_IF(d):
 			err = vload_static_if(context, owner, d, loader)
 		else:
 			err = vdeclare(context, owner, decl)
 	ret err
+
+# vimport adds one use binding to a module.
+F vimport(context: *VProgram, owner: *VModule, path: Str, group: *Token, alias: Str, token: *Token, at: *Token):
+	let made = ptrcast(*VImport, arena_alloc(context.lasting, sizeof(VImport)))
+	*made = VImport{path: path, group: group, alias: alias, owner: owner, target: null, space: 0, state: 0, token: token, at: at, scope: static_top(owner)}
+	vec_push(&owner.imports, &made)
 
 # str_last_index finds the last occurrence of pattern, or -1.
 pub F str_last_index(s: Str, pattern: Str) -> isize:
@@ -496,6 +509,13 @@ pub F vresolve_import(context: *VProgram, imported: *VImport) -> Err:
 		space = space + 1
 	if found == null:
 		imported.state = 3
+		if imported.group != null:
+			# A module that is not there is one error, not one for each name.
+			let e = vfindpath(context, imported.owner, imported.group.data, VSPACE_MODULE, imported.group, &found)
+			if err_is(e):
+				ret e
+			if found == null:
+				ret vunknown(context, imported.group.data, imported.group, "unknown module")
 		ret vunknown(context, imported.path, imported.token, "unknown use target")
 	imported.target = found
 	imported.state = 2

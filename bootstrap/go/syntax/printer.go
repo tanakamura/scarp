@@ -394,6 +394,36 @@ func (p *Printer) params(params []*AstParam, variadic bool) string {
 	return "(" + strings.Join(parts, ", ") + ")"
 }
 
+// useNames writes a use of several names: on one line, or, when that is longer than 120, with the names on lines of their
+// own, as many on each as go in 120.
+func useNames(head string, names []*UseName) []string {
+	var texts []string
+	for _, item := range names {
+		text := item.Name.Data
+		if item.Alias != nil {
+			text += " as " + item.Alias.Data
+		}
+		texts = append(texts, text)
+	}
+	if line := head + strings.Join(texts, ", ") + "}"; len(line) <= 120 {
+		return []string{line}
+	}
+	lines, line := []string{}, head
+	for i, text := range texts {
+		// A tab counts as four, and there is a comma.
+		if i == 0 || len(line)+3+1+len(text)+1 > 120 {
+			lines = append(lines, line)
+			line = "\t" + text
+		} else {
+			line += " " + text
+		}
+		if i+1 < len(texts) {
+			line += ","
+		}
+	}
+	return append(lines, line, "}")
+}
+
 func (p *Printer) Decl(decl AstDecl) []string {
 	word := func(w string) string {
 		if pub := reflect.ValueOf(decl).Elem().FieldByName("Pub"); pub.IsValid() && pub.Bool() {
@@ -410,6 +440,9 @@ func (p *Printer) Decl(decl AstDecl) []string {
 		return []string{"source " + decl.Name.Data}
 	case *Use:
 		text := "use " + decl.Path.Data
+		if len(decl.Names) > 0 {
+			return useNames(text+"::{", decl.Names)
+		}
 		if decl.Alias != nil {
 			text += " as " + decl.Alias.Data
 		}

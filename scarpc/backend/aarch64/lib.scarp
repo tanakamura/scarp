@@ -18,212 +18,34 @@ source emit
 source codegen
 source start
 
-use super::super::base::Arena
-use super::super::base::Buf
-use super::super::base::Str
-use super::super::base::Vec
-use super::super::base::alignTo
-use super::super::base::arena_alloc
-use super::super::base::buf_byte
-use super::super::base::buf_hex
-use super::super::base::buf_str
-use super::super::base::buf_uint
-use super::super::base::clock_ns
-use super::super::base::fatal
-use super::super::base::imax
-use super::super::base::imin
-use super::super::base::itoa
-use super::super::base::slen
-use super::super::base::str_cat
-use super::super::base::str_cat3
-use super::super::base::str_dup
-use super::super::base::str_empty
-use super::super::base::str_eq
-use super::super::base::vec_make_zero
-use super::super::base::vec_new
-use super::super::base::vec_push
-use super::super::base::vec_push_isize
-use super::super::ast::FENCE_READ
-use super::super::ast::FENCE_WRITE
-use super::super::ast::TYPE_ARRAY
-use super::super::ast::TYPE_F32
-use super::super::ast::TYPE_F64
-use super::super::ast::TYPE_RECORD
-use super::super::ast::TYPE_VOID
-use super::super::ast::element_width
-use super::super::check::Node
-use super::super::check::Type
-use super::super::check::VFunction
-use super::super::check::VProgram
-use super::super::check::span_mark
-use super::super::check::unqualified
-use super::super::check::vaggregate
-use super::super::check::vmodule_path
-use super::super::ir::ABI_INDIRECT
-use super::super::ir::ABI_STACK
-use super::super::ir::AbiPiece
-use super::super::ir::AbiPlan
-use super::super::ir::BK_IF
-use super::super::ir::BK_PLAIN
-use super::super::ir::BK_RET
-use super::super::ir::CC_EQ
-use super::super::ir::CC_GE
-use super::super::ir::CC_LT
-use super::super::ir::CC_NE
-use super::super::ir::IK_BOOL
-use super::super::ir::IK_I16
-use super::super::ir::IK_I32
-use super::super::ir::IK_I8
-use super::super::ir::IK_PTR
-use super::super::ir::IK_U32
-use super::super::ir::IK_U64
-use super::super::ir::IK_VOID
-use super::super::ir::IR_ADD
-use super::super::ir::IR_AND
-use super::super::ir::IR_ARG
-use super::super::ir::IR_BITCAST
-use super::super::ir::IR_BSWAP
-use super::super::ir::IR_CALL
-use super::super::ir::IR_CALL_RESULT
-use super::super::ir::IR_CLZ
-use super::super::ir::IR_CMP
-use super::super::ir::IR_CONST
-use super::super::ir::IR_COPY
-use super::super::ir::IR_CTZ
-use super::super::ir::IR_DIV
-use super::super::ir::IR_EXT
-use super::super::ir::IR_F2F
-use super::super::ir::IR_FCONV
-use super::super::ir::IR_FENCE
-use super::super::ir::IR_INCOMING
-use super::super::ir::IR_ITOF
-use super::super::ir::IR_LOAD
-use super::super::ir::IR_MEMCPY
-use super::super::ir::IR_MEMZERO
-use super::super::ir::IR_MMIO_READ
-use super::super::ir::IR_MMIO_WRITE
-use super::super::ir::IR_MUL
-use super::super::ir::IR_MULHS
-use super::super::ir::IR_MULHU
-use super::super::ir::IR_NEG
-use super::super::ir::IR_NOT
-use super::super::ir::IR_OFF_PTR
-use super::super::ir::IR_OR
-use super::super::ir::IR_PHI
-use super::super::ir::IR_POPCNT
-use super::super::ir::IR_REM
-use super::super::ir::IR_ROTR
-use super::super::ir::IR_SAR
-use super::super::ir::IR_SELECT
-use super::super::ir::IR_SHL
-use super::super::ir::IR_SHR
-use super::super::ir::IR_SLOT_ADDR
-use super::super::ir::IR_SQRT
-use super::super::ir::IR_STORE
-use super::super::ir::IR_SUB
-use super::super::ir::IR_SYMBOL_CONST
-use super::super::ir::IR_SYMBOL_STRING
-use super::super::ir::IR_SYM_ADDR
-use super::super::ir::IR_TRAP
-use super::super::ir::IR_TRAP_IF
-use super::super::ir::IR_XOR
-use super::super::ir::IrBlock
-use super::super::ir::IrFunc
-use super::super::ir::IrSlot
-use super::super::ir::IrSymbol
-use super::super::ir::IrValue
-use super::super::ir::ORIGIN_CHECK
-use super::super::ir::ORIGIN_CODE
-use super::super::ir::abi_location_new
-use super::super::ir::abi_piece
-use super::super::ir::abi_plan_new
-use super::super::ir::copy_width
-use super::super::ir::ik_float
-use super::super::ir::ik_signed
-use super::super::ir::ik_width
-use super::super::ir::ik_xmm
-use super::super::ir::ir_arg
-use super::super::ir::ir_fits32
-use super::super::ir::ir_type_kind
-use super::super::ir::opt_const
-use super::super::ir::opt_ext_same
-use super::super::ir::opt_fits32
-use super::super::ir::opt_same_operand
-use super::super::ir::opt_upper
-use super::super::ir::ssa_resolve
-use super::super::link::CodeFragment
-use super::super::link::DataItem
-use super::super::link::OwnCode
-use super::super::link::RELOC_A64_CALL
-use super::super::link::RELOC_A64_GOT_LOW
-use super::super::link::RELOC_A64_GOT_PAGE
-use super::super::link::RELOC_A64_LOW
-use super::super::link::RELOC_A64_PAGE
-use super::super::link::Relocation
-use super::super::link::SYMBOL_FUNCTION
-use super::super::link::SYMBOL_GLOBAL
-use super::super::link::SYMBOL_LABEL
-use super::super::link::SYMBOL_SOURCE_NAME
-use super::super::link::TextData
-use super::super::link::TextLabel
-use super::super::link::TextSymbol
-use super::super::link::own_join
-use super::super::link::own_place
+use super::super::base::{
+	Arena, Buf, Str, Vec, alignTo, arena_alloc, buf_byte, buf_hex, buf_str, buf_uint, clock_ns, fatal, imax, imin, itoa,
+	slen, str_cat, str_cat3, str_dup, str_empty, str_eq, vec_make_zero, vec_new, vec_push, vec_push_isize
+}
+use super::super::ast::{FENCE_READ, FENCE_WRITE, TYPE_ARRAY, TYPE_F32, TYPE_F64, TYPE_RECORD, TYPE_VOID, element_width}
+use super::super::check::{Node, Type, VFunction, VProgram, span_mark, unqualified, vaggregate, vmodule_path}
+use super::super::ir::{
+	ABI_INDIRECT, ABI_STACK, AbiPiece, AbiPlan, BK_IF, BK_PLAIN, BK_RET, CC_EQ, CC_GE, CC_LT, CC_NE, IK_BOOL, IK_I16,
+	IK_I32, IK_I8, IK_PTR, IK_U32, IK_U64, IK_VOID, IR_ADD, IR_AND, IR_ARG, IR_BITCAST, IR_BSWAP, IR_CALL,
+	IR_CALL_RESULT, IR_CLZ, IR_CMP, IR_CONST, IR_COPY, IR_CTZ, IR_DIV, IR_EXT, IR_F2F, IR_FCONV, IR_FENCE, IR_INCOMING,
+	IR_ITOF, IR_LOAD, IR_MEMCPY, IR_MEMZERO, IR_MMIO_READ, IR_MMIO_WRITE, IR_MUL, IR_MULHS, IR_MULHU, IR_NEG, IR_NOT,
+	IR_OFF_PTR, IR_OR, IR_PHI, IR_POPCNT, IR_REM, IR_ROTR, IR_SAR, IR_SELECT, IR_SHL, IR_SHR, IR_SLOT_ADDR, IR_SQRT,
+	IR_STORE, IR_SUB, IR_SYMBOL_CONST, IR_SYMBOL_STRING, IR_SYM_ADDR, IR_TRAP, IR_TRAP_IF, IR_XOR, IrBlock, IrFunc,
+	IrSlot, IrSymbol, IrValue, ORIGIN_CHECK, ORIGIN_CODE, abi_location_new, abi_piece, abi_plan_new, copy_width,
+	ik_float, ik_signed, ik_width, ik_xmm, ir_arg, ir_fits32, ir_type_kind, opt_const, opt_ext_same, opt_fits32,
+	opt_same_operand, opt_upper, ssa_resolve
+}
+use super::super::link::{
+	CodeFragment, DataItem, OwnCode, RELOC_A64_CALL, RELOC_A64_GOT_LOW, RELOC_A64_GOT_PAGE, RELOC_A64_LOW,
+	RELOC_A64_PAGE, Relocation, SYMBOL_FUNCTION, SYMBOL_GLOBAL, SYMBOL_LABEL, SYMBOL_SOURCE_NAME, TextData, TextLabel,
+	TextSymbol, own_join, own_place
+}
 use super::super::elf::StartCode
-use super::lir::ISel
-use super::lir::LBlock
-use super::lir::LCall
-use super::lir::LFunc
-use super::lir::LInst
-use super::lir::LLoop
-use super::lir::LO_BLOCK
-use super::lir::LO_IMM
-use super::lir::LO_MEM
-use super::lir::LO_REG
-use super::lir::LO_SYM
-use super::lir::LO_TRAP
-use super::lir::LOp
-use super::lir::LP_DEBUG
-use super::lir::LP_RET
-use super::lir::LREG_VIRTUAL
-use super::lir::LirMachine
-use super::lir::bits_clear
-use super::lir::bits_copy
-use super::lir::bits_has
-use super::lir::bits_new
-use super::lir::bits_set
-use super::lir::em_copy_tests
-use super::lir::em_falls
-use super::lir::em_forward
-use super::lir::em_lay_aside
-use super::lir::em_loop_headers
-use super::lir::em_order
-use super::lir::em_rotate_loops
-use super::lir::em_sink_exits
-use super::lir::isel_count_uses
-use super::lir::isel_def
-use super::lir::isel_emit
-use super::lir::isel_fold_addresses
-use super::lir::isel_mark_fused
-use super::lir::isel_move
-use super::lir::isel_new_fp
-use super::lir::isel_new_reg
-use super::lir::isel_phi_copies
-use super::lir::isel_remat
-use super::lir::isel_start
-use super::lir::isel_trap
-use super::lir::lblk
-use super::lir::lfunc_allocate
-use super::lir::lfunc_live
-use super::lir::lfunc_loops
-use super::lir::lfunc_new_like
-use super::lir::limm
-use super::lir::lir_effects
-use super::lir::lmem
-use super::lir::lop_new
-use super::lir::lreg
-use super::data_item_text
-use super::fragment_lists
-use super::fragment_targets
-use super::print_data
-use super::program_own
+use super::lir::{
+	ISel, LBlock, LCall, LFunc, LInst, LLoop, LO_BLOCK, LO_IMM, LO_MEM, LO_REG, LO_SYM, LO_TRAP, LOp, LP_DEBUG, LP_RET,
+	LREG_VIRTUAL, LirMachine, bits_clear, bits_copy, bits_has, bits_new, bits_set, em_copy_tests, em_falls, em_forward,
+	em_lay_aside, em_loop_headers, em_order, em_rotate_loops, em_sink_exits, isel_count_uses, isel_def, isel_emit,
+	isel_fold_addresses, isel_mark_fused, isel_move, isel_new_fp, isel_new_reg, isel_phi_copies, isel_remat, isel_start,
+	isel_trap, lblk, lfunc_allocate, lfunc_live, lfunc_loops, lfunc_new_like, limm, lir_effects, lmem, lop_new, lreg
+}
+use super::{data_item_text, fragment_lists, fragment_targets, print_data, program_own}

@@ -11,74 +11,19 @@ mod wasm
 source fragment
 source dispatch
 
-use super::base::Arena
-use super::base::Buf
-use super::base::Err
-use super::base::MEM_TASK
-use super::base::Table
-use super::base::Vec
-use super::base::arena_alloc
-use super::base::arena_free
-use super::base::arena_new
-use super::base::arena_reset
-use super::base::buf_new
-use super::base::buf_str
-use super::base::buf_uint
-use super::base::clock_ns
-use super::base::err_none
-use super::base::heap_table_new
-use super::base::imax
-use super::base::itoa
-use super::base::slen
-use super::base::str_cat
-use super::base::str_eq
-use super::base::table_free
-use super::base::table_get_str
-use super::base::table_new
-use super::base::table_put_str
-use super::base::vec_new
-use super::base::vec_push
-use super::target::ARCH_AARCH64
-use super::target::ARCH_WASM
-use super::target::ARCH_X86_64
-use super::target::Target
-use super::check::Type
-use super::check::VFunction
-use super::check::VProgram
-use super::check::span_mark
-use super::ir::AbiPlan
-use super::ir::IrFunc
-use super::ir::ig_function
-use super::ir::ssa_optimize
-use super::link::CodeFragment
-use super::link::DataItem
-use super::link::OwnCode
-use super::link::Relocation
-use super::link::TextData
-use super::link::TextLabel
-use super::link::TextSymbol
-use super::link::own_new
-use super::elf::LinkOptions
-use super::elf::link_executable
-use super::elf::object_file
-use x86_64::x86_abi
-use x86_64::x86_assembly
-use x86_64::x86_function
-use x86_64::x86_merge
-use x86_64::x86_of
-use x86_64::x86_start
-use x86_64::x86_start_code
-use x86_64::x86_state_new
-use x86_64::x86_verify_debug
-use x86_64::x86_view_free
-use aarch64::a64_abi
-use aarch64::a64_assembly
-use aarch64::a64_function
-use aarch64::a64_merge
-use aarch64::a64_own
-use aarch64::a64_start_code
-use wasm::wasm_abi
-use wasm::wasm_assembly
-use wasm::wasm_function
-use wasm::wasm_merge
-use wasm::wasm_object
+use super::base::{
+	Arena, Buf, Err, MEM_TASK, Table, Vec, arena_alloc, arena_free, arena_new, arena_reset, buf_new, buf_str, buf_uint,
+	clock_ns, err_none, heap_table_new, imax, itoa, slen, str_cat, str_eq, table_free, table_get_str, table_new,
+	table_put_str, vec_new, vec_push
+}
+use super::target::{ARCH_AARCH64, ARCH_WASM, ARCH_X86_64, Target}
+use super::check::{Type, VFunction, VProgram, span_mark}
+use super::ir::{AbiPlan, IrFunc, ig_function, ssa_optimize}
+use super::link::{CodeFragment, DataItem, OwnCode, Relocation, TextData, TextLabel, TextSymbol, own_new}
+use super::elf::{LinkOptions, link_executable, object_file}
+use x86_64::{
+	x86_abi, x86_assembly, x86_function, x86_merge, x86_of, x86_start, x86_start_code, x86_state_new, x86_verify_debug,
+	x86_view_free
+}
+use aarch64::{a64_abi, a64_assembly, a64_function, a64_merge, a64_own, a64_start_code}
+use wasm::{wasm_abi, wasm_assembly, wasm_function, wasm_merge, wasm_object}

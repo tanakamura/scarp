@@ -1059,12 +1059,19 @@ pub F parse_decl(p: *Parser) -> AstDecl:
 		decl = AstDecl::STATIC_IF(parse_static_if_items(p, first.start, "static_if"))
 	elif str_eq(word.text, "use"):
 		let path = p_peek(p)
-		if path.kind != TNAME || !(is_path(p.mem, path.text) || is_identifier(path.text)) || path_anchor(path.text):
+		let us = ptrcast(*Use, arena_alloc(p.mem, sizeof(Use)))
+		let group = use_group_follows(p)
+		# Before ::{ the path is that of a module, which may be super alone.
+		let whole = path.text
+		if group:
+			whole = str_cat(p.mem, whole, "::a")
+		if path.kind != TNAME || !(is_path(p.mem, whole) || is_identifier(whole)) || path_anchor(whole):
 			p_fail(p, path, 206, "a use path is [root:: | self:: | super::...] name::...::name [SPEC-module-paths]")
 		p_next(p)
-		let us = ptrcast(*Use, arena_alloc(p.mem, sizeof(Use)))
 		us.path = p_token(p, path)
-		if p_is_word(p, "as"):
+		if group:
+			parse_use_names(p, us)
+		elif p_is_word(p, "as"):
 			p_next(p)
 			us.alias = p_name(p, "alias")
 		us.token = p_span(p, first.start, "use")
@@ -1692,6 +1699,35 @@ pub F parse_typ(p: *Parser) -> AstType:
 	ret AstType::NIL
 
 # Blocks and statements.
+
+# use_group_follows tells whether ::{ stands after the next word.
+F use_group_follows(p: *Parser) -> bool:
+	let at = p_peek(p).end
+	let i: isize = 1
+	while i <= 3:
+		let t = p_peek_at(p, i)
+		if t.kind != TOP || t.start != at + i - 1 || !str_eq(t.text, str_sub("::{", i - 1, i)):
+			ret false
+		i = i + 1
+	ret true
+
+# parse_use_names reads ::{a, b as c}, after the path of the module (docs/language_v2/syntax.md).
+F parse_use_names(p: *Parser, use_: *Use):
+	p_next(p)
+	p_next(p)
+	p_next(p)
+	use_.names = vec_new(p.mem, cvt(isize, sizeof(*UseName)))
+	while use_.names.len == 0 || !p_is_op(p, "}"):
+		let item = ptrcast(*UseName, arena_alloc(p.mem, sizeof(UseName)))
+		item.name = p_name(p, "imported")
+		if p_is_word(p, "as"):
+			p_next(p)
+			item.alias = p_name(p, "alias")
+		vec_push(&use_.names, &item)
+		if !p_is_op(p, ","):
+			break
+		p_next(p)
+	p_expect_op(p, "}", "after the names, as in use base::{Arena, Vec as List}")
 
 # parse_block reads the body after a line ending in ':': the lines one tab deeper, or none.
 pub F parse_block(p: *Parser, at: *Token) -> *AstBlock:

@@ -1,4 +1,4 @@
-# Strings, characters, let of a tuple, and ret of a slice
+# Strings, characters, let of a tuple, ret of a slice, and use of several names
 
 ## The text of a string
 <a id="v2-string-text"></a>
@@ -48,3 +48,16 @@ ret []const char{data: p, len: n}
 ```
 
 The words of statements can name values, so `ret[i] = 1` assigns to a variable `ret`. `[]` is no index: `ret []T{...}` returns.
+
+## use of several names
+<a id="v2-use-names"></a>
+
+```scarp
+use super::base::{Arena, Vec as List, put}
+use super::{check, json}
+```
+
+`use path::{a, b as c}` is `use path::a` and `use path::b as c`. The path is that of a module, and may be `root`, `self` or
+`super` alone. Between the braces are one name or more, no paths, and maybe a comma after the last; lines may break there as in
+any brackets. `scarpc fmt` writes it on one line, or, when that is longer than 120 columns, fills lines of their own. There is
+still no use of all the names of a module: what a name is stays written in the module that uses it.

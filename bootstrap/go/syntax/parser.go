@@ -972,12 +972,20 @@ func (p *parser) decl() AstDecl {
 		p.expectNewline("the fragment name")
 	case "use":
 		path := p.peek()
-		if path.kind != tNAME || !(isPath(path.text) || isIdentifier(path.text)) || pathAnchors[path.text] {
+		group := p.useGroupFollows()
+		// Before ::{ the path is that of a module, which may be super alone.
+		whole := path.text
+		if group {
+			whole += "::a"
+		}
+		if path.kind != tNAME || !(isPath(whole) || isIdentifier(whole)) || pathAnchors[whole] {
 			p.fail(path, 206, "a use path is [root:: | self:: | super::...] name::...::name [SPEC-module-paths]")
 		}
 		p.next()
 		use := &Use{Path: p.token(path)}
-		if p.isWord("as") {
+		if group {
+			p.useNames(use)
+		} else if p.isWord("as") {
 			p.next()
 			use.Alias = p.name("alias")
 		}
@@ -1374,6 +1382,37 @@ func (p *parser) stmtOrSkip() (s AstStmt) {
 		}
 	}()
 	return p.stmt()
+}
+
+// useGroupFollows tells whether ::{ stands after the next word.
+func (p *parser) useGroupFollows() bool {
+	at := p.peek().end
+	for i, op := range []string{":", ":", "{"} {
+		if t := p.peekAt(i + 1); t.kind != tOP || t.start != at+i || t.text != op {
+			return false
+		}
+	}
+	return true
+}
+
+// useNames reads ::{a, b as c}, after the path of the module (docs/language_v2/syntax.md).
+func (p *parser) useNames(use *Use) {
+	p.next()
+	p.next()
+	p.next()
+	for len(use.Names) == 0 || !p.isOp("}") {
+		item := &UseName{Name: p.name("imported")}
+		if p.isWord("as") {
+			p.next()
+			item.Alias = p.name("alias")
+		}
+		use.Names = append(use.Names, item)
+		if !p.isOp(",") {
+			break
+		}
+		p.next()
+	}
+	p.expectOp("}", "after the names, as in use base::{Arena, Vec as List}")
 }
 
 func (p *parser) colon(what string) {

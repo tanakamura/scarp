@@ -144,26 +144,8 @@ pub F target_has(mem: *Arena, t: *Target, list: Str) -> bool:
 			ret false
 	ret true
 
-use super::base::Arena
-use super::base::Str
-use super::base::Vec
-use super::base::arena_alloc
-use super::base::buf_byte
-use super::base::buf_new
-use super::base::buf_str
-use super::base::buf_text
-use super::base::host_target
-use super::base::itoa
-use super::base::slen
-use super::base::str_cat3
-use super::base::str_contains
-use super::base::str_eq
-use super::base::str_from
-use super::base::str_has_prefix
-use super::base::str_index_byte
-use super::base::str_split
-use super::base::str_sub
-use super::base::str_trim_space
-use super::base::vec_new
-use super::base::vec_push
-use super::base::vec_push_isize
+use super::base::{
+	Arena, Str, Vec, arena_alloc, buf_byte, buf_new, buf_str, buf_text, host_target, itoa, slen, str_cat3, str_contains,
+	str_eq, str_from, str_has_prefix, str_index_byte, str_split, str_sub, str_trim_space, vec_new, vec_push,
+	vec_push_isize
+}

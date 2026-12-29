@@ -88,6 +88,7 @@ var (
 	initType    = reflect.TypeOf((*syntax.FieldInit)(nil))
 	variantType = reflect.TypeOf((*syntax.Variant)(nil))
 	caseType    = reflect.TypeOf((*syntax.Case)(nil))
+	useNameType = reflect.TypeOf((*syntax.UseName)(nil))
 	sourceType  = reflect.TypeOf((*syntax.CompilationUnit)(nil))
 	nodeClasses = []reflect.Type{exprType, typeType, stmtType, declType}
 )
@@ -164,6 +165,10 @@ func tokens(node any, visit func(*syntax.Token)) {
 		case f.Type().Kind() == reflect.Slice && f.Type().Elem() == tokenType:
 			for j := 0; j < f.Len(); j++ {
 				visit(f.Index(j).Interface().(*syntax.Token))
+			}
+		case f.Type().Kind() == reflect.Slice && f.Type().Elem() == useNameType:
+			for j := 0; j < f.Len(); j++ {
+				tokens(f.Index(j).Interface(), visit)
 			}
 		}
 	}

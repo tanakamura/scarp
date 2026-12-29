@@ -6,130 +6,28 @@ source scheduler
 source cache
 source frontend
 
-use super::base::Arena
-use super::base::Buf
-use super::base::Cond
-use super::base::Err
-use super::base::Fp
-use super::base::MEM_PROGRAM
-use super::base::MEM_SHARED
-use super::base::MEM_TASK
-use super::base::Mutex
-use super::base::Str
-use super::base::Table
-use super::base::Vec
-use super::base::arena_adopt
-use super::base::arena_alloc
-use super::base::arena_free
-use super::base::arena_new
-use super::base::buf_byte
-use super::base::buf_bytes_of
-use super::base::buf_new
-use super::base::buf_reserve
-use super::base::buf_str
-use super::base::buf_text
-use super::base::buf_uint
-use super::base::clock_ns
-use super::base::cstr
-use super::base::errDiagnostic
-use super::base::err_is
-use super::base::err_none
-use super::base::fatal
-use super::base::file_size
-use super::base::fp_eq
-use super::base::fp_hex
-use super::base::fp_of
-use super::base::fp_parse
-use super::base::heap_buf_new
-use super::base::heap_table_new
-use super::base::hex16
-use super::base::imin
-use super::base::itoa
-use super::base::mutex_init
-use super::base::mutex_lock
-use super::base::mutex_unlock
-use super::base::pthread_cond_broadcast
-use super::base::pthread_cond_init
-use super::base::pthread_cond_signal
-use super::base::pthread_cond_wait
-use super::base::pthread_create
-use super::base::pthread_join
-use super::base::read_file
-use super::base::realpath
-use super::base::slen
-use super::base::str_cat
-use super::base::str_cat3
-use super::base::str_empty
-use super::base::str_eq
-use super::base::str_has_prefix
-use super::base::str_split
-use super::base::str_sub
-use super::base::tab_get_of
-use super::base::tab_put_of
-use super::base::table_free
-use super::base::table_get_str
-use super::base::table_merge
-use super::base::table_new
-use super::base::table_put_str
-use super::base::vec_new
-use super::base::vec_push
-use super::base::vec_push_isize
-use super::base::vec_reserve
-use super::base::write_file_atomic
-use super::ast::AstDecl
-use super::ast::CompilationUnit
-use super::ast::Diagnostic
-use super::ast::Report
-use super::ast::TYPE_NAT
-use super::ast::VSource
-use super::ast::report_add
-use super::ast::report_broken
-use super::ast::report_new
-use super::ast::report_restart
-use super::ast::report_warn
-use super::syntax::body_extent
-use super::syntax::printer_source
-use super::check::Loader
-use super::check::Pair
-use super::check::TaskSpan
-use super::check::VDeclaration
-use super::check::VFunction
-use super::check::VModule
-use super::check::VProgram
-use super::check::flag_get_of
-use super::check::flag_set_of
-use super::check::fp_type
-use super::check::function_key
-use super::check::function_text
-use super::check::is_diag
-use super::check::load_file
-use super::check::lookup_fp
-use super::check::note_read
-use super::check::path_dir
-use super::check::path_join
-use super::check::span_mark
-use super::check::vd_check_function
-use super::check::vhere_find
-use super::check::vload_program
-use super::check::vmodule_path
-use super::check::vprogram_index_names
-use super::check::vprogram_resolve_declarations
-use super::check::vprogram_resolve_linkage
-use super::check::vresolve_functions
-use super::check::vsource_tree
-use super::link::CodeFragment
-use super::link::Relocation
-use super::link::TextData
-use super::link::TextLabel
-use super::link::TextSymbol
-use super::backend::backend_assembly
-use super::backend::backend_object
-use super::backend::backend_start
-use super::backend::backend_verify_debug
-use super::backend::code_arenas_free
-use super::backend::fragment_free
-use super::backend::fragment_lists
-use super::backend::fragment_targets
-use super::backend::vafragment
-use super::backend::vafragment_context
-use super::backend::vamerge_program
+use super::base::{
+	Arena, Buf, Cond, Err, Fp, MEM_PROGRAM, MEM_SHARED, MEM_TASK, Mutex, Str, Table, Vec, arena_adopt, arena_alloc,
+	arena_free, arena_new, buf_byte, buf_bytes_of, buf_new, buf_reserve, buf_str, buf_text, buf_uint, clock_ns, cstr,
+	errDiagnostic, err_is, err_none, fatal, file_size, fp_eq, fp_hex, fp_of, fp_parse, heap_buf_new, heap_table_new,
+	hex16, imin, itoa, mutex_init, mutex_lock, mutex_unlock, pthread_cond_broadcast, pthread_cond_init,
+	pthread_cond_signal, pthread_cond_wait, pthread_create, pthread_join, read_file, realpath, slen, str_cat, str_cat3,
+	str_empty, str_eq, str_has_prefix, str_split, str_sub, tab_get_of, tab_put_of, table_free, table_get_str,
+	table_merge, table_new, table_put_str, vec_new, vec_push, vec_push_isize, vec_reserve, write_file_atomic
+}
+use super::ast::{
+	AstDecl, CompilationUnit, Diagnostic, Report, TYPE_NAT, VSource, report_add, report_broken, report_new,
+	report_restart, report_warn
+}
+use super::syntax::{body_extent, printer_source}
+use super::check::{
+	Loader, Pair, TaskSpan, VDeclaration, VFunction, VModule, VProgram, flag_get_of, flag_set_of, fp_type, function_key,
+	function_text, is_diag, load_file, lookup_fp, note_read, path_dir, path_join, span_mark, vd_check_function,
+	vhere_find, vload_program, vmodule_path, vprogram_index_names, vprogram_resolve_declarations,
+	vprogram_resolve_linkage, vresolve_functions, vsource_tree
+}
+use super::link::{CodeFragment, Relocation, TextData, TextLabel, TextSymbol}
+use super::backend::{
+	backend_assembly, backend_object, backend_start, backend_verify_debug, code_arenas_free, fragment_free,
+	fragment_lists, fragment_targets, vafragment, vafragment_context, vamerge_program
+}

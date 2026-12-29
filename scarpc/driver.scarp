@@ -7,43 +7,12 @@ unit main
 
 mod base
 
-use base::Arena
-use base::Buf
-use base::Err
-use base::MEM_PROGRAM
-use base::Str
-use base::Vec
-use base::arena_alloc
-use base::arena_new
-use base::buf_byte
-use base::buf_new
-use base::buf_str
-use base::buf_text
-use base::cstr
-use base::err_is
-use base::err_none
-use base::exit
-use base::from_cstr
-use base::host_target
-use base::read_file
-use base::slen
-use base::stat_path
-use base::str_cat
-use base::str_cat3
-use base::str_cmp
-use base::str_contains
-use base::str_empty
-use base::str_eq
-use base::str_from
-use base::str_has_prefix
-use base::str_has_suffix
-use base::str_index
-use base::str_index_byte
-use base::str_last_index_byte
-use base::str_sub
-use base::vec_new
-use base::vec_push
-use base::write
+use base::{
+	Arena, Buf, Err, MEM_PROGRAM, Str, Vec, arena_alloc, arena_new, buf_byte, buf_new, buf_str, buf_text, cstr, err_is,
+	err_none, exit, from_cstr, host_target, read_file, slen, stat_path, str_cat, str_cat3, str_cmp, str_contains,
+	str_empty, str_eq, str_from, str_has_prefix, str_has_suffix, str_index, str_index_byte, str_last_index_byte,
+	str_sub, vec_new, vec_push, write
+}
 
 F execv(path: *const u8, argv: **u8) -> i32 extern "execv"
 F readlink(path: *const u8, buf: *u8, size: usize) -> i64 extern "readlink"

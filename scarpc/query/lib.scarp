@@ -6,153 +6,33 @@ source query_core
 source query
 source query_debug
 
-use super::base::Arena
-use super::base::Buf
-use super::base::Err
-use super::base::Nat
-use super::base::Str
-use super::base::Table
-use super::base::Vec
-use super::base::arena_alloc
-use super::base::buf_byte
-use super::base::buf_hex
-use super::base::buf_int
-use super::base::buf_new
-use super::base::buf_str
-use super::base::buf_text
-use super::base::buf_uint
-use super::base::cstr
-use super::base::err_is
-use super::base::err_none
-use super::base::from_cstr
-use super::base::hex
-use super::base::imax
-use super::base::imin
-use super::base::is_directory
-use super::base::is_space
-use super::base::itoa
-use super::base::nat_copy
-use super::base::nat_from_u64
-use super::base::nat_is_zero
-use super::base::nat_mul
-use super::base::nat_mul_small
-use super::base::nat_shl
-use super::base::nat_trim
-use super::base::read
-use super::base::read_file
-use super::base::realpath
-use super::base::slen
-use super::base::stat_path
-use super::base::str_cat
-use super::base::str_cat3
-use super::base::str_cmp
-use super::base::str_count
-use super::base::str_dup
-use super::base::str_empty
-use super::base::str_eq
-use super::base::str_from
-use super::base::str_has_prefix
-use super::base::str_has_suffix
-use super::base::str_index
-use super::base::str_index_byte
-use super::base::str_join
-use super::base::str_last_index_byte
-use super::base::str_split
-use super::base::str_sub
-use super::base::str_trim_prefix
-use super::base::str_trim_right
-use super::base::str_trim_space
-use super::base::tab_get_of
-use super::base::tab_key_at
-use super::base::tab_put_of
-use super::base::tab_val_at
-use super::base::table_get_str
-use super::base::table_new
-use super::base::table_put_str
-use super::base::utoa
-use super::base::utf8_value
-use super::base::utf8_width
-use super::base::vec_new
-use super::base::vec_push
-use super::base::vec_push_isize
-use super::base::vf_float32_bits
-use super::base::vf_float_bits
-use super::target::target_default
-use super::target::target_find
-use super::ast::AstAttr
-use super::ast::AstBlock
-use super::ast::AstDecl
-use super::ast::AstExpr
-use super::ast::AstParam
-use super::ast::AstStmt
-use super::ast::AstType
-use super::ast::Case
-use super::ast::CompilationUnit
-use super::ast::FieldInit
-use super::ast::TYPE_BOOL
-use super::ast::TYPE_F32
-use super::ast::TYPE_F64
-use super::ast::TYPE_I8
-use super::ast::TYPE_STORAGE
-use super::ast::TYPE_U64
-use super::ast::TYPE_VIEW
-use super::ast::Token
-use super::ast::VSource
-use super::ast::Variant
-use super::ast::decl_token
-use super::ast::expr_token
-use super::ast::stmt_token
-use super::ast::type_token
+use super::base::{
+	Arena, Buf, Err, Nat, Str, Table, Vec, arena_alloc, buf_byte, buf_hex, buf_int, buf_new, buf_str, buf_text,
+	buf_uint, cstr, err_is, err_none, from_cstr, hex, imax, imin, is_directory, is_space, itoa, nat_copy, nat_from_u64,
+	nat_is_zero, nat_mul, nat_mul_small, nat_shl, nat_trim, read, read_file, realpath, slen, stat_path, str_cat,
+	str_cat3, str_cmp, str_count, str_dup, str_empty, str_eq, str_from, str_has_prefix, str_has_suffix, str_index,
+	str_index_byte, str_join, str_last_index_byte, str_split, str_sub, str_trim_prefix, str_trim_right, str_trim_space,
+	tab_get_of, tab_key_at, tab_put_of, tab_val_at, table_get_str, table_new, table_put_str, utoa, utf8_value,
+	utf8_width, vec_new, vec_push, vec_push_isize, vf_float32_bits, vf_float_bits
+}
+use super::target::{target_default, target_find}
+use super::ast::{
+	AstAttr, AstBlock, AstDecl, AstExpr, AstParam, AstStmt, AstType, Case, CompilationUnit, FieldInit, TYPE_BOOL,
+	TYPE_F32, TYPE_F64, TYPE_I8, TYPE_STORAGE, TYPE_U64, TYPE_VIEW, Token, VSource, Variant, decl_token, expr_token,
+	stmt_token, type_token
+}
 use super::syntax::vparse
-use super::check::Loader
-use super::check::Node
-use super::check::Type
-use super::check::VFunction
-use super::check::VModule
-use super::check::VProgram
-use super::check::is_diag
-use super::check::path_dir
-use super::check::path_join
-use super::check::str_last_index
-use super::check::str_list_has
-use super::check::type_node_ptr
-use super::check::unqualified
-use super::check::vaggregate
-use super::check::vcheck_program
-use super::check::vcontext
-use super::check::vd_type_name
-use super::check::vload_program
-use super::check::vmodule_path
-use super::check::vprogram_resolve
+use super::check::{
+	Loader, Node, Type, VFunction, VModule, VProgram, is_diag, path_dir, path_join, str_last_index, str_list_has,
+	type_node_ptr, unqualified, vaggregate, vcheck_program, vcontext, vd_type_name, vload_program, vmodule_path,
+	vprogram_resolve
+}
 use super::ir::ORIGIN_CODE
-use super::link::elf_u16
-use super::link::elf_u32
-use super::link::elf_u64
-use super::elf::PT_LOAD
-use super::elf::PT_NOTE
-use super::backend::x86_64::DebugFunction
-use super::backend::x86_64::DebugInfo
-use super::backend::x86_64::FrameRule
-use super::backend::x86_64::Location
-use super::backend::x86_64::ORIGIN_PROLOGUE
-use super::backend::x86_64::Origin
-use super::backend::x86_64::VM_REG_R11
-use super::backend::x86_64::VM_REG_RBP
-use super::backend::x86_64::VM_REG_RSP
-use super::backend::x86_64::codegen_debug
-use super::backend::x86_64::entry_frame
-use super::backend::x86_64::frame_rule_eq
-use super::backend::x86_64::frame_rule_string
-use super::backend::x86_64::info_function_at
-use super::backend::x86_64::info_instruction_at
-use super::backend::x86_64::info_spelling
-use super::backend::x86_64::is_body_frame
-use super::backend::x86_64::location_string
-use super::backend::x86_64::new_value_flow
-use super::backend::x86_64::node_set_add
-use super::backend::x86_64::node_set_has
-use super::backend::x86_64::node_vec_new
-use super::backend::x86_64::origin_role_name
-use super::backend::x86_64::value_flow_before
-use super::backend::x86_64::value_size
-use super::backend::x86_64::x86_of
+use super::link::{elf_u16, elf_u32, elf_u64}
+use super::elf::{PT_LOAD, PT_NOTE}
+use super::backend::x86_64::{
+	DebugFunction, DebugInfo, FrameRule, Location, ORIGIN_PROLOGUE, Origin, VM_REG_R11, VM_REG_RBP, VM_REG_RSP,
+	codegen_debug, entry_frame, frame_rule_eq, frame_rule_string, info_function_at, info_instruction_at, info_spelling,
+	is_body_frame, location_string, new_value_flow, node_set_add, node_set_has, node_vec_new, origin_role_name,
+	value_flow_before, value_size, x86_of
+}

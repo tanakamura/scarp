@@ -14,204 +14,28 @@ source control_flow
 source checker
 source driver
 
-use super::base::Arena
-use super::base::Buf
-use super::base::Err
-use super::base::Fp
-use super::base::MEM_SHARED
-use super::base::Mutex
-use super::base::Str
-use super::base::Table
-use super::base::Vec
-use super::base::alignTo
-use super::base::alpha
-use super::base::arena_alloc
-use super::base::arena_free
-use super::base::arena_new
-use super::base::buf_byte
-use super::base::buf_hex
-use super::base::buf_int
-use super::base::buf_new
-use super::base::buf_str
-use super::base::buf_text
-use super::base::buf_uint
-use super::base::clock_ns
-use super::base::decimal_into
-use super::base::errDiagnostic
-use super::base::err_is
-use super::base::err_none
-use super::base::exit
-use super::base::fatal
-use super::base::fatal4
-use super::base::file_size
-use super::base::flag_get_str
-use super::base::fp_hex
-use super::base::fp_of
-use super::base::host_digit
-use super::base::imax
-use super::base::itoa
-use super::base::mutex_init_recursive
-use super::base::mutex_lock
-use super::base::mutex_unlock
-use super::base::read
-use super::base::read_file
-use super::base::realpath
-use super::base::slen
-use super::base::str_cat
-use super::base::str_cat3
-use super::base::str_empty
-use super::base::str_eq
-use super::base::str_from
-use super::base::str_has_prefix
-use super::base::str_index
-use super::base::str_last_index_byte
-use super::base::str_split
-use super::base::str_sub
-use super::base::str_trim_prefix
-use super::base::str_trim_right
-use super::base::tab_get_of
-use super::base::tab_put_of
-use super::base::table_get_str
-use super::base::table_has_str
-use super::base::table_new
-use super::base::table_put_str
-use super::base::vb
-use super::base::vec_new
-use super::base::vec_push
-use super::base::vec_push_isize
-use super::base::vf_float32_bits
-use super::base::vf_float_bits
-use super::base::write_file_atomic
-use super::target::INSN_FIXED
-use super::target::INSN_IMM
-use super::target::INSN_MEM
-use super::target::INSN_XMM
-use super::target::Insn
-use super::target::Target
-use super::target::insn_count
-use super::target::insn_read
-use super::target::target_has
-use super::ast::ATTR_ALIGN
-use super::ast::ATTR_EFFECT
-use super::ast::ATTR_INLINE
-use super::ast::AddrOf
-use super::ast::AstAttr
-use super::ast::AstBlock
-use super::ast::AstDecl
-use super::ast::AstExpr
-use super::ast::AstParam
-use super::ast::AstStmt
-use super::ast::AstType
-use super::ast::Binary
-use super::ast::Call
-use super::ast::CompilationUnit
-use super::ast::Cvt
-use super::ast::ExternData
-use super::ast::ExternFunc
-use super::ast::Field
-use super::ast::Func
-use super::ast::If
-use super::ast::Index
-use super::ast::LIT_FALSE
-use super::ast::LIT_FLOAT
-use super::ast::LIT_INF
-use super::ast::LIT_INT
-use super::ast::LIT_NAN
-use super::ast::LIT_NULL
-use super::ast::LIT_STR
-use super::ast::LIT_TRUE
-use super::ast::Let
-use super::ast::Lit
-use super::ast::Match
-use super::ast::Mod
-use super::ast::Name
-use super::ast::Nested
-use super::ast::OP_ADD
-use super::ast::OP_AND
-use super::ast::OP_DIV
-use super::ast::OP_EQ
-use super::ast::OP_GE
-use super::ast::OP_GT
-use super::ast::OP_LAND
-use super::ast::OP_LE
-use super::ast::OP_LNOT
-use super::ast::OP_LOR
-use super::ast::OP_LT
-use super::ast::OP_MUL
-use super::ast::OP_NE
-use super::ast::OP_NEG
-use super::ast::OP_NOT
-use super::ast::OP_OR
-use super::ast::OP_REM
-use super::ast::OP_SHL
-use super::ast::OP_SHR
-use super::ast::OP_SUB
-use super::ast::OP_XOR
-use super::ast::RecordLit
-use super::ast::Report
-use super::ast::Ret
-use super::ast::SliceLit
-use super::ast::StaticIf
-use super::ast::StaticIfItems
-use super::ast::TOKEN_FLOAT
-use super::ast::TOKEN_IDENTIFIER
-use super::ast::TOKEN_INTEGER
-use super::ast::TYPE_ALIAS
-use super::ast::TYPE_ARRAY
-use super::ast::TYPE_BOOL
-use super::ast::TYPE_CONST
-use super::ast::TYPE_F32
-use super::ast::TYPE_F64
-use super::ast::TYPE_FORWARD_RECORD
-use super::ast::TYPE_FUNCTION
-use super::ast::TYPE_I16
-use super::ast::TYPE_I32
-use super::ast::TYPE_I64
-use super::ast::TYPE_I8
-use super::ast::TYPE_NAMED
-use super::ast::TYPE_NAT
-use super::ast::TYPE_PTR
-use super::ast::TYPE_RECORD
-use super::ast::TYPE_SLICE
-use super::ast::TYPE_STORAGE
-use super::ast::TYPE_U16
-use super::ast::TYPE_U32
-use super::ast::TYPE_U64
-use super::ast::TYPE_U8
-use super::ast::TYPE_VECTOR
-use super::ast::TYPE_VIEW
-use super::ast::TYPE_VOID
-use super::ast::Token
-use super::ast::TrapStmt
-use super::ast::TupleLit
-use super::ast::UNOP_BITNOT
-use super::ast::UNOP_NEG
-use super::ast::UNOP_NOT
-use super::ast::Unary
-use super::ast::VSource
-use super::ast::Variant
-use super::ast::ast_type_is_nil
-use super::ast::attr_find
-use super::ast::decl_pub
-use super::ast::decl_token
-use super::ast::element_width
-use super::ast::expr_token
-use super::ast::is_static_if_decl
-use super::ast::isize_kind
-use super::ast::prim_kind_of
-use super::ast::report_add
-use super::ast::report_fail
-use super::ast::report_new
-use super::ast::report_warn
-use super::ast::stmt_is_comment
-use super::ast::stmt_token
-use super::ast::type_token
-use super::ast::usize_kind
-use super::ast::vector_bytes
-use super::ast::vector_element
-use super::ast::vector_kind
-use super::ast::vtoken_new
-use super::syntax::integer_magnitude
-use super::syntax::is_integer_text
-use super::syntax::vparse
-use super::syntax::vparse_body
+use super::base::{
+	Arena, Buf, Err, Fp, MEM_SHARED, Mutex, Str, Table, Vec, alignTo, alpha, arena_alloc, arena_free, arena_new,
+	buf_byte, buf_hex, buf_int, buf_new, buf_str, buf_text, buf_uint, clock_ns, decimal_into, errDiagnostic, err_is,
+	err_none, exit, fatal, fatal4, file_size, flag_get_str, fp_hex, fp_of, host_digit, imax, itoa, mutex_init_recursive,
+	mutex_lock, mutex_unlock, read, read_file, realpath, slen, str_cat, str_cat3, str_empty, str_eq, str_from,
+	str_has_prefix, str_index, str_last_index_byte, str_split, str_sub, str_trim_prefix, str_trim_right, tab_get_of,
+	tab_put_of, table_get_str, table_has_str, table_new, table_put_str, vb, vec_new, vec_push, vec_push_isize,
+	vf_float32_bits, vf_float_bits, write_file_atomic
+}
+use super::target::{INSN_FIXED, INSN_IMM, INSN_MEM, INSN_XMM, Insn, Target, insn_count, insn_read, target_has}
+use super::ast::{
+	ATTR_ALIGN, ATTR_EFFECT, ATTR_INLINE, AddrOf, AstAttr, AstBlock, AstDecl, AstExpr, AstParam, AstStmt, AstType,
+	Binary, Call, CompilationUnit, Cvt, ExternData, ExternFunc, Field, Func, If, Index, LIT_FALSE, LIT_FLOAT, LIT_INF,
+	LIT_INT, LIT_NAN, LIT_NULL, LIT_STR, LIT_TRUE, Let, Lit, Match, Mod, Name, Nested, OP_ADD, OP_AND, OP_DIV, OP_EQ,
+	OP_GE, OP_GT, OP_LAND, OP_LE, OP_LNOT, OP_LOR, OP_LT, OP_MUL, OP_NE, OP_NEG, OP_NOT, OP_OR, OP_REM, OP_SHL, OP_SHR,
+	OP_SUB, OP_XOR, RecordLit, Report, Ret, SliceLit, StaticIf, StaticIfItems, TOKEN_FLOAT, TOKEN_IDENTIFIER,
+	TOKEN_INTEGER, TYPE_ALIAS, TYPE_ARRAY, TYPE_BOOL, TYPE_CONST, TYPE_F32, TYPE_F64, TYPE_FORWARD_RECORD,
+	TYPE_FUNCTION, TYPE_I16, TYPE_I32, TYPE_I64, TYPE_I8, TYPE_NAMED, TYPE_NAT, TYPE_PTR, TYPE_RECORD, TYPE_SLICE,
+	TYPE_STORAGE, TYPE_U16, TYPE_U32, TYPE_U64, TYPE_U8, TYPE_VECTOR, TYPE_VIEW, TYPE_VOID, Token, TrapStmt, TupleLit,
+	UNOP_BITNOT, UNOP_NEG, UNOP_NOT, Unary, VSource, Variant, ast_type_is_nil, attr_find, decl_pub, decl_token,
+	element_width, expr_token, is_static_if_decl, isize_kind, prim_kind_of, report_add, report_fail, report_new,
+	report_warn, stmt_is_comment, stmt_token, type_token, usize_kind, vector_bytes, vector_element, vector_kind,
+	vtoken_new
+}
+use super::syntax::{integer_magnitude, is_integer_text, vparse, vparse_body}

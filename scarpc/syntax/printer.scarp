@@ -579,6 +579,41 @@ pub F type_params_text(mem: *Arena, params: *Vec[*Token]) -> Str:
 		vec_push(&names, &t.data)
 	ret str_cat3(mem, "[", str_join(mem, &names, ", "), "]")
 
+# printer_use_names writes a use of several names: on one line, or, when that is longer than 120, with the names on
+# lines of their own, as many on each as go in 120.
+F printer_use_names(mem: *Arena, head: Str, names: *Vec[*UseName]) -> Vec[Str]:
+	let lines: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+	let texts: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+	let i: isize = 0
+	while i < names.len:
+		let item = names.data[i]
+		let text = item.name.data
+		if item.alias != null:
+			text = str_cat3(mem, text, " as ", item.alias.data)
+		vec_push(&texts, &text)
+		i = i + 1
+	let line = str_cat3(mem, head, "::{", str_cat(mem, str_join(mem, &texts, ", "), "}"))
+	if slen(line) <= 120:
+		vec_push(&lines, &line)
+		ret lines
+	line = str_cat(mem, head, "::{")
+	i = 0
+	while i < texts.len:
+		let text = texts.data[i]
+		# A tab counts as four, and there is a comma.
+		if i == 0 || slen(line) + 3 + 1 + slen(text) + 1 > 120:
+			vec_push(&lines, &line)
+			line = str_cat(mem, "\t", text)
+		else:
+			line = str_cat3(mem, line, " ", text)
+		i = i + 1
+		if i < texts.len:
+			line = str_cat(mem, line, ",")
+	vec_push(&lines, &line)
+	line = "}"
+	vec_push(&lines, &line)
+	ret lines
+
 # printer_decl prints one declaration.
 pub F printer_decl(mem: *Arena, decl: AstDecl) -> Vec[Str]:
 	match decl:
@@ -590,6 +625,8 @@ pub F printer_decl(mem: *Arena, decl: AstDecl) -> Vec[Str]:
 			ret one_line(mem, str_cat(mem, "source ", x.name.data))
 		case AstDecl::USE(x):
 			let text = str_cat(mem, "use ", x.path.data)
+			if x.names.len > 0:
+				ret printer_use_names(mem, text, &x.names)
 			if x.alias != null:
 				text = str_cat3(mem, text, " as ", x.alias.data)
 			ret one_line(mem, text)

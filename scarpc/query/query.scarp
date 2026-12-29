@@ -844,6 +844,11 @@ pub F decl_tokens(out: *Vec[*Token], d: AstDecl):
 			tok_add(out, x.token)
 			tok_add(out, x.path)
 			tok_add(out, x.alias)
+			let i: isize = 0
+			while i < x.names.len:
+				tok_add(out, x.names.data[i].name)
+				tok_add(out, x.names.data[i].alias)
+				i = i + 1
 		case AstDecl::STATIC_IF(x):
 			tok_add(out, x.token)
 	ret

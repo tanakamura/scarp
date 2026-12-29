@@ -17,147 +17,26 @@ source carry
 source copies
 source divide
 
-use super::base::Arena
-use super::base::Str
-use super::base::Table
-use super::base::Vec
-use super::base::alignTo
-use super::base::arena_alloc
-use super::base::arena_reset
-use super::base::clock_ns
-use super::base::fatal
-use super::base::imax
-use super::base::imin
-use super::base::itoa
-use super::base::memcpy
-use super::base::str_cat3
-use super::base::tab_get_of
-use super::base::tab_put_of
-use super::base::table_new
-use super::base::vec_make_zero
-use super::base::vec_new
-use super::base::vec_push
-use super::base::vec_push_isize
-use super::base::vec_reserve
-use super::target::Target
-use super::target::target_has
-use super::ast::OP_ADD
-use super::ast::OP_AND
-use super::ast::OP_DIV
-use super::ast::OP_EQ
-use super::ast::OP_GE
-use super::ast::OP_GT
-use super::ast::OP_LAND
-use super::ast::OP_LE
-use super::ast::OP_LNOT
-use super::ast::OP_LOR
-use super::ast::OP_LT
-use super::ast::OP_MUL
-use super::ast::OP_NE
-use super::ast::OP_NEG
-use super::ast::OP_NOT
-use super::ast::OP_OR
-use super::ast::OP_REM
-use super::ast::OP_SHL
-use super::ast::OP_SHR
-use super::ast::OP_SUB
-use super::ast::OP_XOR
-use super::ast::TYPE_ARRAY
-use super::ast::TYPE_BOOL
-use super::ast::TYPE_F32
-use super::ast::TYPE_F64
-use super::ast::TYPE_FUNCTION
-use super::ast::TYPE_I64
-use super::ast::TYPE_PTR
-use super::ast::TYPE_RECORD
-use super::ast::TYPE_SLICE
-use super::ast::TYPE_STORAGE
-use super::ast::TYPE_U64
-use super::ast::TYPE_VECTOR
-use super::ast::TYPE_VIEW
-use super::ast::TYPE_VOID
-use super::ast::vector_bytes
-use super::ast::vector_element
-use super::ast::vector_kind
-use super::check::INTRINSIC_BITS
-use super::check::INTRINSIC_BSWAP
-use super::check::INTRINSIC_CTZ
-use super::check::INTRINSIC_MULHI
-use super::check::INTRINSIC_POPCOUNT
-use super::check::INTRINSIC_SPLAT
-use super::check::INTRINSIC_SQRT
-use super::check::NCall
-use super::check::NODE_ADDRESS
-use super::check::NODE_AREF
-use super::check::NODE_ARRAY_LITERAL
-use super::check::NODE_AUTOVIEW
-use super::check::NODE_BINARY
-use super::check::NODE_BLOCK
-use super::check::NODE_BREAK
-use super::check::NODE_CALL
-use super::check::NODE_CAST
-use super::check::NODE_CONTINUE
-use super::check::NODE_CONVERT
-use super::check::NODE_DEFER
-use super::check::NODE_DEREF
-use super::check::NODE_DISCARD_CALL
-use super::check::NODE_EXIT
-use super::check::NODE_EXPAND_END
-use super::check::NODE_EXTERNAL
-use super::check::NODE_FENCE
-use super::check::NODE_FIELD
-use super::check::NODE_FUNCTION
-use super::check::NODE_FUNCTION_ADDRESS
-use super::check::NODE_IF
-use super::check::NODE_INLINE
-use super::check::NODE_LET
-use super::check::NODE_LITERAL
-use super::check::NODE_LOCAL
-use super::check::NODE_MMIO
-use super::check::NODE_OFFSET
-use super::check::NODE_RECORD
-use super::check::NODE_RETURN
-use super::check::NODE_SET
-use super::check::NODE_STRING
-use super::check::NODE_SUBSLICE
-use super::check::NODE_SUPPRESS_VIEW
-use super::check::NODE_TRAP
-use super::check::NODE_UNINIT
-use super::check::NODE_WHILE
-use super::check::NODE_ZERO
-use super::check::Node
-use super::check::Type
-use super::check::VConstant
-use super::check::VExternalData
-use super::check::VFunction
-use super::check::VLocal
-use super::check::VProgram
-use super::check::as_array
-use super::check::as_binary
-use super::check::as_block
-use super::check::as_call
-use super::check::as_defer
-use super::check::as_external
-use super::check::as_fence
-use super::check::as_field
-use super::check::as_function
-use super::check::as_if
-use super::check::as_index
-use super::check::as_inline
-use super::check::as_let
-use super::check::as_literal
-use super::check::as_local
-use super::check::as_record
-use super::check::as_set
-use super::check::as_string
-use super::check::as_subslice
-use super::check::as_unary
-use super::check::as_while
-use super::check::signedp
-use super::check::span_mark
-use super::check::unqualified
-use super::check::vaconstant_index
-use super::check::vaggregate
-use super::check::vconstant_node
-use super::check::vfloat_type
-use super::check::width
+use super::base::{
+	Arena, Str, Table, Vec, alignTo, arena_alloc, arena_reset, clock_ns, fatal, imax, imin, itoa, memcpy, str_cat3,
+	tab_get_of, tab_put_of, table_new, vec_make_zero, vec_new, vec_push, vec_push_isize, vec_reserve
+}
+use super::target::{Target, target_has}
+use super::ast::{
+	OP_ADD, OP_AND, OP_DIV, OP_EQ, OP_GE, OP_GT, OP_LAND, OP_LE, OP_LNOT, OP_LOR, OP_LT, OP_MUL, OP_NE, OP_NEG, OP_NOT,
+	OP_OR, OP_REM, OP_SHL, OP_SHR, OP_SUB, OP_XOR, TYPE_ARRAY, TYPE_BOOL, TYPE_F32, TYPE_F64, TYPE_FUNCTION, TYPE_I64,
+	TYPE_PTR, TYPE_RECORD, TYPE_SLICE, TYPE_STORAGE, TYPE_U64, TYPE_VECTOR, TYPE_VIEW, TYPE_VOID, vector_bytes,
+	vector_element, vector_kind
+}
+use super::check::{
+	INTRINSIC_BITS, INTRINSIC_BSWAP, INTRINSIC_CTZ, INTRINSIC_MULHI, INTRINSIC_POPCOUNT, INTRINSIC_SPLAT,
+	INTRINSIC_SQRT, NCall, NODE_ADDRESS, NODE_AREF, NODE_ARRAY_LITERAL, NODE_AUTOVIEW, NODE_BINARY, NODE_BLOCK,
+	NODE_BREAK, NODE_CALL, NODE_CAST, NODE_CONTINUE, NODE_CONVERT, NODE_DEFER, NODE_DEREF, NODE_DISCARD_CALL, NODE_EXIT,
+	NODE_EXPAND_END, NODE_EXTERNAL, NODE_FENCE, NODE_FIELD, NODE_FUNCTION, NODE_FUNCTION_ADDRESS, NODE_IF, NODE_INLINE,
+	NODE_LET, NODE_LITERAL, NODE_LOCAL, NODE_MMIO, NODE_OFFSET, NODE_RECORD, NODE_RETURN, NODE_SET, NODE_STRING,
+	NODE_SUBSLICE, NODE_SUPPRESS_VIEW, NODE_TRAP, NODE_UNINIT, NODE_WHILE, NODE_ZERO, Node, Type, VConstant,
+	VExternalData, VFunction, VLocal, VProgram, as_array, as_binary, as_block, as_call, as_defer, as_external, as_fence,
+	as_field, as_function, as_if, as_index, as_inline, as_let, as_literal, as_local, as_record, as_set, as_string,
+	as_subslice, as_unary, as_while, signedp, span_mark, unqualified, vaconstant_index, vaggregate, vconstant_node,
+	vfloat_type, width
+}

@@ -119,7 +119,17 @@ func vload_decls(context *VProgram, owner *VModule, decls []syntax.AstDecl, gate
 			if d.Alias != nil {
 				alias = d.Alias.Data
 			}
-			owner.Imports = append(owner.Imports, &VImport{Path: d.Path.Data, Alias: alias, Owner: owner, Token: d.Token, At: d.Path, Gate: gate})
+			if len(d.Names) == 0 {
+				owner.Imports = append(owner.Imports, &VImport{Path: d.Path.Data, Alias: alias, Owner: owner, Token: d.Token, At: d.Path, Gate: gate})
+			}
+			for _, item := range d.Names {
+				alias := item.Name.Data
+				if item.Alias != nil {
+					alias = item.Alias.Data
+				}
+				owner.Imports = append(owner.Imports, &VImport{Path: d.Path.Data + "::" + item.Name.Data, Group: d.Path, Alias: alias, Owner: owner,
+					Token: item.Name, At: item.Name, Gate: gate})
+			}
 		case *syntax.StaticIfItems:
 			context.Pending = append(context.Pending, &VPending{Item: d, Owner: owner, Gate: gate, Load: load})
 		default:
@@ -378,6 +388,16 @@ func vresolve_import(context *VProgram, imported *VImport) error {
 	}
 	if found == nil {
 		imported.State = 3
+		if imported.Group != nil {
+			// A module that is not there is one error, not one for each name.
+			module, err := vfindpath(context, imported.Owner, imported.Group.Data, VSPACE_MODULE, imported.Group)
+			if err != nil {
+				return err
+			}
+			if module == nil {
+				return vunknown(context, imported.Group.Data, imported.Group, "unknown module")
+			}
+		}
 		return vunknown(context, imported.Path, imported.Token, "unknown use target")
 	}
 	imported.Target, imported.State = found, 2

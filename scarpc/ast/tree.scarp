@@ -204,9 +204,15 @@ pub R Fragment:
 	token: *Token
 	name: *Token
 
+# Use is use path [as alias], or, when names is not empty, use path::{names}: a binding for each.
 pub R Use:
 	token: *Token
 	path: *Token
+	alias: *Token
+	names: Vec[*UseName]
+
+pub R UseName:
+	name: *Token
 	alias: *Token
 
 # StaticIfItems is static_if at item position (SPEC-static-if). else_items holds one StaticIfItems

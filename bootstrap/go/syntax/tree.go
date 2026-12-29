@@ -216,9 +216,16 @@ type Fragment struct {
 }
 
 // Use is use path or use path as alias: a private name for a declaration or module.
+// When Names is not empty it is use path::{names}: a binding for each.
 type Use struct {
 	Token *Token
 	Path  *Token
+	Alias *Token
+	Names []*UseName
+}
+
+type UseName struct {
+	Name  *Token
 	Alias *Token
 }
 

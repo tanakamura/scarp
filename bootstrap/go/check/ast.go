@@ -85,6 +85,7 @@ type VPending struct {
 // VImport is one use binding of a module.
 type VImport struct {
 	Path   string
+	Group  *syntax.Token // the path of the module of a use of several names, else nil
 	Alias  string
 	Owner  *VModule
 	Target *VDeclaration

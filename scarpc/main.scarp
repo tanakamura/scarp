@@ -15,108 +15,30 @@ mod build
 mod query
 
 # USES-BEGIN
-use base::Arena
-use base::Buf
-use base::Err
-use base::MEM_PROGRAM
-use base::Str
-use base::Vec
-use base::arena_alloc
-use base::arena_free
-use base::arena_new
-use base::buf_byte
-use base::buf_bytes_of
-use base::buf_free
-use base::buf_hex
-use base::buf_int
-use base::buf_new
-use base::buf_str
-use base::buf_text
-use base::buf_uint
-use base::cstr
-use base::err_is
-use base::err_none
-use base::getwd
-use base::heap_buf_new
-use base::imax
-use base::imin
-use base::itoa
-use base::mem_gives_back
-use base::mem_held
-use base::mem_report
-use base::mem_set_counting
-use base::mem_set_give_back
-use base::mem_set_poison
-use base::mem_stats_json
-use base::read_file
-use base::realpath
-use base::slen
-use base::str_cat
-use base::str_cat3
-use base::str_count
-use base::str_empty
-use base::str_eq
-use base::str_from
-use base::str_has_prefix
-use base::str_has_suffix
-use base::str_index_byte
-use base::str_last_index_byte
-use base::str_split
-use base::str_sub
-use base::str_trim_right
-use base::utf8_value
-use base::utf8_width
-use base::vec_new
-use base::vec_push
-use target::ARCH_WASM
-use target::Target
-use target::target_default
-use target::target_find
-use target::target_names
-use target::target_set_features
-use ast::Diagnostic
-use ast::VSource
-use check::VProgram
-use check::is_diag
-use check::path_clean
-use check::path_dir
-use check::type_arena_free
-use check::vcontext
-use elf::INPUT_FILE
-use elf::INPUT_GROUP
-use elf::INPUT_GROUP_END
-use elf::INPUT_PROGRAM
-use elf::LinkInput
-use elf::LinkOptions
-use elf::file_is_archive
-use elf::file_is_elf
-use elf::map_file
+use base::{
+	Arena, Buf, Err, MEM_PROGRAM, Str, Vec, arena_alloc, arena_free, arena_new, buf_byte, buf_bytes_of, buf_free,
+	buf_hex, buf_int, buf_new, buf_str, buf_text, buf_uint, cstr, err_is, err_none, getwd, heap_buf_new, imax, imin,
+	itoa, mem_gives_back, mem_held, mem_report, mem_set_counting, mem_set_give_back, mem_set_poison, mem_stats_json,
+	read_file, realpath, slen, str_cat, str_cat3, str_count, str_empty, str_eq, str_from, str_has_prefix,
+	str_has_suffix, str_index_byte, str_last_index_byte, str_split, str_sub, str_trim_right, utf8_value, utf8_width,
+	vec_new, vec_push
+}
+use target::{ARCH_WASM, Target, target_default, target_find, target_names, target_set_features}
+use ast::{Diagnostic, VSource}
+use check::{VProgram, is_diag, path_clean, path_dir, type_arena_free, vcontext}
+use elf::{
+	INPUT_FILE, INPUT_GROUP, INPUT_GROUP_END, INPUT_PROGRAM, LinkInput, LinkOptions, file_is_archive, file_is_elf,
+	map_file
+}
 use backend::backend_link
-use build::BuildJob
-use build::frontend_build
-use build::frontend_format
-use build::frontend_free
-use build::frontend_sources_checked
-use build::sched_log
-use build::sched_trace_events
-use build::vsources_unchanged
-use query::JArr
-use query::JObj
-use query::JVal
-use query::jarr_new
-use query::jarr_val
-use query::jobj_get
-use query::jobj_new
-use query::jobj_set
-use query::jobj_val
-use query::json_marshal
-use query::jstr
-use query::query_add
-use query::query_answer
-use query::query_new
-use query::req_number
-use query::req_str
-use query::utoa_hex
+use build::{
+	BuildJob, frontend_build, frontend_format, frontend_free, frontend_sources_checked, sched_log, sched_trace_events,
+	vsources_unchanged
+}
+use query::{
+	JArr, JObj, JVal, jarr_new, jarr_val, jobj_get, jobj_new, jobj_set, jobj_val, json_marshal, jstr, query_add,
+	query_answer, query_new, req_number, req_str, utoa_hex
+}
 # USES-END
 
 

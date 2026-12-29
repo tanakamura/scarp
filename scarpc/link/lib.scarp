@@ -17,41 +17,10 @@ source apply
 source x86_64
 source aarch64
 
-use super::base::Arena
-use super::base::Buf
-use super::base::Str
-use super::base::Table
-use super::base::Vec
-use super::base::alignTo
-use super::base::arena_alloc
-use super::base::buf_new
-use super::base::buf_reserve
-use super::base::buf_str
-use super::base::from_cstr
-use super::base::imax
-use super::base::imin
-use super::base::itoa
-use super::base::memcpy
-use super::base::memset
-use super::base::slen
-use super::base::str_cat
-use super::base::str_cat3
-use super::base::str_empty
-use super::base::str_eq
-use super::base::str_from
-use super::base::str_has_prefix
-use super::base::str_has_suffix
-use super::base::str_index_byte
-use super::base::str_last_index_byte
-use super::base::str_sub
-use super::base::str_trim_suffix
-use super::base::table_get_str
-use super::base::table_has_str
-use super::base::table_new
-use super::base::table_put_str
-use super::base::table_reserve
-use super::base::vec_make_zero
-use super::base::vec_new
-use super::base::vec_push
-use super::target::ARCH_AARCH64
-use super::target::ARCH_X86_64
+use super::base::{
+	Arena, Buf, Str, Table, Vec, alignTo, arena_alloc, buf_new, buf_reserve, buf_str, from_cstr, imax, imin, itoa,
+	memcpy, memset, slen, str_cat, str_cat3, str_empty, str_eq, str_from, str_has_prefix, str_has_suffix,
+	str_index_byte, str_last_index_byte, str_sub, str_trim_suffix, table_get_str, table_has_str, table_new,
+	table_put_str, table_reserve, vec_make_zero, vec_new, vec_push
+}
+use super::target::{ARCH_AARCH64, ARCH_X86_64}
