@@ -73,6 +73,7 @@ scarpc [--target=T] --emit=static-exe --builtin-start  <入力>                 
 - `INPUT(…)` は中の file、`GROUP(…)` はそれを `--start-group` と `--end-group` で囲んだもの（group の中なら囲まない）、
   `AS_NEEDED(…)` は `--as-needed` と `--no-as-needed` で囲んだもの（すでに効いていれば戻さない）になる。
 - `OUTPUT_FORMAT(…)`、`OUTPUT_ARCH(…)`、`;`、comment は読み飛ばす。ほかの命令は誤り。
+- 命令はこれで全部。増やす条件は [リンカの範囲](linker-scope.md)。
 - 中の file がまた script なら同じように開く。深さは 8 まで。
 
 ## 持っておく表

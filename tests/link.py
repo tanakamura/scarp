@@ -1000,6 +1000,122 @@ def copy_of_old_version(t):
     t.run('./r', status=9)
 
 
+SCOPE = ROOT/'docs/implementation_note/linker-scope.md'
+# The options of scarpc that are of the compile (docs/user_guide/building.md), not of the link.
+COMPILE_OPTIONS = set('''-S -o --diagnostic-format=plain --diagnostic-format=json --target --features --trace --task-log
+    --cache-dir --stats --verify-debug --fill-uninit --no-cache --verify-cache --jobs --schedule-seed'''.split())
+# Options of GNU ld that scarpc does not have, however its source would look for them.
+LD_OPTIONS = '''-T -r -s -S -x -X -e -u -z -h -i -n -N -q -E -Map -shared -static -pie -no-pie -relocatable -soname -rpath-link -init -fini
+    -l -L -Bstatic -Bdynamic -Bsymbolic -O2 --script --gc-sections --no-gc-sections --print-gc-sections --icf=all --wrap --defsym --version-script
+    --dynamic-list --undefined --require-defined --entry --strip-all --strip-debug --build-id --hash-style=gnu --eh-frame-hdr
+    --no-undefined --allow-shlib-undefined --allow-multiple-definition --unresolved-symbols=ignore-all --sort-section=name
+    --section-start --emit-relocs --just-symbols --plugin --threads --sysroot --dynamic-linker --library --library-path
+    --exclude-libs --copy-dt-needed-entries --push-state --pop-state --image-base --relax --no-relax --trace-symbol --cref'''.split()
+# The commands of GNU ld's scripts, and words that are none.
+SCRIPT_WORDS = '''ENTRY INCLUDE INPUT GROUP AS_NEEDED OUTPUT SEARCH_DIR STARTUP OUTPUT_FORMAT TARGET REGION_ALIAS ASSERT EXTERN
+    FORCE_COMMON_ALLOCATION INHIBIT_COMMON_ALLOCATION FORCE_GROUP_ALLOCATION INSERT NOCROSSREFS NOCROSSREFS_TO OUTPUT_ARCH
+    LD_FEATURE PROVIDE PROVIDE_HIDDEN HIDDEN SECTIONS MEMORY PHDRS VERSION MAP SYSLIB HLL FLOAT NOFLOAT CREATE_OBJECT_SYMBOLS'''.split()
+SECTION_TYPES = dict(NULL=0, PROGBITS=1, SYMTAB=2, STRTAB=3, RELA=4, HASH=5, DYNAMIC=6, NOTE=7, NOBITS=8, REL=9, SHLIB=10, DYNSYM=11,
+                     INIT_ARRAY=14, FINI_ARRAY=15, PREINIT_ARRAY=16, GROUP=17, SYMTAB_SHNDX=18, RELR=19, LLVM_ADDRSIG=0x6fff4c03,
+                     GNU_ATTRIBUTES=0x6ffffff5, GNU_HASH=0x6ffffff6, GNU_VERDEF=0x6ffffffd, GNU_VERNEED=0x6ffffffe, GNU_VERSYM=0x6fffffff,
+                     X86_64_UNWIND=0x70000001, AARCH64_ATTRIBUTES=0x70000003)
+
+
+def in_scope(name, made):
+    """What the compiler or the driver takes is what the scope of the linker lists, no more and no less."""
+    lists = re.findall(rf'^```text {name}\n(.*?)^```', SCOPE.read_text(), re.S | re.M)
+    if len(lists) != 1:
+        raise AssertionError(f'{SCOPE.name} has {len(lists)} lists {name}')
+    words = lists[0].split()
+    more, less = sorted(set(made)-set(words)), sorted(set(words)-set(made))
+    if more or less or len(words) != len(set(words)):
+        raise AssertionError(f'{name}: taken but not in the list: {more}; in the list but not taken: {less}.\n'
+                             f'The scope of the linker does not grow by itself: {SCOPE.name} says when it may, and who decides.')
+
+
+def options_of(source):
+    """The words that begin with a dash and that an argument is compared with."""
+    text = (ROOT/source).read_text()
+    return set(re.findall(r'str_eq\(arg, "(--?\w[^"]*)"', text)) | set(re.findall(r'value_of\(d, args, &i, "(-[^"]+)"', text))
+
+
+def relocatable(machine, relocations=(), section=None):
+    """An object of _start: with the relocations, by their numbers, 16 bytes apart, or with one more section of a type."""
+    code = bytes(16*max(1, len(relocations)))
+    names = b'\0_start\0other\0'
+    symbols = bytes(24)+struct.pack('<IBBHQQ', 1, 0x12, 0, 1, 0, 16)+struct.pack('<IBBHQQ', 8, 0x12, 0, 1, 0, 16)
+    relas = b''.join(struct.pack('<QQq', 16*i, 2 << 32 | kind, 0) for i, kind in enumerate(relocations))
+    sections = [('', 0, 0, b'', 0, 0, 0), ('.text', 1, 6, code, 0, 0, 0), ('.symtab', 2, 0, symbols, 3, 1, 24), ('.strtab', 3, 0, names, 0, 0, 0),
+                ('.rela.text', 4, 64, relas, 2, 1, 24)]
+    if section is not None:
+        sections.append(('extra', section, 2, bytes(16), 0, 0, 0))
+    texts = b'\0'+b''.join(s[0].encode()+b'\0' for s in sections)+b'.shstrtab\0'
+    sections.append(('.shstrtab', 3, 0, texts, 0, 0, 0))
+    body, heads = b'', b''
+    for name, kind, flags, data, link, info, entry in sections:
+        where = texts.index(b'\0'+name.encode()+b'\0')+1 if name else 0
+        heads += struct.pack('<IIQQQQIIQQ', where, kind, flags, 0, 64+len(body), len(data), link, info, 8 if kind else 0, entry)
+        body += data+bytes(-len(data) % 8)
+    return (b'\x7fELF\2\1\1'+bytes(9)+struct.pack('<HHIQQQIHHHHHH', 1, machine, 1, 0, 0, 64+len(body), 0, 64, 0, 0, 64, len(sections), len(sections)-1)
+            + body+heads)
+
+
+@case
+def scope_options(t):
+    options = options_of('scarpc/compiler.scarp')
+    if not COMPILE_OPTIONS <= options:
+        raise AssertionError(f'no longer options: {COMPILE_OPTIONS-options}')
+    in_scope('scarpc-options', options-COMPILE_OPTIONS)
+    (t.work/'a.o').write_bytes(relocatable(62))
+    for option in LD_OPTIONS:
+        if option not in COMPILE_OPTIONS and b'UnknownOption' not in t.run(t.scarpc, option, 'a.o', '--emit=static-exe', '-o', 'p', status=None).stderr:
+            raise AssertionError(f'{option} is taken, but not in the scope of the linker ({SCOPE.name})')
+    in_scope('driver-options', options_of('scarpc/driver.scarp')-{'--as-needed', '--no-as-needed', '--start-group', '--end-group', '--whole-archive'})
+
+
+@case
+def scope_script(t):
+    words = set(SCRIPT_WORDS) | set(re.findall(r'str_eq\(word, "([A-Z_]+)"\)', (ROOT/'scarpc/driver.scarp').read_text()))
+    (t.work/'a.o').write_bytes(relocatable(62))
+    taken = set()
+    for word in words:
+        # AS_NEEDED is one of the words within INPUT.
+        text = 'INPUT ( AS_NEEDED ( a.o ) )' if word == 'AS_NEEDED' else f'{word} ( a.o )'
+        (t.work/'libs.so').write_text(text)
+        if t.driver('--libc=none', '--arch=x86_64', '--dry-run', './libs.so', status=None).returncode == 0:
+            taken.add(word)
+    in_scope('script-commands', taken)
+
+
+@case
+def scope_sections(t):
+    taken = set()
+    for name, kind in SECTION_TYPES.items():
+        (t.work/'a.o').write_bytes(relocatable(62, section=kind))
+        p = t.run(t.scarpc, '--target=x86_64-linux', '--emit=static-exe', 'a.o', '-o', 'p', status=None)
+        # The empty tables of these types may be broken; what counts is that the type is known.
+        if b'of a type that is not linked' not in p.stderr and b'relocations without addends' not in p.stderr:
+            taken.add(name)
+    in_scope('section-types', taken)
+
+
+@case
+def scope_relocations(t):
+    numbers = (ROOT/'scarpc/link/numbers.scarp').read_text()
+    for machine, target, prefix in (62, 'x86_64-linux', 'R_X86_64'), (183, 'aarch64-linux', 'R_AARCH64'):
+        names = {int(n): name for name, n in re.findall(rf'^pub C {prefix}_(\w+): isize = (\d+)$', numbers, re.M)}
+        taken = set()
+        for first in range(0, 1280, 40):
+            kinds = range(first, first+40)
+            (t.work/'a.o').write_bytes(relocatable(machine, kinds))
+            p = t.run(t.scarpc, f'--target={target}', '--emit=exe', '--interp=/none', 'a.o', '-o', 'p', status=None)
+            refused = set(map(int, re.findall(rb'a relocation that is not linked, number (\d+)', p.stderr)))
+            if b'a.o' not in p.stderr or not refused <= set(kinds):
+                raise AssertionError(p.stderr.decode())
+            taken |= {names.get(k, str(k)) for k in kinds if k not in refused}
+        in_scope(prefix, taken)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--compiler', type=Path, default=BOOTSTRAP)

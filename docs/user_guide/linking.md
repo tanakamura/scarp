@@ -109,6 +109,7 @@ FreeBSD の sysroot は、配布物の `base.txz` を展開したものでよい
 - 足りない記号と、2 度定義された記号は、参照した file の名前とともに 50 件まで出す。link に失敗すると出力は残らない。
 - 記号は起動時にすべて解決し、書けて実行できる memory は作らない（`BIND_NOW`、`GNU_RELRO`）。
 - link できないもの：shared library を作ること、`-flto` の object、32 bit の object、`.ctors` を使う古い object（FreeBSD のように、start file が `.ctors` を実行するものは link する）。
+  対応するものの一覧と、範囲の決め方は [リンカの範囲](../implementation_note/linker-scope.md)。
   未使用の section の削除と、文字列の統合はしない。zlib 以外で圧縮した debug 情報は、警告して除く。
 
 ## 静的 link

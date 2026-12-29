@@ -1,7 +1,7 @@
 unit
 
 # The numbers the linker's rules are written in: the flags of a section, the kinds of a symbol and the relocations of
-# the ELF ABIs.
+# the ELF ABIs. docs/implementation_note/linker-scope.md lists the ones that are linked, and says when one may be added.
 
 pub C SHF_WRITE: u64 = 1
 pub C SHF_ALLOC: u64 = 2

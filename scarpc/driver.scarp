@@ -1006,7 +1006,8 @@ F put_library(d: *Driver, dirs: *Vec[Str], name: Str):
 	put_file(d, file, 0)
 	ret
 
-# put_file puts a file, or the files a linker script stands for. depth keeps scripts from naming each other forever.
+# put_file puts a file, or the files a linker script stands for. depth keeps scripts from naming each other forever. The
+# commands are those of docs/implementation_note/linker-scope.md, which says when one may be added.
 F put_file(d: *Driver, path: Str, depth: isize):
 	if head_of(d, path).kind != KIND_TEXT:
 		put(d, path)
