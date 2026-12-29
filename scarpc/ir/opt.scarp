@@ -324,15 +324,14 @@ pub F opt_fold(f: *IrFunc, v: *IrValue) -> bool:
 			opt_copy(v, x)
 			ret true
 		ret false
-	if op == IR_MUL && opt_is_two(v, inline ir_arg(v, 1)):
-		# x * 2.0 is x + x in every rounding mode, and a sum is quicker.
-		v.op = IR_ADD
-		v.args.data[1] = inline ir_arg(v, 0)
-		ret true
-	if op == IR_MUL && opt_is_two(v, inline ir_arg(v, 0)):
-		v.op = IR_ADD
-		v.args.data[0] = inline ir_arg(v, 1)
-		ret true
+	let two: isize = 0
+	while op == IR_MUL && two < 2:
+		if opt_is_two(v, inline ir_arg(v, two)):
+			# x * 2.0 is x + x in every rounding mode, and a sum is quicker.
+			v.op = IR_ADD
+			v.args.data[two] = inline ir_arg(v, 1 - two)
+			ret true
+		two = two + 1
 	if ik_float(v.kind) || v.args.len == 0:
 		ret false
 	if op == IR_CLZ || op == IR_CTZ || op == IR_POPCNT || op == IR_BSWAP:
@@ -851,6 +850,10 @@ pub F opt_implies(cc1: isize, k1: u64, cc2: isize, k2: u64) -> bool:
 	if upper1:
 		ret b1 <= b2
 	ret b1 >= b2
+
+# opt_fits32 reports that x, read unsigned, is known to be below 1 << 32.
+pub F opt_fits32(x: *IrValue) -> bool:
+	ret opt_upper(x, 0) <= 4294967295
 
 # opt_upper is a bound no value of x exceeds, read unsigned: from a constant, a mask, an unsigned remainder by a
 # constant, a logical shift right by one, a narrow unsigned load or extension. All ones when nothing tells.

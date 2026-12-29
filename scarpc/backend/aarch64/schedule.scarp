@@ -19,9 +19,9 @@ pub R A64Step:
 	done: bool
 
 # A64Order is the state for a function. For each register, writer is the step of the region that last wrote it, readers
-# those that read it since, and left the reads still to come in the region; live is the registers in use. held is a list for a moment. next[r] leads to the first of the registers that copies
-# join, as the values a variable has on the turns of a loop (-1: r is in no copy), and turns has the reads of each such
-# group in the region.
+# those that read it since, and left the reads still to come in the region; live is the registers in use. held is a list
+# for a moment. next[r] leads to the first of the registers that copies join, as the values a variable has on the turns
+# of a loop (-1: r is in no copy), and turns has the reads of each such group in the region.
 pub R A64Order:
 	lf: *LFunc
 	steps: Vec[A64Step]

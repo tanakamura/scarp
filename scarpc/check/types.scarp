@@ -587,7 +587,8 @@ pub F vunbound(ty: *Type, binds: *Table) -> bool:
 		ret vunbound(ty.result, binds)
 	ret false
 
-# SPEC-types-kinds, SPEC-module-identity, SPEC-attribute-function-types: nominal records and structural access/function identities.
+# SPEC-types-kinds, SPEC-module-identity, SPEC-attribute-function-types: nominal records and structural access/function
+# identities.
 pub F vteq(left: *Type, right: *Type) -> bool:
 	if left == null || right == null:
 		ret false
@@ -739,7 +740,8 @@ pub F vlayout_align(context: *VProgram, size: isize, alignment: isize, token: *T
 	*out = cvt(isize, sum & ~(cvt(u64, alignment - 1)))
 	ret err_none()
 
-# SPEC-types-layout, SPEC-types-records, SPEC-aggregate-slices: ordered fields, complete data and finite access representations.
+# SPEC-types-layout, SPEC-types-records, SPEC-aggregate-slices: ordered fields, complete data and finite access
+# representations.
 pub F vlayout(context: *VProgram, ty: *Type, token: *Token) -> Err:
 	if ty.layout_state == 2 && !ty.is_param && ty.kind != TYPE_ALIAS:
 		rmb
@@ -1082,7 +1084,7 @@ pub F vbits(context: *VProgram, token: *Token, ty: *Type, out: *u64) -> Err:
 			ret vf_fail(context, token, 501, "float literal requires f32 or f64 [SPEC-float-literals]")
 		if kind == TYPE_F32:
 			let single_bits: u64 = 0
-			let e = vf_float32_bits(context.lasting, value, &single_bits)
+			let e = vf_float32_bits(value, &single_bits)
 			if err_is(e):
 				ret e
 			if single_bits & 2139095040 == 2139095040:
@@ -1090,7 +1092,7 @@ pub F vbits(context: *VProgram, token: *Token, ty: *Type, out: *u64) -> Err:
 			*out = single_bits
 			ret err_none()
 		let bits: u64 = 0
-		let e2 = vf_float_bits(context.lasting, value, &bits)
+		let e2 = vf_float_bits(value, &bits)
 		if err_is(e2):
 			ret e2
 		if (bits >> 52) & 2047 == 2047:

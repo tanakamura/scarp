@@ -101,7 +101,7 @@ pub R TaskSpan:
 # the tasks of the program itself, which run one after the other, take its arena on their thread (arena_adopt).
 #
 # The memory: lasting is the arena of what lasts the build; arena that of the code of one function, given back when its
-# fragment is made.
+# fragment is made; scratch that of what one stage of its optimization needs (ssa_optimize).
 #
 # What the build asks for: no_debug_view keeps no visited marks and fates (nobody reads the debug view); no_text_view
 # keeps no instructions and lines of a fragment once laid out, and the merge makes no program instructions (only the

@@ -629,7 +629,7 @@ pub F format_shortest_g(mem: *Arena, bits: u64, is32: bool) -> Str:
 		let r = round_digits(mem, full, p)
 		let text = str_cat3(mem, r.digits, "e", itoa(mem, r.dp - slen(r.digits)))
 		let back: u64 = 0
-		let ok = float_bits_for(mem, text, is32, &back)
+		let ok = float_bits_for(text, is32, &back)
 		if back == target_bits && !err_is(ok):
 			best = trim_trailing_zeros(r)
 			break
@@ -639,10 +639,10 @@ pub F format_shortest_g(mem: *Arena, bits: u64, is32: bool) -> Str:
 	ret sign_format_g(mem, sign, best, is32)
 
 # float_bits_for parses decimal text (digits and exponent) into a binary pattern of the given size.
-pub F float_bits_for(mem: *Arena, text: Str, is32: bool, out: *u64) -> Err:
+pub F float_bits_for(text: Str, is32: bool, out: *u64) -> Err:
 	if is32:
-		ret vf_float32_bits(mem, text, out)
-	ret vf_float_bits(mem, text, out)
+		ret vf_float32_bits(text, out)
+	ret vf_float_bits(text, out)
 
 # trim_trailing_zeros drops zeros at the end of the digits (the shortest form).
 pub F trim_trailing_zeros(d: Decimal) -> Decimal:

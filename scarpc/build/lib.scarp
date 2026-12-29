@@ -126,6 +126,7 @@ use super::backend::backend_assembly
 use super::backend::backend_object
 use super::backend::backend_start
 use super::backend::backend_verify_debug
+use super::backend::code_arenas_free
 use super::backend::fragment_free
 use super::backend::fragment_lists
 use super::backend::fragment_targets

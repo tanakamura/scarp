@@ -8,12 +8,12 @@ pub C LREG_VIRTUAL: isize = 64
 
 # LirMachine is what the parts here need to know of an architecture. frame is the register the slots of the frame are
 # addressed from, and reserved the set of the registers the allocator leaves alone. gp and fp are the registers it gives
-# to the values of class 0 and 1. move, fp_move and vector_move copy a register of class 0, one of class 1 and one of more
-# than 8 bytes, to and from memory too; fp_move is also the copy from one class to the other. call and jump are the
+# to the values of class 0 and 1. move, fp_move and vector_move copy a register of class 0, one of class 1 and one of
+# more than 8 bytes, to and from memory too; fp_move is also the copy from one class to the other. call and jump are the
 # opcodes of those, and stop that of an instruction that never goes on. effects lists the registers an instruction
-# defines and uses, without the reserved ones; inverse is the conditional jump taken when op is not (-1: op is none); fold,
-# or null, lets an instruction read a spilled register in its slot. value is a register that holds a value of the IR
-# where the selection stands.
+# defines and uses, without the reserved ones; inverse is the conditional jump taken when op is not (-1: op is none);
+# fold, or null, lets an instruction read a spilled register in its slot. value is a register that holds a value of the
+# IR where the selection stands. half has the registers of which a call keeps the low 8 bytes, a bit each.
 pub R LirMachine:
 	frame: isize
 	reserved: u64
@@ -61,9 +61,9 @@ pub R LOp:
 	index: isize
 	scale: isize
 
-# LInsn is an instruction by its notation (VM_INSN): the text of -S, whether it may write memory, its operands by place, null for one it has not, whether
-# those are written, read or both (a bit each: LI_WRITES, LI_READS), its immediate, and the registers of its own that
-# it reads and writes.
+# LInsn is an instruction by its notation (VM_INSN): the text of -S, whether it may write memory, its operands by place,
+# null for one it has not, whether those are written, read or both (a bit each: LI_WRITES, LI_READS), its immediate, and
+# the registers of its own that it reads and writes.
 pub C LI_WRITES: isize = 1
 pub C LI_READS: isize = 2
 
@@ -132,8 +132,8 @@ pub R LTrap:
 	node: *Node
 	ctx: isize
 
-# LFunc is a function. size[r] is the bytes of the value of register r: 8, or those of a vector. vex: the function has vectors of 32 bytes
-# (x86-64); wide_result: it gives one back.
+# LFunc is a function. size[r] is the bytes of the value of register r: 8, or those of a vector. vex: the function has
+# vectors of 32 bytes (x86-64); wide_result: it gives one back.
 pub R LFunc:
 	ir: *IrFunc
 	machine: *LirMachine

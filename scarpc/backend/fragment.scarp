@@ -56,6 +56,11 @@ pub F vafragments(context: *VProgram, fragments: *CodeFragment):
 			w.fates = heap_table_new(0, 8, 16)
 			vafragment(w, function, offset(fragments, fi))
 		fi = fi + 1
+	code_arenas_free(w)
+	ret
+
+# code_arenas_free gives back what w has for the code of a function; vafragment makes them again.
+pub F code_arenas_free(w: *VProgram):
 	arena_free(w.arena)
 	arena_free(w.scratch)
 	w.arena = null

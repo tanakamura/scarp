@@ -121,15 +121,14 @@ pub F a64_machine(ar: *Arena) -> *LirMachine:
 			m.reserved = m.reserved | (cvt(u64, 1) << cvt(u64, r))
 		r = r + 1
 	m.gp = a64_lost(ar, 0)
-	r = 19
-	while r <= 28:
-		inline vec_push_isize(&m.gp, r)
-		r = r + 1
 	m.fp = a64_lost(ar, 1)
-	r = A64_V0 + 8
-	while r < A64_V0 + 16:
-		inline vec_push_isize(&m.fp, r)
-		m.half = m.half | (cvt(u64, 1) << cvt(u64, r))
+	r = 0
+	while r < LREG_VIRTUAL:
+		if a64_kept(r) && r < A64_V0:
+			inline vec_push_isize(&m.gp, r)
+		elif a64_kept(r):
+			inline vec_push_isize(&m.fp, r)
+			m.half = m.half | (cvt(u64, 1) << cvt(u64, r))
 		r = r + 1
 	m.move = A_MOV
 	m.fp_move = A_FMOV
@@ -146,7 +145,11 @@ pub F a64_machine(ar: *Arena) -> *LirMachine:
 pub F a64_reserved(r: isize) -> bool:
 	ret r == A64_TEMP || r == 18 || r == A64_FP || r == A64_SP || r >= A64_VTEMP
 
-# a64_lost is the registers of a class that a call loses and that values are given. It keeps the low halves of v8 to v15.
+# a64_kept reports a register that a call keeps, and a function that uses it has to save: of v8 to v15 the low halves.
+pub F a64_kept(r: isize) -> bool:
+	ret (r >= 19 && r <= 28) || (r >= A64_V0 + 8 && r < A64_V0 + 16)
+
+# a64_lost is the registers of a class that a call loses and that values are given.
 pub F a64_lost(ar: *Arena, class: isize) -> Vec[isize]:
 	let v: Vec[isize] = vec_new(ar, cvt(isize, sizeof(isize)))
 	let r: isize = 0
@@ -155,7 +158,7 @@ pub F a64_lost(ar: *Arena, class: isize) -> Vec[isize]:
 		r = A64_V0
 		end = LREG_VIRTUAL
 	while r < end:
-		if !a64_reserved(r) && (r < A64_V0 + 8 || r >= A64_V0 + 16):
+		if !a64_reserved(r) && !a64_kept(r):
 			inline vec_push_isize(&v, r)
 		r = r + 1
 	if class == 0:

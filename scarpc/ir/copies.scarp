@@ -1,9 +1,9 @@
 unit
 
 # Copies of memory in wider pieces: two loads of 8 bytes side by side that are only stored, side by side too, become one
-# load and one store of 16 (Target.wide_copies). Not where the bytes may just have been written in halves: a load that takes
-# its bytes from two stores waits for both to reach the cache. So it is done for the elements of an array, which were
-# written a while ago as a rule, and not for one record, which may be an argument made just before.
+# load and one store of 16 (Target.wide_copies). Not where the bytes may just have been written in halves: a load that
+# takes its bytes from two stores waits for both to reach the cache. So it is done for the elements of an array, which
+# were written a while ago as a rule, and not for one record, which may be an argument made just before.
 
 # CopyHalf is a store of 8 bytes that a load of the block made and nothing else uses, at the index at; loaded and stored
 # are their places.
@@ -18,25 +18,8 @@ pub F opt_wide_copies(f: *IrFunc):
 	let uses: Vec[isize] = vec_make_zero(f.scratch, cvt(isize, sizeof(isize)), f.next_id)
 	let k: isize = 0
 	while k < f.blocks.len:
-		let b = f.blocks.data[k]
+		ir_count_uses(&uses, f.blocks.data[k], 1)
 		k = k + 1
-		let i: isize = 0
-		while i < b.values.len:
-			let v = b.values.data[i]
-			i = i + 1
-			let a: isize = 0
-			while a < v.args.len:
-				let n = &uses.data[ssa_resolve(inline ir_arg(v, a)).id]
-				*n = *n + 1
-				a = a + 1
-		if b.control != null:
-			let n = &uses.data[ssa_resolve(b.control).id]
-			*n = *n + 1
-		i = 0
-		while i < b.rets.len:
-			let n = &uses.data[ssa_resolve(b.rets.data[i]).id]
-			*n = *n + 1
-			i = i + 1
 	# The origins of what the function writes in small pieces, but for the copies themselves.
 	let written: Vec[*IrValue] = vec_new(f.scratch, cvt(isize, sizeof(*IrValue)))
 	k = 0
@@ -78,8 +61,9 @@ F cp_block(f: *IrFunc, b: *IrBlock, uses: *Vec[isize], written: *Vec[*IrValue]):
 			let half = zero(CopyHalf)
 			let x = ssa_resolve(inline ir_arg(v, 1))
 			if v.aux2 == 8 && x.op == IR_LOAD && x.block == b && ik_width(x.kind) == 8 && uses.data[x.id] == 1:
-				half = CopyHalf{load: x, store: v, at: i, loaded: mem_place(null, inline ir_arg(x, 0), x.aux, 8), stored: mem_place(null, inline ir_arg(v, 0), v.aux, 8)}
-				if last.load != null && cp_next(&last.loaded, &half.loaded) && cp_next(&last.stored, &half.stored) && cp_together(b, &last, &half) && cp_settled(&half.loaded, written):
+				half = CopyHalf{load: x, store: v, at: i, loaded: mem_place(null, inline ir_arg(x, 0), x.aux, 8),
+					stored: mem_place(null, inline ir_arg(v, 0), v.aux, 8)}
+				if last.load != null && cp_follows(b, &last, &half) && cp_settled(&half.loaded, written):
 					cp_join(f, b, &last, &half)
 					half = zero(CopyHalf)
 			last = half
@@ -97,6 +81,10 @@ F cp_touches(v: *IrValue) -> bool:
 	let op = v.op
 	ret (op == IR_LOAD || op == IR_STORE || op == IR_CALL || op == IR_CALL_RESULT || op == IR_MEMCPY || op == IR_MEMZERO || op == IR_FENCE || op == IR_FCONV ||
 			op == IR_MMIO_READ || op == IR_MMIO_WRITE || op == IR_INSN || op == IR_TRAP_IF || op == IR_TRAP)
+
+# cp_follows reports that y copies the 8 bytes after those of x, and that both may be loaded where the first of them is.
+F cp_follows(b: *IrBlock, x: *CopyHalf, y: *CopyHalf) -> bool:
+	ret cp_next(&x.loaded, &y.loaded) && cp_next(&x.stored, &y.stored) && cp_together(b, x, y)
 
 # cp_next reports that the place y begins where x ends.
 F cp_next(x: *MemPlace, y: *MemPlace) -> bool:

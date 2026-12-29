@@ -3,11 +3,9 @@ unit
 # Short divisions. A division of 64 bits may take several times as long as one of 32, whatever its numbers are, and most
 # numbers are small: where nothing tells, the program looks (Target.short_divide).
 
-C DIV_TOP: u64 = 4294967295
-
 # div_short reports an integer / or % whose operands are known to be below 1 << 32: unsigned, 32 bits of them do.
 pub F div_short(v: *IrValue) -> bool:
-	ret v.aux == 32 || (opt_upper(inline ir_arg(v, 0), 0) <= DIV_TOP && opt_upper(inline ir_arg(v, 1), 0) <= DIV_TOP)
+	ret v.aux == 32 || (opt_fits32(inline ir_arg(v, 0)) && opt_fits32(inline ir_arg(v, 1)))
 
 # opt_short_divide makes each 64-bit / or % of operands nothing is known of a choice of two: one marked as short (aux is
 # 32) where both are below 1 << 32, and the one it was.
@@ -32,12 +30,10 @@ F div_long(v: *IrValue) -> bool:
 		ret false
 	# A product or a hash is large as a rule.
 	let x = ssa_resolve(inline ir_arg(v, 0))
-	if x.op == IR_MUL || x.op == IR_XOR || (opt_const(x) && opt_bits(x) > DIV_TOP):
+	if x.op == IR_MUL || x.op == IR_XOR || (opt_const(x) && !opt_fits32(x)):
 		ret false
 	let y = ssa_resolve(inline ir_arg(v, 1))
-	if opt_const(y) && opt_bits(y) > DIV_TOP:
-		ret false
-	ret true
+	ret !opt_const(y) || opt_fits32(y)
 
 # div_split ends b before its value at, a long division, and takes the other of / and % of the same operands along.
 F div_split(f: *IrFunc, b: *IrBlock, at: isize):
@@ -68,7 +64,8 @@ F div_split(f: *IrFunc, b: *IrBlock, at: isize):
 	while i < b.values.len && partner == null:
 		let w = b.values.data[i]
 		i = i + 1
-		if (w.op == IR_DIV || w.op == IR_REM) && w.op != v.op && w.kind == v.kind && opt_same_operand(inline ir_arg(w, 0), x) && opt_same_operand(inline ir_arg(w, 1), y):
+		if ((w.op == IR_DIV || w.op == IR_REM) && w.op != v.op && w.kind == v.kind &&
+				opt_same_operand(inline ir_arg(w, 0), x) && opt_same_operand(inline ir_arg(w, 1), y)):
 			partner = w
 	short.kind = BK_PLAIN
 	short.ctx = b.ctx

@@ -429,9 +429,9 @@ pub F vcheck_cvt(fc: *VCheckContext, e: *Cvt, out: **Node) -> Err:
 		let node = vnode_struct(fc, NODE_LITERAL, vprim(context, kind), token)
 		if vfloat_type(kind):
 			let bits: u64 = 0
-			let pe = vf_float_bits(fc.program.lasting, i128_decimal(fc.program.lasting, v), &bits)
+			let pe = vf_float_bits(i128_decimal(fc.program.lasting, v), &bits)
 			if kind == TYPE_F32:
-				pe = vf_float32_bits(fc.program.lasting, i128_decimal(fc.program.lasting, v), &bits)
+				pe = vf_float32_bits(i128_decimal(fc.program.lasting, v), &bits)
 			if err_is(pe):
 				*out = null
 				ret pe

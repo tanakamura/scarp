@@ -16,20 +16,17 @@ pub R PVar:
 
 # ssa_optimize is the SSA work on f before instruction selection (opt.scarp has the passes after promotion).
 pub F ssa_optimize(f: *IrFunc):
-	let p = f.program
 	let t = clock_ns()
 	ssa_note_calls(f)
 	ssa_reachable(f)
 	ssa_rpo(f)
-	t = span_mark(p, "opt.rpo", t)
-	arena_reset(f.scratch)
+	t = ssa_stage(f, "opt.rpo", t)
 	# A round's promotion can free another slot: one whose address was stored in a promoted slot (the copy that a
 	# ^ binding or an inline argument makes) is, after the copies are propagated, only loaded and stored.
 	while ssa_promote(f):
 		ssa_copy_prop(f)
 		ssa_dce(f)
-	t = span_mark(p, "opt.promote", t)
-	arena_reset(f.scratch)
+	t = ssa_stage(f, "opt.promote", t)
 	opt_load_kinds(f)
 	opt_simplify(f)
 	if opt_forward_memory(f):
@@ -39,28 +36,24 @@ pub F ssa_optimize(f: *IrFunc):
 	let threads: isize = 0
 	while threads < 6 && opt_thread(f):
 		threads = threads + 1
-	t = span_mark(p, "opt.simplify", t)
-	arena_reset(f.scratch)
+	t = ssa_stage(f, "opt.simplify", t)
 	if opt_cse(f):
 		opt_simplify(f)
 		# Two addresses are the same value now where they were made twice.
 		if opt_forward_memory(f):
 			opt_simplify(f)
 			opt_cse(f)
-	t = span_mark(p, "opt.cse", t)
-	arena_reset(f.scratch)
+	t = ssa_stage(f, "opt.cse", t)
 	if opt_checks(f):
 		opt_simplify(f)
 	# After the checks, which read the bounds of x % d.
 	if f.target.mul_high && opt_divide(f):
 		opt_simplify(f)
-	t = span_mark(p, "opt.checks", t)
-	arena_reset(f.scratch)
+	t = ssa_stage(f, "opt.checks", t)
 	if opt_licm(f):
 		opt_cse(f)
 		opt_simplify(f)
-	t = span_mark(p, "opt.licm", t)
-	arena_reset(f.scratch)
+	t = ssa_stage(f, "opt.licm", t)
 	if f.target.induction && opt_carry(f):
 		# What the loop reads first is often just written.
 		opt_forward_memory(f)
@@ -68,8 +61,7 @@ pub F ssa_optimize(f: *IrFunc):
 	if f.target.induction && opt_ivopt(f):
 		opt_simplify(f)
 		opt_cse(f)
-	t = span_mark(p, "opt.ivopt", t)
-	arena_reset(f.scratch)
+	t = ssa_stage(f, "opt.ivopt", t)
 	# These two look for blocks of one test alone: the dead values go first.
 	ssa_dce(f)
 	let joined = opt_switches(f)
@@ -90,9 +82,13 @@ pub F ssa_optimize(f: *IrFunc):
 	ssa_note_unlikely(f)
 	ssa_split_edges(f)
 	ssa_rpo(f)
-	arena_reset(f.scratch)
-	span_mark(p, "opt.finish", t)
+	ssa_stage(f, "opt.finish", t)
 	ret
+
+# ssa_stage ends a stage that began at start: what it had in the scratch arena goes. The result is the time.
+F ssa_stage(f: *IrFunc, name: Str, start: u64) -> u64:
+	arena_reset(f.scratch)
+	ret span_mark(f.program, name, start)
 
 # ssa_phis_first puts each block's phis before its other values (a phi is the value on entry: where it stands among
 # the values does not change it), as isel takes them.
@@ -204,8 +200,8 @@ pub F ssa_unsee(f: *IrFunc):
 	ret
 
 # ssa_rpo puts the blocks in reverse postorder from the entry and numbers them so (id and rpo). The successors are
-# walked last first, so that the first one (a branch's taken side, a loop's body) comes right after its block; of an unlikely branch it is
-# the second one.
+# walked last first, so that the first one (a branch's taken side, a loop's body) comes right after its block; of an
+# unlikely branch it is the second one.
 pub F ssa_rpo(f: *IrFunc):
 	ssa_unsee(f)
 	let post: Vec[*IrBlock] = vec_new(f.scratch, cvt(isize, sizeof(*IrBlock)))

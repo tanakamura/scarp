@@ -32,9 +32,9 @@ pub R IvLoop:
 	turn: isize
 	known: isize
 
-# IvWork is what a pass keeps by value for the loop it is at: an entry of another loop has another number.
-# uses is how many uses each value has; inside, how many of them are in the loop (when counted is its number); ends, whether
-# one of those is a branch or a value that is no affine operation of the induction variable.
+# IvWork is what a pass keeps by value for the loop it is at: an entry of another loop has another number. uses is how
+# many uses each value has; inside, how many of them are in the loop (when counted is its number); ends, whether one of
+# those is a branch or a value that is no affine operation of the induction variable.
 pub R IvWork:
 	turn: isize
 	memo: Vec[*Form]
@@ -73,27 +73,6 @@ pub F iv_grow[T](v: *Vec[T], n: isize):
 	if n > v.cap:
 		vec_reserve(v, inline imax(n, v.cap + v.cap / 2))
 	v.len = n
-	ret
-
-# iv_count_uses adds by to the number of uses of each value that the block b uses.
-pub F iv_count_uses(w: *IvWork, b: *IrBlock, by: isize):
-	let i: isize = 0
-	while i < b.values.len:
-		let v = b.values.data[i]
-		i = i + 1
-		let a: isize = 0
-		while a < v.args.len:
-			let n = &w.uses.data[inline ir_arg(v, a).id]
-			*n = *n + by
-			a = a + 1
-	if b.control != null:
-		let n = &w.uses.data[b.control.id]
-		*n = *n + by
-	i = 0
-	while i < b.rets.len:
-		let n = &w.uses.data[(b.rets.data[i]).id]
-		*n = *n + by
-		i = i + 1
 	ret
 
 pub F iv_form_new(f: *IrFunc) -> *Form:
@@ -220,7 +199,7 @@ pub F opt_ivopt(f: *IrFunc) -> bool:
 	let i: isize = 0
 	let work = iv_work_new(f)
 	while i < f.blocks.len:
-		iv_count_uses(work, f.blocks.data[i], 1)
+		ir_count_uses(&work.uses, f.blocks.data[i], 1)
 		i = i + 1
 	i = 0
 	while i < loops.len:
@@ -455,10 +434,10 @@ pub F iv_used_inside(il: *IvLoop, x: *IrValue):
 
 # iv_count_loop adds by to the uses the loop and the block before it make: all that iv_reduce changes.
 pub F iv_count_loop(il: *IvLoop, by: isize):
-	iv_count_uses(il.work, il.pre, by)
+	ir_count_uses(&il.work.uses, il.pre, by)
 	let i: isize = 0
 	while i < il.l.blocks.len:
-		iv_count_uses(il.work, il.l.blocks.data[i], by)
+		ir_count_uses(&il.work.uses, il.l.blocks.data[i], by)
 		i = i + 1
 	ret
 

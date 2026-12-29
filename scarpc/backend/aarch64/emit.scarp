@@ -587,7 +587,7 @@ pub F ae_note(used: *u64, o: *LOp) -> bool:
 	elif o.k != LO_REG:
 		ret false
 	while k < 2:
-		if r >= 19 && r <= 30 || r >= A64_V0 + 8 && r < A64_V0 + 16:
+		if r == A64_LR || a64_kept(r):
 			*used = *used | (cvt(u64, 1) << cvt(u64, r))
 		if o.k != LO_MEM:
 			ret false
@@ -619,18 +619,12 @@ pub F ae_layout(e: *A64Emitter):
 			e.frame = e.frame || a || bb || i.op == A_BL
 	# The frame keeps x30.
 	e.frame = e.frame || (used >> cvt(u64, A64_LR)) & 1 != 0
-	let r: isize = 19
-	while r <= 28:
-		if (used >> cvt(u64, r)) & 1 != 0:
-			inline vec_push_isize(&e.saved, r)
-			e.frame = true
-		r = r + 1
-	if e.saved.len % 2 != 0:
-		# A pair is of one class.
-		inline vec_push_isize(&e.saved, 31)
-	r = A64_V0 + 8
-	while r < A64_V0 + 16:
-		if (used >> cvt(u64, r)) & 1 != 0:
+	let r: isize = 0
+	while r < LREG_VIRTUAL:
+		if r == A64_V0 && e.saved.len % 2 != 0:
+			# A pair is of one class: the last of this one stands alone.
+			inline vec_push_isize(&e.saved, A64_NONE)
+		if a64_kept(r) && (used >> cvt(u64, r)) & 1 != 0:
 			inline vec_push_isize(&e.saved, r)
 			e.frame = true
 		r = r + 1
@@ -663,9 +657,12 @@ pub F ae_slot_after(a: *IrSlot, b: *IrSlot) -> bool:
 		ret a.size > 64
 	ret a.align < b.align
 
+# A64_NONE is in A64Emitter.saved where a register has no second to make a pair with.
+C A64_NONE: isize = -1
+
 # The registers to keep lie below the caller's stack area: x29 and x30 on top, the others in pairs down from the lowest.
-# sp moves once for all of them, and only once in all when their places are near enough to the sp of the body: each move of sp
-# waits for the one before.
+# sp moves once for all of them, and only once in all when their places are near enough to the sp of the body: each move
+# of sp waits for the one before.
 F ae_saved_size(e: *A64Emitter) -> isize:
 	ret 16 + (e.saved.len + 1) / 2 * 16
 
@@ -686,18 +683,19 @@ F ae_keep(e: *A64Emitter, load: u64, at: isize):
 			ae_keep_two(e, load, k, 2, place)
 	ret
 
-# ae_keep_two stores or loads the registers k and k + 1 of the kept ones in the form of a64_pair, one alone when there is no
-# second.
+# ae_keep_two stores or loads the registers k and k + 1 of the kept ones in the form of a64_pair, one alone when there
+# is no second.
 F ae_keep_two(e: *A64Emitter, load: u64, k: isize, form: u64, disp: isize):
 	let first = e.saved.data[k]
-	if k + 1 < e.saved.len && e.saved.data[k + 1] != 31:
+	if k + 1 < e.saved.len && e.saved.data[k + 1] != A64_NONE:
 		ae_word(e, a64_pair(form, load, 8, first, e.saved.data[k + 1], A64_SP, disp))
 	elif form == 2:
 		ae_word(e, a64_memory(A64_OFFSET, load, 8, first, A64_SP) | (cvt(u64, disp / 8) << 10))
-	elif form == 1:
-		ae_word(e, a64_memory(A64_POST, load, 8, first, A64_SP) | ((cvt(u64, disp) & 511) << 12))
 	else:
-		ae_word(e, a64_memory(A64_PRE, load, 8, first, A64_SP) | ((cvt(u64, disp) & 511) << 12))
+		let base = A64_PRE
+		if form == 1:
+			base = A64_POST
+		ae_word(e, a64_memory(base, load, 8, first, A64_SP) | ((cvt(u64, disp) & 511) << 12))
 	ret
 
 # ae_keep_first is the pair at sp, which moves sp too: before the store, after the load.

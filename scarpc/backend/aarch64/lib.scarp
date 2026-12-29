@@ -1,10 +1,11 @@
 unit aarch64
 
 # The AArch64 backend: a function's code from its IR. isel.scarp selects the LIR (backend/lir) of its values, whose
-# registers and opcodes are in lir.scarp, with what combine.scarp makes a part of other instructions, and hoist.scarp takes
-# the constants out of the loops, and in the order of schedule.scarp; emit.scarp makes the frame and the instructions of the allocated LIR, encoded
-# by encode.scarp. The calling convention (AAPCS64) is abi.scarp; codegen.scarp is the backend as dispatch.scarp calls
-# it, with the assembly text; start.scarp is the start of a program without a C library.
+# registers and opcodes are in lir.scarp, with what combine.scarp makes a part of other instructions, and hoist.scarp
+# takes the constants out of the loops, and in the order of schedule.scarp; emit.scarp makes the frame and the
+# instructions of the allocated LIR, encoded by encode.scarp. The calling convention (AAPCS64) is abi.scarp;
+# codegen.scarp is the backend as dispatch.scarp calls it, with the assembly text; start.scarp is the start of a program
+# without a C library.
 
 source abi
 source lir
@@ -146,6 +147,7 @@ use super::super::ir::ir_fits32
 use super::super::ir::ir_type_kind
 use super::super::ir::opt_const
 use super::super::ir::opt_ext_same
+use super::super::ir::opt_fits32
 use super::super::ir::opt_same_operand
 use super::super::ir::opt_upper
 use super::super::ir::ssa_resolve

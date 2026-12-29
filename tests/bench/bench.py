@@ -101,6 +101,8 @@ def main():
         sys.exit('some programs did not run')
     times, results = {}, {}
     for (version, _), text in printed.items():
+        if 'failed' in text.split():
+            sys.exit(f'{version} did not run to its end (is processor {options.cpu} in use?)')
         for line in text.splitlines():
             kernel, ms, result = line.split()
             times.setdefault(kernel, {}).setdefault(version, []).append(float(ms))

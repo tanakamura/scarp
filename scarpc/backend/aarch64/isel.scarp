@@ -632,7 +632,7 @@ pub F a64_binary(s: *ISel, v: *IrValue):
 # a64_factors narrows the factors left and right of an 8-byte product to their low halves where those tell x and y:
 # umaddl (both of 4 bytes) and smaddl (the first alone) are quicker than madd.
 F a64_factors(x: *IrValue, y: *IrValue, left: *LOp, right: *LOp):
-	if opt_upper(x, 0) <= 4294967295 && opt_upper(y, 0) <= 4294967295:
+	if opt_fits32(x) && opt_fits32(y):
 		left.w = 4
 		right.w = 4
 	elif a64_low_signed(x) && a64_low_signed(y):
@@ -726,15 +726,12 @@ pub F a64_call(s: *ISel, v: *IrValue):
 	let lc = ptrcast(*LCall, arena_alloc(ar, sizeof(LCall)))
 	lc.uses = vec_new(ar, cvt(isize, sizeof(isize)))
 	lc.defs = a64_lost(ar, 0)
-	let k: isize = 19
-	while call.twice && k <= 28:
+	let k: isize = 0
+	while call.twice && k < LREG_VIRTUAL:
 		# A later return restores the callee-saved registers as the call saw them, whatever was kept in them since:
 		# what lives across the call lives in the frame (SPEC-attribute-returns-twice).
-		inline vec_push_isize(&lc.defs, k)
-		k = k + 1
-	k = A64_V0 + 8
-	while call.twice && k < A64_V0 + 16:
-		inline vec_push_isize(&lc.defs, k)
+		if a64_kept(k):
+			inline vec_push_isize(&lc.defs, k)
 		k = k + 1
 	let floats = a64_lost(ar, 1)
 	k = 0

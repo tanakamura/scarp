@@ -1,10 +1,10 @@
 unit target
 
-# The targets the compiler generates code for. A Target says what the parts before the backend need to know of one:
-# the width of a pointer and of the size types, and which operations and properties of the machine the IR passes may
-# count on. The code itself is made by the backend of its architecture (backend/x86_64, backend/aarch64, backend/wasm). Adding a
-# target of an existing architecture is an entry of target_find; a new architecture also gets a module under
-# backend/ and its cases in backend/dispatch.scarp.
+# The targets the compiler generates code for. A Target says what the parts before the backend need to know of one: the
+# width of a pointer and of the size types, and which operations and properties of the machine the IR passes may count
+# on. The code itself is made by the backend of its architecture (backend/x86_64, backend/aarch64, backend/wasm). Adding
+# a target of an existing architecture is an entry of target_find; a new architecture also gets a module under backend/
+# and its cases in backend/dispatch.scarp.
 
 
 # The architectures: one backend each.
@@ -14,22 +14,22 @@ pub C ARCH_AARCH64: isize = 3
 
 # Target is one target. name is how --target spells it, and what the compile cache keys its records with. pointer_size
 # is the bytes of a pointer, of usize and of isize; max_object the largest size of a type (isize's maximum); page the
-# largest page its executables run with, which each kind of their memory begins at. mul_high:
-# the machine has the high half of a 64-bit product (opt_divide). short_divide: a division of 32 bits is worth a test (divide.scarp). wide_copies: one
-# register of 16 bytes copies better than two of 8, whose loads and stores are not made in pairs anyway (copies.scarp). index_scales: a
-# memory operand of any width adds a register shifted left by up to 3.
-# induction: a pointer stepped along a loop is cheaper
-# than its address computed from the index (opt_ivopt). wide_images: a register holds the 64-bit image of a value of any
-# integer type, so an extension that keeps the image is no operation. leaf_copies: a small aggregate is copied field by
-# field rather than in the widest pieces, which lets its fields become values. insns: the machine is the one the
-# notation of insn is for (insn.scarp). float_modes: a call may change the rounding mode, so float arithmetic stays in
-# place (SPEC-float-rounding). indefinite: an integer converted from a float out of its range is 1 << 63, which the IR
-# tests for (IR_FTOI); without it the backend makes the whole conversion (IR_FCONV). byte_swap: IR_BSWAP is an
-# instruction. selects: it has a select by a condition and a rotation by a constant (IR_SELECT, IR_ROTR). returns_twice: a call may return more than once (SPEC-attribute-returns-twice).
+# largest page its executables run with, which each kind of their memory begins at. mul_high: the machine has the high
+# half of a 64-bit product (opt_divide). short_divide: a division of 32 bits is worth a test (divide.scarp).
+# wide_copies: one register of 16 bytes copies better than two of 8, whose loads and stores are not made in pairs anyway
+# (copies.scarp). index_scales: a memory operand of any width adds a register shifted left by up to 3. induction: a
+# pointer stepped along a loop is cheaper than its address computed from the index (opt_ivopt). wide_images: a register
+# holds the 64-bit image of a value of any integer type, so an extension that keeps the image is no operation.
+# leaf_copies: a small aggregate is copied field by field rather than in the widest pieces, which lets its fields become
+# values. insns: the machine is the one the notation of insn is for (insn.scarp). float_modes: a call may change the
+# rounding mode, so float arithmetic stays in place (SPEC-float-rounding). indefinite: an integer converted from a float
+# out of its range is 1 << 63, which the IR tests for (IR_FTOI); without it the backend makes the whole conversion
+# (IR_FCONV). byte_swap: IR_BSWAP is an instruction. selects: it has a select by a condition and a rotation by a
+# constant (IR_SELECT, IR_ROTR). returns_twice: a call may return more than once (SPEC-attribute-returns-twice).
 # debug_view: the backend makes the debug view (--verify-debug, and the questions debug answers). links: the compiler
 # links its executables (--emit=exe). features is what --features says the processor has, each name between commas
-# (target_has); fill_uninit, that
-# --fill-uninit asks for what uninit(T) leaves to be filled: but for the few that choose the code of an intrinsic, the compiler knows none of them.
+# (target_has): but for the few that choose the code of an intrinsic, the compiler knows none of them. fill_uninit:
+# --fill-uninit asks for what uninit(T) leaves to be filled.
 pub R Target:
 	name: Str
 	arch: isize
@@ -63,28 +63,50 @@ pub F target_default() -> Str:
 # target_find is the target named name, or null when there is none.
 pub F target_find(mem: *Arena, name: Str) -> *Target:
 	let t = ptrcast(*Target, arena_alloc(mem, sizeof(Target)))
+	t.name = name
+	t.features = ","
+	t.pointer_size = 8
+	t.max_object = 9223372036854775807
 	if str_eq(name, "x86_64-linux") || str_eq(name, "x86_64-freebsd"):
 		# One ABI, the System V one, and one object format: only --builtin-start is of Linux alone.
-		*t = Target{name: name, arch: ARCH_X86_64, pointer_size: 8, max_object: 9223372036854775807,
-			mul_high: true, induction: true, short_divide: true, wide_copies: true, index_scales: true, wide_images: true, leaf_copies: false, float_modes: true, indefinite: true, byte_swap: true, selects: true, returns_twice: true, debug_view: true, links: true, insns: true, features: ",", fill_uninit: false, page: 4096}
+		t.arch = ARCH_X86_64
+		t.page = 4096
+		target_native(t)
+		t.short_divide = true
+		t.wide_copies = true
+		t.index_scales = true
+		t.indefinite = true
+		t.debug_view = true
+		t.insns = true
 		ret t
 	if str_eq(name, "aarch64-linux") || str_eq(name, "aarch64-android"):
 		# One ABI, AAPCS64; Android's executables are laid out for pages of 16 KiB, Linux's for 64 KiB.
-		*t = Target{name: name, arch: ARCH_AARCH64, pointer_size: 8, max_object: 9223372036854775807,
-			mul_high: true, induction: true, short_divide: false, wide_copies: false, index_scales: false, wide_images: true, leaf_copies: false, float_modes: true, indefinite: false, byte_swap: true, selects: true,
-			returns_twice: true, debug_view: false, links: true, insns: false, features: ",", fill_uninit: false, page: 65536}
+		t.arch = ARCH_AARCH64
+		t.page = 65536
 		if str_eq(name, "aarch64-android"):
 			t.page = 16384
+		target_native(t)
 		ret t
-	if str_eq(name, "wasm32"):
-		*t = Target{name: "wasm32", arch: ARCH_WASM, pointer_size: 4, max_object: 2147483647,
-			mul_high: false, induction: false, short_divide: false, wide_copies: false, index_scales: false, wide_images: false, leaf_copies: true, float_modes: false, indefinite: false, byte_swap: false, selects: false, returns_twice: false, debug_view: false, links: false, insns: false, features: ",", fill_uninit: false, page: 0}
-		ret t
-	if str_eq(name, "wasm64"):
-		*t = Target{name: "wasm64", arch: ARCH_WASM, pointer_size: 8, max_object: 9223372036854775807,
-			mul_high: false, induction: false, short_divide: false, wide_copies: false, index_scales: false, wide_images: false, leaf_copies: true, float_modes: false, indefinite: false, byte_swap: false, selects: false, returns_twice: false, debug_view: false, links: false, insns: false, features: ",", fill_uninit: false, page: 0}
+	if str_eq(name, "wasm32") || str_eq(name, "wasm64"):
+		t.arch = ARCH_WASM
+		t.leaf_copies = true
+		if str_eq(name, "wasm32"):
+			t.pointer_size = 4
+			t.max_object = 2147483647
 		ret t
 	ret null
+
+# target_native sets what the 64-bit machines with registers, objects and executables have in common.
+F target_native(t: *Target):
+	t.mul_high = true
+	t.induction = true
+	t.wide_images = true
+	t.float_modes = true
+	t.byte_swap = true
+	t.selects = true
+	t.returns_twice = true
+	t.links = true
+	ret
 
 # target_names lists the names target_find knows, for the message about one it does not.
 pub F target_names() -> Str:

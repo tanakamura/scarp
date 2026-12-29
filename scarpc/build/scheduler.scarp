@@ -273,13 +273,8 @@ pub F worker_loop(w: *Worker):
 		# An idle worker gives back the arenas of its functions' code (made again if a Body comes): at the end
 		# of the build the workers do it beside the Merge, not the process's exit after it.
 		if w.program != null && w.program.arena != null:
-			let arena = w.program.arena
-			let scratch = w.program.scratch
-			w.program.arena = null
-			w.program.scratch = null
 			mutex_unlock(&s.lock)
-			arena_free(arena)
-			arena_free(scratch)
+			code_arenas_free(w.program)
 			mutex_lock(&s.lock)
 			continue
 		s.idle = s.idle + 1
@@ -326,7 +321,8 @@ pub F sched_red(s: *Scheduler, count: isize):
 	ret
 
 # sched_run runs the tasks made so far, and those they make, on s.jobs threads, or on s.few until sched_red starts the
-# others; the calling thread is worker 0. Joining the threads orders what they wrote before what follows (SPEC-memory-sharing).
+# others; the calling thread is worker 0. Joining the threads orders what they wrote before what follows
+# (SPEC-memory-sharing).
 pub F sched_run(s: *Scheduler):
 	let k: isize = 0
 	while k < s.jobs:
@@ -1087,14 +1083,14 @@ pub F merge_steps(w: *Worker, job: *BuildJob):
 	span_mark(p, "merge.object", t)
 	ret
 
-# frontend_build compiles the program whose entry file is entry on the scheduler: the Parse tasks read the
-# files, Structure loads the program, Resolve gives it names, types and layouts, Plan makes the Body of each
-# function (its check, and its code unless check_only) and the Merge, on jobs threads (0: the processors).
-# With cache_dir, a function whose saved record holds takes its saved fragment (cache.scarp); verify_cache
-# runs its Body too and fails when the fragments differ. An error other than a diagnostic stops the build and is the result. Diagnostics are in p.report.diagnostics;
-# without any, out_object or out_assembly holds the output, unless check_only. seed orders the ready tasks
-# (--schedule-seed, 0: by estimate). With p.for_link there is no
-# object: backend_link takes the merged program. out_build is the build, for its log and to give it back (frontend_free).
+# frontend_build compiles the program whose entry file is entry on the scheduler: the Parse tasks read the files,
+# Structure loads the program, Resolve gives it names, types and layouts, Plan makes the Body of each function (its
+# check, and its code unless check_only) and the Merge, on jobs threads (0: the processors). With cache_dir, a function
+# whose saved record holds takes its saved fragment (cache.scarp); verify_cache runs its Body too and fails when the
+# fragments differ. An error other than a diagnostic stops the build and is the result. Diagnostics are in
+# p.report.diagnostics; without any, out_object or out_assembly holds the output, unless check_only. seed orders the
+# ready tasks (--schedule-seed, 0: by estimate). With p.for_link there is no object: backend_link takes the merged
+# program. out_build is the build, for its log and to give it back (frontend_free).
 pub F frontend_build(p: *VProgram, entry: Str, jobs: isize, seed: u64, check_only: bool, assembly_only: bool, verify_debug: bool, cache_dir: Str, verify_cache: bool, out_build: **BuildJob, out_object: *Buf, out_assembly: *Str) -> Err:
 	# Only --verify-debug reads the debug view of a build (scarpc debug makes its own, codegen_debug).
 	p.no_debug_view = !verify_debug
@@ -1168,11 +1164,9 @@ pub F frontend_free(build: *BuildJob):
 		let w = s.workers.data[i]
 		i = i + 1
 		if w.program != null:
-			arena_free(w.program.arena)
-			arena_free(w.program.scratch)
+			code_arenas_free(w.program)
 		if w.parse_program != null:
-			arena_free(w.parse_program.arena)
-			arena_free(w.parse_program.scratch)
+			code_arenas_free(w.parse_program)
 		arena_free(w.lasting)
 	arena_free(build.parse_arena)
 	arena_free(s.arena)

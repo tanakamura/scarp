@@ -265,8 +265,8 @@ pub R Piece:
 
 # ig_pieces lists the pieces of the aggregate type ty from offset at. Where the target asks for it (leaf_copies) they
 # are its fields and elements, as the code reads and writes them one by one: a slot that is only copied and accessed so
-# becomes values (ssa_promote). So are those of a small tuple, as an instruction gives. Otherwise, and for what has no one shape (a union, the data of an enum, a long array),
-# they are the widest pieces that fit.
+# becomes values (ssa_promote). So are those of a small tuple, as an instruction gives. Otherwise, and for what has no
+# one shape (a union, the data of an enum, a long array), they are the widest pieces that fit.
 pub F ig_pieces(g: *IrGen, ty: *Type) -> Vec[Piece]:
 	let out: Vec[Piece] = vec_new(g.f.arena, cvt(isize, sizeof(Piece)))
 	if g.f.target.leaf_copies || (ty.is_tuple && ty.record_fields.len <= 4 && ty.size <= 32 && !ig_holds_vector(ty)):
@@ -385,7 +385,8 @@ pub F ig_zero(g: *IrGen, dst: *IrValue, qualified: *Type):
 	ig_zero_even(g, dst, end, ty.size - end)
 	ret
 
-# UNINIT_FILL is the byte --fill-uninit puts in what uninit leaves: as a number large and negative, as a pointer to nothing.
+# UNINIT_FILL is the byte --fill-uninit puts in what uninit leaves: as a number large and negative, as a pointer to
+# nothing.
 pub C UNINIT_FILL: u64 = 0xA5A5A5A5A5A5A5A5
 
 # ig_fill sets the size bytes at dst, those of an uninit(T), to UNINIT_FILL: eight at a time in a loop, then the rest.

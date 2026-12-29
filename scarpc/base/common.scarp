@@ -1095,12 +1095,12 @@ pub F hex(c: isize) -> isize:
 
 # vf_float_bits returns the binary64 pattern of the decimal text t (strconv.ParseFloat, correctly
 # rounded; out of range values become infinities, underflow becomes zero).
-pub F vf_float_bits(mem: *Arena, t: Str, out: *u64) -> Err:
+pub F vf_float_bits(t: Str, out: *u64) -> Err:
 	*out = float_bits(t, 53, 1074, 1023, 11, 52)
 	ret err_none()
 
 # vf_float32_bits returns the binary32 pattern of t (strconv.ParseFloat with bitSize 32).
-pub F vf_float32_bits(mem: *Arena, t: Str, out: *u64) -> Err:
+pub F vf_float32_bits(t: Str, out: *u64) -> Err:
 	*out = float_bits(t, 24, 149, 127, 8, 23)
 	ret err_none()
 
@@ -1294,8 +1294,8 @@ pub F nat_quot(mem: *Arena, num: *Nat, den: *Nat, l: isize, p: isize) -> Quot:
 # FLOAT_EXACT is 2^53: every integer up to it is a binary64, and so is 10^n up to n = 22.
 C FLOAT_EXACT: u64 = 9007199254740992
 
-# float_bits is float_bits_exact, the short way for most texts: when the digits and the power of ten are numbers of the format, one
-# division or multiplication rounds as asked. (Of binary32 numbers it is made in binary64, whose 53 bits are enough that
+# float_bits is float_bits_exact, the short way for most texts: when the digits and the power of ten are numbers of the
+# format, one division rounds as asked. (Of binary32 numbers it is made in binary64, whose 53 bits are enough that
 # the second rounding changes nothing.)
 F float_bits(t: Str, p: isize, minlsb: isize, bias: isize, expbits: isize, fracbits: isize) -> u64:
 	let digits: u64 = 0
