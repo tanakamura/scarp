@@ -1,0 +1,128 @@
+# What a loop keeps in registers: the value the turn before stored, phis that change places, constants and addresses made
+# once; and values of which only the low bits are read.
+unit loops
+
+F printf(format: *const char, ...) -> i32 extern "printf"
+
+# The entry on the left is the one just written.
+F table(row: *u32, a: *const char, n: i64) -> u32:
+	let i: i64 = 0
+	while i < n:
+		let before = row[0]
+		row[0] = cvt(u32, i + 1)
+		let j: i64 = 0
+		while j < n:
+			let up = row[j + 1]
+			let best = before
+			if a[i] != a[n - 1 - j]:
+				if up < best:
+					best = up
+				if row[j] < best:
+					best = row[j]
+				best = cvt(u32, best + 1)
+			row[j + 1] = best
+			before = up
+			j = j + 1
+		i = i + 1
+	ret row[n]
+
+F sums(p: *u16, n: i64) -> u64:
+	let h: u64 = cvt(u64, p[0])
+	let i: i64 = 0
+	while i < n:
+		p[i + 1] = cvt(u16, p[i] * 3 + 40000)
+		h = h * 31 + p[i]
+		i = i + 1
+	ret h
+
+# The bytes overlap: what is read is not what was stored.
+F overlap(m: *u8, n: i64) -> u64:
+	let p = ptrcast(*u16, m)
+	let q = ptrcast(*u16, offset(m, 1))
+	let h: u64 = cvt(u64, p[0])
+	let i: i64 = 0
+	while i < n:
+		q[i] = cvt(u16, h * 7 + cvt(u64, i))
+		h = h * 31 + p[i]
+		i = i + 1
+	ret h
+
+# Two pointers at one array: a store through one is read through the other.
+F shifted(p: *i32, q: *i32, n: i64) -> i64:
+	let h: i64 = cvt(i64, p[0])
+	let i: i64 = 0
+	while i < n:
+		let x = q[i + 1]
+		p[i + 1] = cvt(i32, h ^ x)
+		h = h * 3 + p[i] + q[i]
+		i = i + 1
+	ret h
+
+F places(n: i64) -> u64:
+	let a: u64 = 1
+	let b: u64 = 2
+	let c: u64 = 3
+	let d: u64 = 4
+	let h: u64 = 0
+	let i: i64 = 0
+	while i < n:
+		let t = a
+		a = b
+		b = c
+		c = t
+		if i % 3 == 0:
+			t = c
+			c = d
+			d = t
+		h = h * 10 + a
+		i = i + 1
+	ret h * 10000 + a * 1000 + b * 100 + c * 10 + d
+
+F low(x: u32, y: i32, n: u8) -> u64:
+	let a = cvt(u32, x + cvt(u64, cvt(u32, y)))
+	let b = cvt(u32, a * 17 ^ cvt(u32, a >> 9 | a << 23))
+	let c = cvt(u8, b + n)
+	let d = cvt(i16, cvt(i64, b) - cvt(i64, cvt(i8, n)))
+	ret (cvt(u64, c) << 40) + (b >> 3) + cvt(u64, cvt(u16, d))
+
+F fields(x: u64, y: u64) -> u64:
+	ret ((x >> 20 & 1023) * 1000003 + y) ^ (y & ~x) ^ (x - (y << 5)) ^ (x | y >> 7) ^ x * 15 ^ y * 33
+
+F far(m: *u8, n: i64) -> u64:
+	let p = ptrcast(*u64, m)
+	let h: u64 = 88172645463325252
+	let i: i64 = 0
+	while i < n:
+		p[i] = h * 11400714819323198485
+		p[i + 700] = p[i] ^ 88172645463325252
+		h = h ^ p[i + 700] >> 7
+		i = i + 1
+	ret h
+
+F main() -> i32 export "main":
+	let row: [9]u32 = zero([9]u32)
+	let i: usize = 0
+	while i <= 8:
+		row[i] = cvt(u32, i)
+		i = i + 1
+	printf("%u\n\0".data, table(&row[0], "kitchens".data, 8))
+	let halves: [12]u16 = zero([12]u16)
+	halves[0] = 77
+	printf("%llu\n\0".data, sums(&halves[0], 11))
+	let bytes: [40]u8 = zero([40]u8)
+	bytes[0] = 5
+	printf("%llu\n\0".data, overlap(&bytes[0], 12))
+	let words: [16]i32 = zero([16]i32)
+	i = 0
+	while i < 16:
+		words[i] = cvt(i32, cvt(i64, i * i) - 50)
+		i = i + 1
+	printf("%lld\n\0".data, shifted(&words[0], &words[0], 12))
+	printf("%lld\n\0".data, shifted(&words[0], &words[1], 12))
+	printf("%lld\n\0".data, shifted(&words[2], &words[0], 12))
+	printf("%llu\n\0".data, places(9))
+	printf("%llu %llu\n\0".data, low(4294967295, -7, 200), low(305419896, 2147483647, 127))
+	printf("%llu\n\0".data, fields(81985529216486895, 18364758544493064720))
+	let wide: [720]u64 = zero([720]u64)
+	printf("%llu\n\0".data, far(ptrcast(*u8, &wide[0]), 20))
+	ret 0

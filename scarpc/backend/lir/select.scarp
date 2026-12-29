@@ -269,26 +269,76 @@ pub F isel_scale(y: *IrValue) -> bool:
 	let c = inline ir_arg(y, 1)
 	ret c.op == IR_CONST && c.aux >= 0 && c.aux <= 3
 
-# isel_phi_copies ends block b, whose only successor is succ, with the copies to succ's phis: every value to a
-# register of its own first, then to the phis, so that no phi is written before another one reads it.
+# isel_phi_copies ends block b, whose only successor is succ, with the copies to succ's phis. No phi is written before
+# another one reads it: a copy waits for those that read its phi, and phis that read each other in a ring go through one
+# register more. A constant is made last.
 pub F isel_phi_copies(s: *ISel, b: *IrBlock, succ: *IrBlock):
+	let ar = s.lf.arena
 	let p: isize = 0
 	while p < succ.preds.len && succ.preds.data[p] != b:
 		p = p + 1
-	let temps: Vec[isize] = vec_new(s.lf.arena, cvt(isize, sizeof(isize)))
+	let to: Vec[isize] = vec_new(ar, cvt(isize, sizeof(isize)))
+	let from: Vec[isize] = vec_new(ar, cvt(isize, sizeof(isize)))
+	# reads[r - low] counts the copies left that read the phi register r.
+	let low: isize = 0
+	let high: isize = -1
 	let i: isize = 0
 	while i < succ.values.len && (succ.values.data[i]).op == IR_PHI:
 		let phi = succ.values.data[i]
 		i = i + 1
+		if inline ir_arg(phi, p).op == IR_CONST:
+			continue
+		let r = s.regs.data[phi.id]
 		let value = lir_value(s, inline ir_arg(phi, p))
-		let t = lfunc_new_like(s.lf, value)
-		isel_move(s, t, value)
-		inline vec_push_isize(&temps, t)
+		if value == r:
+			continue
+		if high < 0:
+			low = r
+		low = imin(low, r)
+		high = inline imax(high, r)
+		inline vec_push_isize(&to, r)
+		inline vec_push_isize(&from, value)
+	let reads: Vec[isize] = vec_make_zero(ar, cvt(isize, sizeof(isize)), high - low + 1)
 	i = 0
-	while i < temps.len:
-		let phi = succ.values.data[i]
-		isel_move(s, s.regs.data[phi.id], temps.data[i])
+	while i < from.len:
+		let r = from.data[i]
+		if r >= low && r <= high:
+			reads.data[r - low] = reads.data[r - low] + 1
 		i = i + 1
+	let left = to.len
+	while left > 0:
+		let before = left
+		i = 0
+		while i < to.len:
+			let d = to.data[i]
+			if d >= 0 && reads.data[d - low] == 0:
+				let r = from.data[i]
+				isel_move(s, d, r)
+				to.data[i] = -1
+				left = left - 1
+				if r >= low && r <= high:
+					reads.data[r - low] = reads.data[r - low] - 1
+			i = i + 1
+		if left == before:
+			# Only rings are left: the readers of one phi read a copy of it.
+			i = 0
+			while to.data[i] < 0:
+				i = i + 1
+			let d = to.data[i]
+			let t = lfunc_new_like(s.lf, d)
+			isel_move(s, t, d)
+			reads.data[d - low] = 0
+			i = 0
+			while i < from.len:
+				if to.data[i] >= 0 && from.data[i] == d:
+					from.data[i] = t
+				i = i + 1
+	i = 0
+	while i < succ.values.len && (succ.values.data[i]).op == IR_PHI:
+		let phi = succ.values.data[i]
+		i = i + 1
+		if inline ir_arg(phi, p).op == IR_CONST:
+			isel_move(s, s.regs.data[phi.id], lir_value(s, inline ir_arg(phi, p)))
 	ret
 
 # isel_mark_results marks the instruction that last writes v's register in the block with v's nodes: their values

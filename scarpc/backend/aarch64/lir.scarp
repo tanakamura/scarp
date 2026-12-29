@@ -2,7 +2,7 @@ unit
 
 # The registers and the opcodes of AArch64's LIR. Registers 0..30 are x0..x30, 31 is sp, 32..63 are v0..v31. An
 # operand's width (LOp.w) tells the size of an operation: 4 for w and s registers, 8 for x and d. A register operand
-# with a scale is shifted left by it.
+# with a scale is shifted by it: left, or as A64_SHIFT_LSR and A64_SHIFT_ASR say.
 
 pub C A64_FP: isize = 29
 pub C A64_LR: isize = 30
@@ -66,6 +66,13 @@ pub C A_UCVTF: isize = 41
 pub C A_FCVTZS: isize = 42
 pub C A_FCVTZU: isize = 43
 pub C A_FRINT: isize = 44
+# A_CSINC is the same with 1 added to c. A_UBFX and A_SBFX are the d bits of b from bit c on, widened. A_BIC and A_EON are
+# b and, or exclusive or, the complement of c.
+pub C A_CSINC: isize = 47
+pub C A_UBFX: isize = 48
+pub C A_SBFX: isize = 49
+pub C A_BIC: isize = 50
+pub C A_EON: isize = 51
 # A_ROR rotates b right by the immediate c; A_CSEL is b when the condition d holds, else c, each maybe the immediate 0.
 pub C A_ROR: isize = 45
 pub C A_CSEL: isize = 46

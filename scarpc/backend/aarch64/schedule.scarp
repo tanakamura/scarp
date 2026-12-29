@@ -1,0 +1,460 @@
+unit
+
+# The order of the instructions of a block, before they have registers. The small cores run instructions in their order
+# and wait for a value that is not there yet: here each one comes as soon as its operands are ready, the ones on the
+# longest path to the end of the block first. A call, a jump and an instruction with a register of the machine stay
+# where they are, and the rest is ordered between them.
+
+# A64Step is an instruction to order: the steps after it (after, waits by them), how many are before it, the cycle it can
+# start in and the length of the longest path from it.
+pub R A64Step:
+	inst: *LInst
+	after: Vec[isize]
+	waits: Vec[isize]
+	before: isize
+	start: isize
+	path: isize
+	defs: Vec[isize]
+	uses: Vec[isize]
+	done: bool
+
+# A64Order is the state for a function. For each register, writer is the step of the region that last wrote it, readers
+# those that read it since, and left the reads still to come in the region; live is the registers in use. held is a list for a moment. next[r] leads to the first of the registers that copies
+# join, as the values a variable has on the turns of a loop (-1: r is in no copy), and turns has the reads of each such
+# group in the region.
+pub R A64Order:
+	lf: *LFunc
+	steps: Vec[A64Step]
+	writer: Vec[isize]
+	readers: Vec[Vec[isize]]
+	left: Vec[isize]
+	next: Vec[isize]
+	turns: Vec[Vec[isize]]
+	live: Vec[u64]
+	held: Vec[isize]
+	out: Vec[*LInst]
+
+# The most instructions ordered at once, and the registers in use from which on the order looks at them first.
+pub C A64_REGION: isize = 200
+pub C A64_FULL_GP: isize = 18
+pub C A64_FULL_FP: isize = 16
+
+# a64_latency is the cycles until the result of i can be used, as on a Cortex-A55.
+pub F a64_latency(i: *LInst) -> isize:
+	let op = i.op
+	if op == A_LDR || op == A_LDRS:
+		ret 3
+	if op == A_MADD || op == A_MSUB:
+		ret 3
+	if op == A_SMULH || op == A_UMULH:
+		ret 4
+	if op == A_SDIV || op == A_UDIV:
+		ret 12
+	if op == A_FADD || op == A_FSUB || op == A_FMUL || op == A_FNEG || (op >= A_FCVT && op <= A_FRINT):
+		ret 4
+	if op == A_FDIV || op == A_FSQRT:
+		ret 20
+	if op == A_FIMM || op == A_FMOV:
+		ret 2
+	if i.c != null && i.c.k == LO_REG && i.c.scale > 0:
+		ret 2
+	ret 1
+
+pub F a64_sets_flags(op: isize) -> bool:
+	ret op == A_CMP || op == A_TST || op == A_FCMP
+
+pub F a64_reads_flags(op: isize) -> bool:
+	ret op == A_CSEL || op == A_CSINC || op == A_CSET
+
+# a64_fixed reports an instruction nothing goes past.
+pub F a64_fixed(i: *LInst) -> bool:
+	if (i.op >= A_COPY && i.op != A_STR) || i.op == LP_DEBUG:
+		ret true
+	if (i.op == A_LDR || i.op == A_LDRS || i.op == A_STR || i.op == A_SCVTF || i.op == A_UCVTF || i.op == A_FCVT) && i.c != null:
+		# An access of its own, or a conversion that changes the rounding mode.
+		ret true
+	ret a64_machine_register(i.a) || a64_machine_register(i.b) || a64_machine_register(i.c)
+
+pub F a64_machine_register(o: *LOp) -> bool:
+	ret o != null && o.k == LO_REG && o.r < LREG_VIRTUAL
+
+# a64_memory_of is the memory operand of a load or a store, null for the others.
+pub F a64_memory_of(i: *LInst) -> *LOp:
+	if i.a != null && i.a.k == LO_MEM:
+		ret i.a
+	if i.b != null && i.b.k == LO_MEM && i.op != A_LEA:
+		ret i.b
+	ret null
+
+# a64_apart reports two accesses that share no byte: at one base, or in two slots.
+pub F a64_apart(x: *LOp, y: *LOp) -> bool:
+	if x.index >= 0 || y.index >= 0 || x.base < 0 || y.base < 0 || x.base != y.base:
+		ret false
+	if x.slot != y.slot:
+		ret x.slot != null && y.slot != null
+	ret x.disp + cvt(i64, x.w) <= y.disp || y.disp + cvt(i64, y.w) <= x.disp
+
+pub F a64_step_edge(o: *A64Order, from: isize, to: isize, wait: isize):
+	if from == to:
+		ret
+	let s = &o.steps.data[from]
+	inline vec_push_isize(&s.after, to)
+	inline vec_push_isize(&s.waits, wait)
+	o.steps.data[to].before = o.steps.data[to].before + 1
+	ret
+
+pub F a64_schedule(lf: *LFunc):
+	let ar = lf.arena
+	lfunc_live(lf)
+	let n = lf.nregs
+	let o = A64Order{lf: lf, steps: vec_new(ar, cvt(isize, sizeof(A64Step))), writer: vec_make_zero(ar, cvt(isize, sizeof(isize)), n + 1),
+		readers: vec_make_zero(ar, cvt(isize, sizeof(Vec[isize])), n + 1), left: vec_make_zero(ar, cvt(isize, sizeof(isize)), n + 1),
+		next: vec_make_zero(ar, cvt(isize, sizeof(isize)), n + 1), turns: vec_make_zero(ar, cvt(isize, sizeof(Vec[isize])), n + 1), live: bits_new(ar, n), held: vec_new(ar, cvt(isize, sizeof(isize))), out: vec_new(ar, cvt(isize, sizeof(*LInst)))}
+	let r: isize = 0
+	while r <= n:
+		o.writer.data[r] = -1
+		o.next.data[r] = -1
+		o.readers.data[r] = vec_new(ar, cvt(isize, sizeof(isize)))
+		o.turns.data[r] = vec_new(ar, cvt(isize, sizeof(isize)))
+		r = r + 1
+	let bi: isize = 0
+	while bi < lf.blocks.len:
+		let b = lf.blocks.data[bi]
+		bi = bi + 1
+		let k: isize = 0
+		while k < b.insts.len:
+			let i = b.insts.data[k]
+			k = k + 1
+			if i.move && i.a.k == LO_REG && i.b.k == LO_REG && i.a.r >= LREG_VIRTUAL && i.b.r >= LREG_VIRTUAL:
+				a64_join(&o, i.a.r, i.b.r)
+	bi = 0
+	while bi < lf.blocks.len:
+		a64_order_block(&o, lf.blocks.data[bi])
+		bi = bi + 1
+	ret
+
+# a64_group is the first register of r's group.
+pub F a64_group(o: *A64Order, r0: isize) -> isize:
+	let r = r0
+	while o.next.data[r] != r:
+		o.next.data[r] = o.next.data[o.next.data[r]]
+		r = o.next.data[r]
+	ret r
+
+pub F a64_join(o: *A64Order, x: isize, y: isize):
+	if o.next.data[x] < 0:
+		o.next.data[x] = x
+	if o.next.data[y] < 0:
+		o.next.data[y] = y
+	o.next.data[a64_group(o, x)] = a64_group(o, y)
+	ret
+
+pub F a64_order_block(o: *A64Order, b: *LBlock):
+	let lf = o.lf
+	if b.insts.len < 4:
+		ret
+	# From the end: the registers read after each region are known when it is ordered.
+	bits_copy(&o.live, &b.live_out)
+	let defs: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	let uses: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	let end = b.insts.len
+	while end > 0:
+		let i = b.insts.data[end - 1]
+		if a64_fixed(i):
+			lir_effects(lf, i, &defs, &uses)
+			a64_live_step(o, &defs, &uses)
+			end = end - 1
+			continue
+		let first = end - 1
+		while first > 0 && end - first < A64_REGION && !a64_fixed(b.insts.data[first - 1]):
+			first = first - 1
+		a64_order_region(o, b, first, end)
+		end = first
+	ret
+
+# a64_live_step goes back over an instruction.
+pub F a64_live_step(o: *A64Order, defs: *Vec[isize], uses: *Vec[isize]):
+	let k: isize = 0
+	while k < defs.len:
+		inline bits_clear(&o.live, defs.data[k])
+		k = k + 1
+	k = 0
+	while k < uses.len:
+		inline bits_set(&o.live, uses.data[k])
+		k = k + 1
+	ret
+
+pub F a64_read_step(o: *A64Order, r: isize, at: isize):
+	let w = o.writer.data[r]
+	if w >= 0:
+		a64_step_edge(o, w, at, a64_latency(o.steps.data[w].inst))
+	inline vec_push_isize(&o.readers.data[r], at)
+	ret
+
+pub F a64_write_step(o: *A64Order, r: isize, at: isize):
+	let readers = &o.readers.data[r]
+	let k: isize = 0
+	while k < readers.len:
+		a64_step_edge(o, readers.data[k], at, 0)
+		k = k + 1
+	if o.writer.data[r] >= 0:
+		a64_step_edge(o, o.writer.data[r], at, 1)
+	readers.len = 0
+	o.writer.data[r] = at
+	ret
+
+pub F a64_order_region(o: *A64Order, b: *LBlock, first: isize, end: isize):
+	let lf = o.lf
+	let ar = lf.arena
+	let n = end - first
+	o.steps.len = 0
+	let flags = lf.nregs
+	let k: isize = 0
+	while k < n:
+		let s = A64Step{inst: b.insts.data[first + k], after: vec_new(ar, cvt(isize, sizeof(isize))), waits: vec_new(ar, cvt(isize, sizeof(isize))),
+			before: 0, start: 0, path: 0, defs: vec_new(ar, cvt(isize, sizeof(isize))), uses: vec_new(ar, cvt(isize, sizeof(isize))), done: false}
+		lir_effects(lf, s.inst, &s.defs, &s.uses)
+		vec_push(&o.steps, &s)
+		k = k + 1
+	if n >= 3:
+		a64_order_edges(o, flags)
+		a64_order_list(o)
+		k = 0
+		while k < n:
+			b.insts.data[first + k] = o.out.data[k]
+			k = k + 1
+	k = n - 1
+	while k >= 0:
+		let s = &o.steps.data[k]
+		a64_live_step(o, &s.defs, &s.uses)
+		let j: isize = 0
+		while j < s.defs.len:
+			o.writer.data[s.defs.data[j]] = -1
+			o.readers.data[s.defs.data[j]].len = 0
+			j = j + 1
+		j = 0
+		while j < s.uses.len:
+			o.writer.data[s.uses.data[j]] = -1
+			o.readers.data[s.uses.data[j]].len = 0
+			if o.next.data[s.uses.data[j]] >= 0:
+				o.turns.data[a64_group(o, s.uses.data[j])].len = 0
+			j = j + 1
+		k = k - 1
+	o.writer.data[flags] = -1
+	o.readers.data[flags].len = 0
+	ret
+
+pub F a64_order_edges(o: *A64Order, flags: isize):
+	let n = o.steps.len
+	let memory: Vec[isize] = vec_new(o.lf.arena, cvt(isize, sizeof(isize)))
+	let k: isize = 0
+	while k < n:
+		let s = &o.steps.data[k]
+		let i = s.inst
+		let j: isize = 0
+		while j < s.uses.len:
+			a64_read_step(o, s.uses.data[j], k)
+			if o.next.data[s.uses.data[j]] >= 0:
+				inline vec_push_isize(&o.turns.data[a64_group(o, s.uses.data[j])], k)
+			j = j + 1
+		if a64_reads_flags(i.op):
+			a64_read_step(o, flags, k)
+		j = 0
+		while j < s.defs.len:
+			let r = s.defs.data[j]
+			a64_write_step(o, r, k)
+			# The value of the next turn comes after the reads of this one: then they share a register.
+			if o.next.data[r] >= 0:
+				let readers = &o.turns.data[a64_group(o, r)]
+				let q: isize = 0
+				while q < readers.len:
+					a64_step_edge(o, readers.data[q], k, 0)
+					q = q + 1
+			j = j + 1
+		if a64_sets_flags(i.op):
+			a64_write_step(o, flags, k)
+		let m = a64_memory_of(i)
+		if m != null:
+			let store = i.a.k == LO_MEM
+			j = 0
+			while j < memory.len:
+				let other = o.steps.data[memory.data[j]].inst
+				if store || other.a.k == LO_MEM:
+					if !a64_apart(m, a64_memory_of(other)) || a64_rebased(o, memory.data[j], m.base, k):
+						let wait: isize = 0
+						if other.a.k == LO_MEM:
+							wait = 1
+						a64_step_edge(o, memory.data[j], k, wait)
+				j = j + 1
+			inline vec_push_isize(&memory, k)
+		k = k + 1
+	k = n - 1
+	while k >= 0:
+		let s = &o.steps.data[k]
+		s.path = a64_latency(s.inst)
+		let j: isize = 0
+		while j < s.after.len:
+			let path = s.waits.data[j] + o.steps.data[s.after.data[j]].path
+			s.path = inline imax(s.path, path)
+			j = j + 1
+		k = k - 1
+	ret
+
+# a64_rebased reports a write of the register base between the steps from and to: one name, two addresses.
+pub F a64_rebased(o: *A64Order, from: isize, base: isize, to: isize) -> bool:
+	let w = o.writer.data[base]
+	ret w >= from && w <= to
+
+# a64_change is what the step makes of the number of registers of class in use.
+pub F a64_change(o: *A64Order, s: *A64Step, class: isize) -> isize:
+	let change: isize = 0
+	let k: isize = 0
+	while k < s.defs.len:
+		if o.lf.class.data[s.defs.data[k]] == class && !inline bits_has(&o.live, s.defs.data[k]):
+			change = change + 1
+		k = k + 1
+	k = 0
+	while k < s.uses.len:
+		let r = s.uses.data[k]
+		if o.lf.class.data[r] == class && o.left.data[r] == 1:
+			change = change - 1
+		k = k + 1
+	ret change
+
+pub F a64_order_list(o: *A64Order):
+	let n = o.steps.len
+	let lf = o.lf
+	o.out.len = 0
+	# The registers in use before the region: from now on live goes forward, so it is put back at the end.
+	let after = bits_new(lf.arena, lf.nregs)
+	bits_copy(&after, &o.live)
+	let k = n - 1
+	while k >= 0:
+		let s = &o.steps.data[k]
+		a64_live_step(o, &s.defs, &s.uses)
+		let j: isize = 0
+		while j < s.uses.len:
+			o.left.data[s.uses.data[j]] = o.left.data[s.uses.data[j]] + 1
+			j = j + 1
+		k = k - 1
+	# What the region leaves in use counts as one read more.
+	k = 0
+	while k < n:
+		let s = &o.steps.data[k]
+		k = k + 1
+		let j: isize = 0
+		while j < s.uses.len:
+			let r = s.uses.data[j]
+			j = j + 1
+			if inline bits_has(&after, r):
+				o.left.data[r] = o.left.data[r] + 1000
+				inline bits_clear(&after, r)
+				inline vec_push_isize(&o.held, r)
+	k = 0
+	while k < o.held.len:
+		inline bits_set(&after, o.held.data[k])
+		k = k + 1
+	o.held.len = 0
+	let count = []isize{0, 0}
+	let r: isize = LREG_VIRTUAL
+	while r < lf.nregs:
+		if o.live.data[r >> 6] == 0:
+			r = ((r >> 6) + 1) << 6
+			continue
+		if inline bits_has(&o.live, r):
+			let class = cvt(usize, lf.class.data[r])
+			count[class] = count[class] + 1
+		r = r + 1
+	let cycle: isize = 0
+	let issued: isize = 0
+	let accesses: isize = 0
+	let last: *LInst = null
+	while o.out.len < n:
+		let best: isize = -1
+		let best_rank: isize = 0
+		let soonest: isize = 1000000
+		let full = count[0] >= A64_FULL_GP || count[1] >= A64_FULL_FP
+		k = 0
+		while k < n:
+			let s = &o.steps.data[k]
+			if s.done || s.before != 0:
+				k = k + 1
+				continue
+			let rank: isize = 0
+			if full:
+				# First what frees registers, in the order it was.
+				let class: isize = 0
+				if count[1] >= A64_FULL_FP:
+					class = 1
+				rank = 1000000 - a64_change(o, s, class) * 10000 - k
+			else:
+				let m = a64_memory_of(s.inst)
+				if s.start > cycle || (m != null && accesses > 0 && !a64_beside(last, s.inst)):
+					soonest = imin(soonest, inline imax(s.start, cycle + 1))
+					k = k + 1
+					continue
+				rank = 1000000 + s.path * 1000 - k
+				if m != null && last != null && a64_beside(last, s.inst):
+					rank = rank + 1000000
+			if best < 0 || rank > best_rank:
+				best = k
+				best_rank = rank
+			k = k + 1
+		if best < 0:
+			cycle = soonest
+			issued = 0
+			accesses = 0
+			continue
+		let s = &o.steps.data[best]
+		s.done = true
+		if s.start > cycle:
+			cycle = s.start
+			issued = 0
+			accesses = 0
+		vec_push(&o.out, &s.inst)
+		last = s.inst
+		let class: isize = 0
+		while class < 2:
+			count[cvt(usize, class)] = count[cvt(usize, class)] + a64_change(o, s, class)
+			class = class + 1
+		k = 0
+		while k < s.defs.len:
+			inline bits_set(&o.live, s.defs.data[k])
+			k = k + 1
+		k = 0
+		while k < s.uses.len:
+			o.left.data[s.uses.data[k]] = o.left.data[s.uses.data[k]] - 1
+			k = k + 1
+		k = 0
+		while k < s.after.len:
+			let t = &o.steps.data[s.after.data[k]]
+			t.before = t.before - 1
+			t.start = inline imax(t.start, cycle + s.waits.data[k])
+			k = k + 1
+		if a64_memory_of(s.inst) != null:
+			accesses = accesses + 1
+		issued = issued + 1
+		if issued == 2:
+			cycle = cycle + 1
+			issued = 0
+			accesses = 0
+	k = 0
+	while k < n:
+		let s = &o.steps.data[k]
+		k = k + 1
+		let j: isize = 0
+		while j < s.uses.len:
+			o.left.data[s.uses.data[j]] = 0
+			j = j + 1
+	bits_copy(&o.live, &after)
+	ret
+
+# a64_beside reports two loads or two stores of 8 bytes beside each other, which become one instruction.
+pub F a64_beside(x: *LInst, y: *LInst) -> bool:
+	if x == null || x.op != y.op:
+		ret false
+	let m = a64_memory_of(x)
+	let p = a64_memory_of(y)
+	if m == null || p == null || m.w != 8 || p.w != 8 || m.index >= 0 || p.index >= 0 || m.base != p.base || m.base < 0 || m.slot != p.slot:
+		ret false
+	ret p.disp == m.disp + 8 || p.disp == m.disp - 8

@@ -5,7 +5,7 @@ unit
 
 # The most a branch may cost to go: the values of its two sides and the selects. A branch the processor guesses right
 # costs nothing, so more than this is made only where it is needed.
-C SEL_COST: isize = 5
+C SEL_COST: isize = 7
 
 # opt_select replaces the branches whose two sides join again after values that may be made for nothing. An inner branch
 # goes first, which may leave the one around it as small.
@@ -110,6 +110,9 @@ F sel_cost(f: *IrFunc, b: *IrBlock) -> isize:
 			continue
 		if !opt_pure(f, v) || ik_xmm(v.kind) || (op == IR_CMP && ik_float(v.aux2)):
 			ret SEL_COST + 1
+		if op == IR_CMP && i < b.values.len && (b.values.data[i]).op == IR_SELECT && ssa_resolve(inline ir_arg(b.values.data[i], 0)) == v:
+			# With the select it is one step, a minimum or its like.
+			continue
 		if op == IR_MUL && opt_const(ssa_resolve(inline ir_arg(v, 1))):
 			cost = cost + 2
 		elif (op == IR_ADD || op == IR_SUB || op == IR_AND || op == IR_OR || op == IR_XOR || op == IR_NEG || op == IR_NOT || op == IR_CMP ||

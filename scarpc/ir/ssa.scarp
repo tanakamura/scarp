@@ -55,6 +55,10 @@ pub F ssa_optimize(f: *IrFunc):
 		opt_cse(f)
 		opt_simplify(f)
 	t = span_mark(p, "opt.licm", t)
+	if f.target.induction && opt_carry(f):
+		# What the loop reads first is often just written.
+		opt_forward_memory(f)
+		opt_simplify(f)
 	if f.target.induction && opt_ivopt(f):
 		opt_simplify(f)
 		opt_cse(f)
@@ -68,6 +72,9 @@ pub F ssa_optimize(f: *IrFunc):
 		opt_simplify(f)
 	ssa_dce(f)
 	opt_merge(f)
+	if f.target.wide_images:
+		opt_narrow(f)
+		ssa_dce(f)
 	ssa_phis_first(f)
 	ssa_split_edges(f)
 	ssa_rpo(f)

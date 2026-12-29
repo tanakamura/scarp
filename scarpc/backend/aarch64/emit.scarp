@@ -325,14 +325,14 @@ pub F ae_arith(e: *A64Emitter, op: u64, w: isize, d: isize, n: *LOp, m: *LOp, fl
 	ae_word(e, a64_arith_reg(op, w, d, left, m.r, m.scale, flags))
 	ret
 
-pub F ae_logic(e: *A64Emitter, opc: u64, d: isize, n: *LOp, m: *LOp, inverted: u64):
+pub F ae_logic(e: *A64Emitter, opc: u64, w: isize, d: isize, n: *LOp, m: *LOp, inverted: u64):
 	if m.k == LO_IMM:
-		ae_word(e, a64_logic_imm(opc, 8, d, n.r, a64_logic_field(m.imm, 8)))
+		ae_word(e, a64_logic_imm(opc, w, d, n.r, a64_logic_field(m.imm, w)))
 		ret
 	let left: isize = 31
 	if n.k == LO_REG:
 		left = n.r
-	ae_word(e, a64_logic_reg(opc, 8, d, left, m.r, 0, inverted))
+	ae_word(e, a64_logic_reg(opc, w, d, left, m.r, m.scale, inverted))
 	ret
 
 # ae_move copies a register or a constant to a register, or either of them to or from memory.
@@ -420,15 +420,15 @@ pub F ae_inst(e: *A64Emitter, i: *LInst):
 	elif op == A_CMP:
 		ae_arith(e, 1, 8, 31, a, b, 1)
 	elif op == A_AND:
-		ae_logic(e, 0, a.r, b, c, 0)
+		ae_logic(e, 0, a.w, a.r, b, c, 0)
 	elif op == A_ORR:
-		ae_logic(e, 1, a.r, b, c, 0)
+		ae_logic(e, 1, a.w, a.r, b, c, 0)
 	elif op == A_EOR:
-		ae_logic(e, 2, a.r, b, c, 0)
+		ae_logic(e, 2, a.w, a.r, b, c, 0)
 	elif op == A_ORN:
-		ae_logic(e, 1, a.r, b, c, 1)
+		ae_logic(e, 1, a.w, a.r, b, c, 1)
 	elif op == A_TST:
-		ae_logic(e, 3, 31, a, b, 0)
+		ae_logic(e, 3, 8, 31, a, b, 0)
 	elif op == A_LSL || op == A_LSR || op == A_ASR:
 		ae_shift(e, op, a, b, c)
 	elif op == A_SDIV:
@@ -478,14 +478,22 @@ pub F ae_inst(e: *A64Emitter, i: *LInst):
 		if a.w == 8:
 			word = 2478833664
 		ae_word(e, a64_fields(word, a.r, b.r, b.r) | (c.imm << 10))
-	elif op == A_CSEL:
+	elif op == A_BIC:
+		ae_logic(e, 0, a.w, a.r, b, c, 1)
+	elif op == A_EON:
+		ae_logic(e, 2, a.w, a.r, b, c, 1)
+	elif op == A_UBFX:
+		ae_word(e, a64_bitfield(0, 8, a.r, b.r, cvt(isize, c.imm), cvt(isize, c.imm + i.d.imm - 1)))
+	elif op == A_SBFX:
+		ae_word(e, a64_bitfield(1, 8, a.r, b.r, cvt(isize, c.imm), cvt(isize, c.imm + i.d.imm - 1)))
+	elif op == A_CSEL || op == A_CSINC:
 		let yes: isize = 31
 		let no: isize = 31
 		if b.k == LO_REG:
 			yes = b.r
 		if c.k == LO_REG:
 			no = c.r
-		ae_word(e, a64_fields(2592079872, a.r, yes, no) | (i.d.imm << 12))
+		ae_word(e, a64_fields(2592079872, a.r, yes, no) | (i.d.imm << 12) | (cvt(u64, op - A_CSEL) << 10))
 	elif op == A_FIMM:
 		ae_float_const(e, a.r, a.w, b.imm)
 	elif op == A_FADD:

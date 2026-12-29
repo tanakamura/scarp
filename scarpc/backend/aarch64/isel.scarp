@@ -47,7 +47,7 @@ pub F a64_reg(s: *ISel, v: *IrValue) -> isize:
 		if v.op == IR_ADD:
 			isel_emit(s, A_LEA, a64_r(s, f), a64_address(s, v, 0, 0))
 		elif v.op == IR_AND:
-			a64_emit(s, A_AND, a64_r(s, f), a64_r(s, a64_reg(s, inline ir_arg(v, 0))), a64_logic_operand(s, inline ir_arg(v, 1)))
+			a64_emit(s, A_AND, a64_r(s, f), a64_r(s, a64_reg(s, inline ir_arg(v, 0))), a64_logic_operand(s, inline ir_arg(v, 1), 8))
 		else:
 			a64_emit(s, A_LSL, a64_r(s, f), a64_r(s, a64_reg(s, inline ir_arg(v, 0))), a64_i(s, inline ir_arg(v, 1).aux))
 		ret f
@@ -116,8 +116,8 @@ pub F a64_arith_operand(s: *ISel, v: *IrValue, w: isize) -> *LOp:
 			ret a64_i(s, n)
 	ret a64_r(s, a64_reg(s, v))
 
-pub F a64_logic_operand(s: *ISel, v: *IrValue) -> *LOp:
-	if v.op == IR_CONST && a64_logic_field(cvt(u64, v.aux), 8) >= 0:
+pub F a64_logic_operand(s: *ISel, v: *IrValue, w: isize) -> *LOp:
+	if v.op == IR_CONST && a64_logic_field(cvt(u64, v.aux), w) >= 0:
 		ret a64_i(s, v.aux)
 	ret a64_r(s, a64_reg(s, v))
 
@@ -160,9 +160,12 @@ pub F a64_compare(s: *ISel, c: *IrValue) -> isize:
 		isel_emit(s, A_FCMP, left, right)
 		ret a64_float_condition(cc)
 	if s.folded.data[x.id] && x.op == IR_AND:
-		isel_emit(s, A_TST, a64_r(s, a64_reg(s, inline ir_arg(x, 0))), a64_logic_operand(s, inline ir_arg(x, 1)))
+		isel_emit(s, A_TST, a64_r(s, a64_reg(s, inline ir_arg(x, 0))), a64_logic_operand(s, inline ir_arg(x, 1), 8))
 		ret a64_condition(cc)
 	let left = a64_r(s, a64_reg(s, x))
+	if s.folded.data[y.id] && a64_is_shift(y):
+		isel_emit(s, A_CMP, left, a64_shifted(s, y, 8))
+		ret a64_condition(cc)
 	isel_emit(s, A_CMP, left, a64_arith_operand(s, y, 8))
 	ret a64_condition(cc)
 
@@ -382,6 +385,9 @@ pub F a64_value(s: *ISel, v: *IrValue):
 		if v.kind != IK_U32:
 			a64_canon(s, d, v.kind)
 		ret
+	if op == IR_EXT && s.folded.data[inline ir_arg(v, 0).id] && a64_is_shift(inline ir_arg(v, 0)):
+		a64_take_field(s, v, ik_signed(v.kind))
+		ret
 	if op == IR_EXT:
 		let x = a64_reg(s, inline ir_arg(v, 0))
 		let d = isel_def(s, v)
@@ -395,7 +401,7 @@ pub F a64_value(s: *ISel, v: *IrValue):
 		isel_emit(s, code, a64_r(s, d), lreg(ar, x, w))
 		ret
 	if op == IR_LOAD || op == IR_MMIO_READ:
-		let m = a64_address(s, inline ir_arg(v, 0), v.aux, ik_width(v.kind))
+		let m = a64_reach(s, a64_address(s, inline ir_arg(v, 0), v.aux, ik_width(v.kind)))
 		let code = A_LDR
 		if ik_signed(v.kind) && m.w < 8:
 			code = A_LDRS
@@ -405,7 +411,7 @@ pub F a64_value(s: *ISel, v: *IrValue):
 		ret
 	if op == IR_STORE || op == IR_MMIO_WRITE:
 		let value = inline ir_arg(v, 1)
-		let m = a64_address(s, inline ir_arg(v, 0), v.aux, v.aux2)
+		let m = a64_reach(s, a64_address(s, inline ir_arg(v, 0), v.aux, v.aux2))
 		let from: *LOp = null
 		if value.op == IR_CONST && value.aux == 0:
 			from = a64_i(s, 0)
@@ -487,15 +493,40 @@ pub F a64_value(s: *ISel, v: *IrValue):
 # a64_choose makes a select, its values in their registers before the comparison.
 pub F a64_choose(s: *ISel, v: *IrValue):
 	let c = inline ir_arg(v, 0)
-	let yes = a64_side(s, inline ir_arg(v, 1))
-	let no = a64_side(s, inline ir_arg(v, 2))
+	let y = inline ir_arg(v, 1)
+	let n = inline ir_arg(v, 2)
+	let code = A_CSEL
+	let turned = s.folded.data[y.id] && a64_adds_one(y)
+	if turned:
+		let t = y
+		y = n
+		n = t
+	if s.folded.data[n.id] && a64_adds_one(n):
+		code = A_CSINC
+		n = inline ir_arg(n, 0)
+	let yes = a64_side(s, y)
+	let no = a64_side(s, n)
 	let condition = A64_NE
 	if c.op == IR_CMP && s.fused.data[c.id]:
 		condition = a64_compare(s, c)
 	else:
 		isel_emit(s, A_CMP, a64_r(s, a64_reg(s, c)), a64_i(s, 0))
-	let i = a64_emit(s, A_CSEL, a64_r(s, isel_def(s, v)), yes, no)
+	if turned:
+		condition = condition ^ 1
+	let i = a64_emit(s, code, a64_r(s, isel_def(s, v)), yes, no)
 	i.d = a64_i(s, cvt(i64, condition))
+	ret
+
+# a64_take_field makes v, a mask or an extension of a folded shift right, in one instruction.
+pub F a64_take_field(s: *ISel, v: *IrValue, signed: bool):
+	let x = inline ir_arg(v, 0)
+	let from = a64_r(s, a64_reg(s, inline ir_arg(x, 0)))
+	let code = A_UBFX
+	if signed:
+		code = A_SBFX
+	let width = a64_field_width(v, x)
+	let i = a64_emit(s, code, a64_r(s, isel_def(s, v)), from, a64_i(s, inline ir_arg(x, 1).aux))
+	i.d = a64_i(s, cvt(i64, width))
 	ret
 
 pub F a64_side(s: *ISel, v: *IrValue) -> *LOp:
@@ -515,8 +546,36 @@ pub F a64_binary(s: *ISel, v: *IrValue):
 			code = A_ORR
 		elif op == IR_XOR:
 			code = A_EOR
+		if op == IR_AND && s.folded.data[x.id] && a64_is_shift(x):
+			a64_take_field(s, v, false)
+			ret
 		let left = a64_r(s, a64_reg(s, x))
-		let right = a64_logic_operand(s, y)
+		if s.folded.data[y.id]:
+			let whole: isize = 8
+			if v.kind == IK_U32:
+				whole = 4
+			let last: *LOp = null
+			if y.op == IR_NOT:
+				last = lreg(ar, a64_reg(s, inline ir_arg(y, 0)), whole)
+				code = A_BIC
+				if op == IR_OR:
+					code = A_ORN
+				elif op == IR_XOR:
+					code = A_EON
+			else:
+				last = a64_shifted(s, y, whole)
+			let made = isel_def(s, v)
+			a64_emit(s, code, lreg(ar, made, whole), left, last)
+			if whole == 8 && (!opt_ext_same(x.kind, v.kind) || !opt_ext_same(y.kind, v.kind)):
+				a64_canon(s, made, v.kind)
+			ret
+		if v.kind == IK_U32:
+			# In 32 bits, which clear the upper half: the result is canonical.
+			let low = a64_logic_operand(s, y, 4)
+			low.w = 4
+			a64_emit(s, code, lreg(ar, isel_def(s, v), 4), left, low)
+			ret
+		let right = a64_logic_operand(s, y, 8)
 		let d = isel_def(s, v)
 		a64_emit(s, code, a64_r(s, d), left, right)
 		if !opt_ext_same(x.kind, v.kind) || !opt_ext_same(y.kind, v.kind):
@@ -526,12 +585,33 @@ pub F a64_binary(s: *ISel, v: *IrValue):
 	let left = lreg(ar, a64_reg(s, x), w)
 	let right: *LOp = null
 	let code = A_ADD
-	if op == IR_MUL:
+	let added: *LOp = null
+	let near = a64_near_power(y)
+	if op == IR_MUL && near != 0:
+		# x * (2^n + 1) is x + (x << n), and x * (2^n - 1) is (x << n) - x.
+		right = lreg(ar, left.r, w)
+		if near > 0:
+			right.scale = near
+		else:
+			let power = isel_new_reg(s)
+			a64_emit(s, A_LSL, lreg(ar, power, w), lreg(ar, left.r, w), a64_i(s, cvt(i64, 0 - near)))
+			left = lreg(ar, power, w)
+			code = A_SUB
+	elif (op == IR_ADD || op == IR_SUB) && s.folded.data[y.id] && y.op == IR_MUL:
+		added = left
+		code = A_MADD
+		if op == IR_SUB:
+			code = A_MSUB
+		left = lreg(ar, a64_reg(s, inline ir_arg(y, 0)), w)
+		right = a64_r(s, a64_reg(s, inline ir_arg(y, 1)))
+	elif op == IR_MUL:
+		added = a64_i(s, 0)
 		code = A_MADD
 		right = a64_r(s, a64_reg(s, y))
-	elif op == IR_ADD && s.folded.data[y.id] && y.op == IR_SHL:
-		right = a64_r(s, a64_reg(s, inline ir_arg(y, 0)))
-		right.scale = cvt(isize, inline ir_arg(y, 1).aux)
+	elif s.folded.data[y.id] && a64_is_shift(y):
+		right = a64_shifted(s, y, w)
+		if op == IR_SUB:
+			code = A_SUB
 	else:
 		if op == IR_SUB:
 			code = A_SUB
@@ -539,8 +619,7 @@ pub F a64_binary(s: *ISel, v: *IrValue):
 	right.w = w
 	let d = isel_def(s, v)
 	let i = a64_emit(s, code, lreg(ar, d, w), left, right)
-	if op == IR_MUL:
-		i.d = a64_i(s, 0)
+	i.d = added
 	if v.kind != IK_U32:
 		a64_canon(s, d, v.kind)
 	ret
@@ -717,6 +796,7 @@ pub F a64_select(f: *IrFunc) -> *LFunc:
 	isel_fold_addresses(&s)
 	isel_mark_fused(&s)
 	a64_fold_tests(&s)
+	a64_combine(&s)
 	# The phis' registers, before any block ends with copies to them.
 	let k: isize = 0
 	while k < f.blocks.len:
@@ -743,4 +823,6 @@ pub F a64_select(f: *IrFunc) -> *LFunc:
 		s.ctx = b.ctx
 		s.role = ORIGIN_CODE
 		a64_terminator(&s, b)
+	a64_hoist(s.lf)
+	a64_schedule(s.lf)
 	ret s.lf

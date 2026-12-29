@@ -1,0 +1,129 @@
+unit
+
+# What one turn of a loop writes and the next one reads: a load of the place the store of the turn before wrote, as in a
+# table whose entries are made from the ones beside them, is the value stored, which stays in a register.
+
+# opt_carry replaces such loads; it reports a change.
+pub F opt_carry(f: *IrFunc) -> bool:
+	ssa_dominators(f)
+	let loops = opt_loops(f)
+	let changed = false
+	let i: isize = 0
+	while i < loops.len:
+		changed = carry_loop(f, loops.data[i]) || changed
+		i = i + 1
+	if changed:
+		ssa_copy_prop(f)
+	ret changed
+
+# carry_writes reports an operation that may write memory, or after which another thread's writes may be seen.
+pub F carry_writes(v: *IrValue) -> bool:
+	let op = v.op
+	ret (op == IR_STORE || op == IR_CALL || op == IR_CALL_RESULT || op == IR_MEMCPY || op == IR_MEMZERO || op == IR_FENCE || op == IR_FCONV ||
+		op == IR_MMIO_READ || op == IR_MMIO_WRITE || (op == IR_INSN && v.aux2 != 0))
+
+pub F carry_loop(f: *IrFunc, l: *Loop) -> bool:
+	let il = zero(IvLoop)
+	il.f = f
+	il.l = l
+	if !iv_loop(&il):
+		ret false
+	# The only write of the loop, made on every turn.
+	let store: *IrValue = null
+	let loads: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	let k: isize = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		if !opt_in_loop(l, b):
+			continue
+		let i: isize = 0
+		while i < b.values.len:
+			let v = b.values.data[i]
+			i = i + 1
+			if v.op == IR_LOAD:
+				vec_push(&loads, &v)
+			if !carry_writes(v):
+				continue
+			if v.op != IR_STORE || store != null || !ssa_dominates(b, il.latch):
+				ret false
+			store = v
+	if store == null || loads.len == 0:
+		ret false
+	let to = iv_form(&il, inline ir_arg(store, 0))
+	if to == null || to.iv == null || to.scale == 0:
+		ret false
+	let value = ssa_resolve(inline ir_arg(store, 1))
+	let changed = false
+	k = 0
+	while k < loads.len:
+		let v = loads.data[k]
+		k = k + 1
+		if v.kind != value.kind || cvt(i64, ik_width(v.kind)) != store.aux2 || ik_width(v.kind) > 8:
+			continue
+		let from = iv_form(&il, inline ir_arg(v, 0))
+		if from == null || !iv_same_shape(to, from):
+			continue
+		let x = iv_index(&il, to.iv)
+		let turn = to.scale * il.steps.data[x]
+		if to.c0 + store.aux != from.c0 + v.aux + turn || (turn < store.aux2 && turn > 0 - store.aux2):
+			continue
+		let init = il.inits.data[x]
+		if from.terms.len != 1 || from.coefs.data[0] != 1 || !opt_const(init):
+			continue
+		let known = carry_known(il.pre, from.terms.data[0], from.c0 + v.aux + from.scale * init.aux, v.kind)
+		if known == null:
+			continue
+		let first = ir_value_new(f, IR_LOAD, v.kind)
+		first.block = il.pre
+		first.node = v.node
+		first.ctx = v.ctx
+		first.role = v.role
+		first.aux = known.aux
+		vec_push(&first.args, &known.args.data[0])
+		vec_push(&il.pre.values, &first)
+		let phi = iv_phi(f, l.header, v.kind)
+		phi.args.data[il.pre_at] = first
+		phi.args.data[il.latch_at] = value
+		opt_copy(v, phi)
+		changed = true
+	ret changed
+
+# carry_known is an access before the end of the block pre, with no call after it, of the bytes at root + off that a load
+# of kind reads: the memory is there, whether the loop reads it or not. Null when none is near.
+pub F carry_known(pre: *IrBlock, root0: *IrValue, off0: i64, kind: isize) -> *IrValue:
+	let off = off0
+	let anchor = carry_root(root0, &off)
+	let b = pre
+	let steps: isize = 0
+	while steps < 4:
+		let i = b.values.len - 1
+		while i >= 0:
+			let v = b.values.data[i]
+			i = i - 1
+			if v.op == IR_LOAD || v.op == IR_STORE:
+				let at = v.aux
+				let from = carry_root(inline ir_arg(v, 0), &at)
+				let width = cvt(i64, ik_width(v.kind))
+				if v.op == IR_STORE:
+					width = v.aux2
+				if mem_same_origin(from, anchor) && at == off && width == cvt(i64, ik_width(kind)):
+					ret v
+			elif carry_writes(v):
+				ret null
+		if b.preds.len != 1:
+			ret null
+		b = b.preds.data[0]
+		steps = steps + 1
+	ret null
+
+# carry_root is the address p without the constants added to it, which go to off.
+pub F carry_root(p0: *IrValue, off: *i64) -> *IrValue:
+	let p = ssa_resolve(p0)
+	while p.op == IR_OFF_PTR || (p.op == IR_ADD && opt_const(ssa_resolve(inline ir_arg(p, 1)))):
+		if p.op == IR_OFF_PTR:
+			*off = *off + p.aux
+		else:
+			*off = *off + ssa_resolve(inline ir_arg(p, 1)).aux
+		p = ssa_resolve(inline ir_arg(p, 0))
+	ret p

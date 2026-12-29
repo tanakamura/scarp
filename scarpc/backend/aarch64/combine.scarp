@@ -1,0 +1,182 @@
+unit
+
+# The values that become a part of the instruction that uses them, the only one: a shift by a constant of the last operand
+# of an addition, a subtraction, a comparison or an operation on bits, a product added or subtracted, a complement, a
+# field taken out by a shift and a mask, and the 1 a select adds to one side.
+
+# The kinds of shift in the scale of a register operand, above the amount.
+pub C A64_SHIFT_LSR: isize = 4096
+pub C A64_SHIFT_ASR: isize = 8192
+pub C A64_SHIFT_ROR: isize = 12288
+
+# a64_alone reports y a value of block b that only one other uses, which may make it itself.
+pub F a64_alone(s: *ISel, b: *IrBlock, y: *IrValue) -> bool:
+	ret s.uses.data[y.id] == 1 && y.block == b && !s.folded.data[y.id] && !isel_remat(y) && !ik_xmm(y.kind)
+
+pub F a64_shift_code(op: isize) -> isize:
+	if op == IR_SHR:
+		ret A64_SHIFT_LSR
+	if op == IR_SAR:
+		ret A64_SHIFT_ASR
+	if op == IR_ROTR:
+		ret A64_SHIFT_ROR
+	ret 0
+
+# a64_shifts reports y a shift by a constant that an operation of w bytes makes on its last operand.
+pub F a64_shifts(y: *IrValue, w: isize) -> bool:
+	if (y.op != IR_SHL && y.op != IR_SHR && y.op != IR_SAR) || inline ir_arg(y, 1).op != IR_CONST:
+		ret false
+	let n = inline ir_arg(y, 1).aux
+	let from = inline ir_arg(y, 0).kind
+	if n < 1 || n >= cvt(i64, w * 8):
+		ret false
+	if y.op == IR_SHL:
+		ret ik_width(y.kind) >= w
+	if w == 4:
+		ret (y.op == IR_SHR && from == IK_U32) || (y.op == IR_SAR && from == IK_I32)
+	ret opt_ext_same(from, y.kind)
+
+# a64_multiplies reports y a product an addition of w bytes makes itself.
+pub F a64_multiplies(y: *IrValue, w: isize) -> bool:
+	ret y.op == IR_MUL && ik_width(y.kind) >= w && a64_near_power(inline ir_arg(y, 1)) == 0
+
+# a64_near_power is n for the constant 2^n + 1, -n for 2^n - 1, and 0 for another value.
+pub F a64_near_power(v: *IrValue) -> isize:
+	if v.op != IR_CONST || v.aux < 3:
+		ret 0
+	let n: isize = 1
+	while n < 32:
+		let power = cvt(i64, cvt(u64, 1) << cvt(u64, n))
+		if v.aux == power + 1:
+			ret n
+		if v.aux == power - 1:
+			ret 0 - n
+		n = n + 1
+	ret 0
+
+# a64_turns reports y a rotation an operation on bits of w bytes makes on its last operand.
+pub F a64_turns(y: *IrValue, w: isize) -> bool:
+	ret y.op == IR_ROTR && y.aux == cvt(i64, w * 8)
+
+pub F a64_inverts(y: *IrValue, w: isize) -> bool:
+	ret y.op == IR_NOT && ik_width(y.kind) >= w
+
+# a64_field_width is the width of the field that v, a mask or an extension, takes from x, a shift right; 0: it takes none.
+pub F a64_field_width(v: *IrValue, x: *IrValue) -> isize:
+	if (x.op != IR_SHR && x.op != IR_SAR) || inline ir_arg(x, 1).op != IR_CONST || !opt_ext_same(inline ir_arg(x, 0).kind, x.kind):
+		ret 0
+	let bits = ik_width(v.kind) * 8
+	if v.op == IR_AND:
+		if inline ir_arg(v, 1).op != IR_CONST:
+			ret 0
+		let mask = cvt(u64, inline ir_arg(v, 1).aux)
+		if mask == 0 || mask & (mask + 1) != 0:
+			ret 0
+		bits = 0
+		while bits < 64 && (mask >> cvt(u64, bits)) & 1 != 0:
+			bits = bits + 1
+	let n = inline ir_arg(x, 1).aux
+	if n < 0 || n + cvt(i64, bits) > 64:
+		ret 0
+	ret bits
+
+# a64_adds_one reports y = x + 1, for a select to make.
+pub F a64_adds_one(y: *IrValue) -> bool:
+	ret y.op == IR_ADD && ik_width(y.kind) == 8 && inline ir_arg(y, 1).op == IR_CONST && inline ir_arg(y, 1).aux == 1
+
+pub F a64_combine(s: *ISel):
+	let k: isize = 0
+	while k < s.f.blocks.len:
+		let b = s.f.blocks.data[k]
+		k = k + 1
+		let i: isize = 0
+		while i < b.values.len:
+			let v = b.values.data[i]
+			i = i + 1
+			if !s.folded.data[v.id] && !ik_xmm(v.kind):
+				a64_combine_value(s, b, v)
+	ret
+
+pub F a64_combine_value(s: *ISel, b: *IrBlock, v: *IrValue):
+	let op = v.op
+	if op == IR_EXT || (op == IR_AND && inline ir_arg(v, 1).op == IR_CONST):
+		let x = inline ir_arg(v, 0)
+		if (op == IR_AND || ik_width(v.kind) < 8) && v.kind != IK_BOOL && a64_alone(s, b, x) && a64_field_width(v, x) > 0:
+			s.folded.data[x.id] = true
+		ret
+	if op == IR_SELECT:
+		if a64_alone(s, b, inline ir_arg(v, 2)) && a64_adds_one(inline ir_arg(v, 2)):
+			s.folded.data[inline ir_arg(v, 2).id] = true
+		elif a64_alone(s, b, inline ir_arg(v, 1)) && a64_adds_one(inline ir_arg(v, 1)):
+			s.folded.data[inline ir_arg(v, 1).id] = true
+		ret
+	if op == IR_CMP:
+		let y = inline ir_arg(v, 1)
+		if !ik_float(v.aux2) && a64_alone(s, b, y) && a64_shifts(y, 8):
+			s.folded.data[y.id] = true
+		ret
+	let logic = op == IR_AND || op == IR_OR || op == IR_XOR
+	if !logic && op != IR_ADD && op != IR_SUB:
+		ret
+	let w = a64_width(v.kind)
+	if logic && v.kind != IK_U32:
+		w = 8
+	let turn: isize = 0
+	while turn < 2:
+		let y = inline ir_arg(v, 1)
+		if inline ir_arg(v, 0) == y || s.folded.data[y.id]:
+			ret
+		if a64_alone(s, b, y) && (a64_shifts(y, w) || (!logic && a64_multiplies(y, w)) || (logic && a64_inverts(y, w))):
+			s.folded.data[y.id] = true
+			ret
+		if logic && a64_alone(s, b, y) && a64_turns(y, w):
+			s.folded.data[y.id] = true
+			ret
+		if op == IR_SUB || turn == 1 || isel_remat(y) || !a64_alone(s, b, inline ir_arg(v, 0)):
+			ret
+		let x = inline ir_arg(v, 0)
+		if !a64_shifts(x, w) && !(!logic && a64_multiplies(x, w)) && !(logic && (a64_inverts(x, w) || a64_turns(x, w))):
+			ret
+		v.args.data[0] = y
+		v.args.data[1] = x
+		turn = turn + 1
+	ret
+
+# a64_shifted is the operand of the shift y, folded, in an operation of w bytes.
+pub F a64_shifted(s: *ISel, y: *IrValue, w: isize) -> *LOp:
+	let o = lreg(s.lf.arena, a64_reg(s, inline ir_arg(y, 0)), w)
+	o.scale = cvt(isize, inline ir_arg(y, 1).aux) + a64_shift_code(y.op)
+	ret o
+
+pub F a64_is_shift(y: *IrValue) -> bool:
+	ret y.op == IR_SHL || y.op == IR_SHR || y.op == IR_SAR || y.op == IR_ROTR
+
+# a64_reach is the memory operand m with its symbol, or what its offset has beyond the reach of an access, in a register:
+# a loop then makes it once (hoist.scarp).
+pub F a64_reach(s: *ISel, m: *LOp) -> *LOp:
+	let ar = s.lf.arena
+	let low: i64 = 0
+	if m.base < 0:
+		if (ptrcast(*A64Symbol, m.sym)).got:
+			ret m
+	elif m.index >= 0:
+		if m.disp == 0 && m.slot == null:
+			ret m
+	else:
+		if m.slot != null || (m.disp >= -256 && m.disp < 256):
+			ret m
+		let units = m.disp / cvt(i64, m.w)
+		if m.disp >= 0 && units * cvt(i64, m.w) == m.disp && units < 4096:
+			ret m
+		low = m.disp & 4095
+		if low >= 256 && low % cvt(i64, m.w) != 0:
+			ret m
+	let whole = lmem(ar, m.base, m.disp - low, 0)
+	whole.sym = m.sym
+	whole.slot = m.slot
+	let r = isel_new_reg(s)
+	isel_emit(s, A_LEA, a64_r(s, r), whole)
+	let o = lmem(ar, r, low, m.w)
+	o.index = m.index
+	o.scale = m.scale
+	ret o

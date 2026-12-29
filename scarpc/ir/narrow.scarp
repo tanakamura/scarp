@@ -1,0 +1,154 @@
+unit
+
+# The bits nobody reads. An extension that only clears or copies bits its users drop is no work, and neither is the
+# canonical image of a narrow sum that only narrow operations read. This is the last pass over the IR: a value it changes
+# keeps its image only in the bits that are read, and has the kind IK_U64 or, for an operation on bits, IK_U32.
+
+pub C NARROW_ALL: u64 = 18446744073709551615
+
+pub F narrow_mask(kind: isize) -> u64:
+	let w = ik_width(kind)
+	if w == 8 || w == 0 || w > 8:
+		ret NARROW_ALL
+	ret (cvt(u64, 1) << cvt(u64, w * 8)) - 1
+
+# narrow_low is every bit up to the highest one of bits: what a sum of those bits reads.
+pub F narrow_low(bits0: u64) -> u64:
+	let bits = bits0
+	let shift: u64 = 1
+	while shift < 64:
+		bits = bits | bits >> shift
+		shift = shift * 2
+	ret bits
+
+# narrow_makes reports an operation that the selection makes on the low bits first and then makes canonical.
+pub F narrow_makes(v: *IrValue) -> bool:
+	let op = v.op
+	if ik_xmm(v.kind) || v.kind == IK_PTR || v.kind == IK_BOOL:
+		ret false
+	ret (op == IR_ADD || op == IR_SUB || op == IR_MUL || op == IR_AND || op == IR_OR || op == IR_XOR || op == IR_NOT || op == IR_NEG ||
+		(op == IR_SHL && inline ir_arg(v, 1).op == IR_CONST && inline ir_arg(v, 1).aux >= 0 && inline ir_arg(v, 1).aux < 64))
+
+# narrow_reads is the bits of argument a of v that the bits need of v depend on.
+pub F narrow_reads(v: *IrValue, a: isize, need: u64) -> u64:
+	let op = v.op
+	if ik_xmm(inline ir_arg(v, a).kind) || need == 0:
+		ret NARROW_ALL
+	if op == IR_STORE:
+		if a == 1 && v.aux2 < 8:
+			ret (cvt(u64, 1) << cvt(u64, v.aux2 * 8)) - 1
+		ret NARROW_ALL
+	if op == IR_PHI || op == IR_COPY || (op == IR_SELECT && a > 0):
+		ret need
+	let width = narrow_mask(v.kind)
+	if op == IR_EXT || narrow_makes(v):
+		let raw = need & width
+		if raw != need:
+			# The canonical image: a sign goes above the width.
+			raw = raw | (width ^ (width >> 1))
+		if op == IR_EXT || op == IR_OR || op == IR_XOR || op == IR_NOT:
+			ret raw
+		if op == IR_AND:
+			# One side's zeros drop bits of the other one: a side whose own bits are all read.
+			let other = opt_upper(inline ir_arg(v, 1), 0)
+			if a == 0:
+				ret raw & narrow_low(other)
+			if other == NARROW_ALL:
+				ret raw & narrow_low(opt_upper(inline ir_arg(v, 0), 0))
+			ret raw
+		if op == IR_SHL:
+			if a == 1:
+				ret NARROW_ALL
+			ret raw >> cvt(u64, inline ir_arg(v, 1).aux)
+		ret narrow_low(raw)
+	if op == IR_ROTR && a == 0 && v.aux == 32:
+		ret 4294967295
+	if op == IR_BSWAP:
+		ret width
+	if (op == IR_SHR || op == IR_SAR) && a == 0 && inline ir_arg(v, 1).op == IR_CONST && need & ~width == 0:
+		let n = inline ir_arg(v, 1).aux
+		if n >= 0 && n < 64:
+			let bits = need << cvt(u64, n)
+			if bits >> cvt(u64, n) != need:
+				# The sign, or the zeros, above bit 63.
+				bits = bits | (cvt(u64, 1) << 63)
+			ret bits
+	ret NARROW_ALL
+
+pub F narrow_need(needs: *Vec[u64], work: *Vec[*IrValue], x: *IrValue, bits: u64):
+	let at = &needs.data[x.id]
+	if *at | bits != *at:
+		*at = *at | bits
+		if x.op != IR_CONST:
+			vec_push(work, &x)
+	ret
+
+# opt_narrow drops the extensions and the canonical images whose upper bits are not read, and makes a sum that is only
+# read extended to 32 bits a sum of 32 bits.
+pub F opt_narrow(f: *IrFunc):
+	let needs: Vec[u64] = vec_make_zero(f.arena, cvt(isize, sizeof(u64)), f.next_id)
+	let uses: Vec[isize] = vec_make_zero(f.arena, cvt(isize, sizeof(isize)), f.next_id)
+	let work: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	let k: isize = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		let i: isize = 0
+		while i < b.values.len:
+			let v = b.values.data[i]
+			i = i + 1
+			let a: isize = 0
+			while a < v.args.len:
+				let x = inline ir_arg(v, a)
+				uses.data[x.id] = uses.data[x.id] + 1
+				if ssa_needed(v):
+					narrow_need(&needs, &work, x, narrow_reads(v, a, NARROW_ALL))
+				a = a + 1
+		if b.control != null:
+			narrow_need(&needs, &work, b.control, NARROW_ALL)
+		let r: isize = 0
+		while r < b.rets.len:
+			narrow_need(&needs, &work, b.rets.data[r], NARROW_ALL)
+			r = r + 1
+	while work.len > 0:
+		let v = work.data[work.len - 1]
+		work.len = work.len - 1
+		if ssa_needed(v):
+			continue
+		let a: isize = 0
+		while a < v.args.len:
+			narrow_need(&needs, &work, inline ir_arg(v, a), narrow_reads(v, a, needs.data[v.id]))
+			a = a + 1
+	let changed = false
+	k = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		let i: isize = 0
+		while i < b.values.len:
+			let v = b.values.data[i]
+			i = i + 1
+			let need = needs.data[v.id]
+			if ik_xmm(v.kind) || need == 0:
+				continue
+			if (v.op == IR_AND || v.op == IR_OR || v.op == IR_XOR) && narrow_makes(v) && need >> 32 == 0:
+				# An operation on 32 bits leaves zeros above them.
+				v.kind = IK_U32
+				continue
+			if ik_width(v.kind) >= 8:
+				continue
+			if need & ~narrow_mask(v.kind) == 0:
+				if v.op == IR_EXT && !ik_xmm(inline ir_arg(v, 0).kind):
+					opt_copy(v, inline ir_arg(v, 0))
+					changed = true
+				elif narrow_makes(v):
+					v.kind = IK_U64
+			elif v.op == IR_EXT && v.kind == IK_U32:
+				let x = inline ir_arg(v, 0)
+				if narrow_makes(x) && uses.data[x.id] == 1 && ik_width(x.kind) == 8 && (x.op != IR_SHL || inline ir_arg(x, 1).aux < 32):
+					x.kind = IK_U32
+					opt_copy(v, x)
+					changed = true
+	if changed:
+		ssa_copy_prop(f)
+	ret

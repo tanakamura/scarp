@@ -1,0 +1,370 @@
+unit
+
+# The constants and the addresses a loop makes again on each turn, made once before it: each use has one of its own from
+# the selection, so equal ones become one register, as long as the loop leaves registers free.
+
+# A64Hoist is the state for a function: single[r] tells that one instruction writes register r, real[r] that something
+# else than a copy reads it, and to[r] is the register that takes the place of r (-1: none). gp and fp are the most
+# registers of each class that hold a value at one time in each block, and calls tells the blocks with a call.
+pub R A64Hoist:
+	lf: *LFunc
+	writes: Vec[isize]
+	real: Vec[bool]
+	to: Vec[isize]
+	gp: Vec[isize]
+	fp: Vec[isize]
+	calls: Vec[bool]
+	hoisted: bool
+
+# A64Shared is one constant or address: the first instruction that makes it, how much a turn of the loop spends on it, and
+# its register before the loop.
+pub R A64Shared:
+	inst: *LInst
+	weight: i64
+	cost: isize
+	reg: isize
+
+# How many registers a loop may fill, of the 26 and the 22 there are; and of those that survive a call.
+pub C A64_HOIST_GP: isize = 22
+pub C A64_HOIST_FP: isize = 18
+pub C A64_HOIST_KEPT: isize = 7
+
+# a64_const_cost is the number of instructions ae_const makes.
+pub F a64_const_cost(v: u64) -> isize:
+	let zeros: isize = 0
+	let ones: isize = 0
+	let k: u64 = 0
+	while k < 4:
+		let part = (v >> (k * 16)) & 65535
+		if part == 0:
+			zeros = zeros + 1
+		if part == 65535:
+			ones = ones + 1
+		k = k + 1
+	let parts = 4 - imax(zeros, ones)
+	if parts <= 1 || a64_logic_field(v, 8) >= 0:
+		ret 1
+	ret parts
+
+# a64_again_cost is the number of instructions of i when it makes a constant or an address, 0 for another one.
+pub F a64_again_cost(i: *LInst) -> isize:
+	if i.a == null || i.a.k != LO_REG || i.a.r < LREG_VIRTUAL || i.b == null || i.c != null:
+		ret 0
+	if i.op == A_MOV && i.b.k == LO_IMM:
+		ret a64_const_cost(i.b.imm)
+	if i.op == A_FIMM:
+		if i.b.imm == 0 || a64_float_field(i.b.imm, i.a.w) >= 0:
+			ret 1
+		ret a64_const_cost(i.b.imm) + 1
+	if i.op == A_LDR && i.b.k == LO_MEM && i.b.base < 0 && (ptrcast(*A64Symbol, i.b.sym)).got:
+		ret 2
+	if i.op == A_LEA && i.b.index < 0:
+		if i.b.base < 0 || !a64_arith_fits(i.b.disp):
+			ret 2
+		ret 1
+	ret 0
+
+pub F a64_same_again(x: *LInst, y: *LInst) -> bool:
+	if x.op != y.op || x.a.w != y.a.w || x.b.k != y.b.k:
+		ret false
+	if x.b.k == LO_IMM:
+		ret x.b.imm == y.b.imm
+	if x.b.base != y.b.base || x.b.disp != y.b.disp || x.b.slot != y.b.slot:
+		ret false
+	if x.b.base >= 0:
+		ret true
+	let p = ptrcast(*A64Symbol, x.b.sym)
+	let q = ptrcast(*A64Symbol, y.b.sym)
+	ret p.got == q.got && str_eq(p.name, q.name)
+
+pub F a64_hoist(lf: *LFunc):
+	lfunc_loops(lf)
+	if lf.loops.len == 0:
+		ret
+	let ar = lf.arena
+	let n = lf.nregs
+	let h = A64Hoist{lf: lf, writes: vec_make_zero(ar, cvt(isize, sizeof(isize)), n), real: vec_make_zero(ar, cvt(isize, sizeof(bool)), n),
+		to: vec_make_zero(ar, cvt(isize, sizeof(isize)), n), gp: vec_make_zero(ar, cvt(isize, sizeof(isize)), lf.blocks.len),
+		fp: vec_make_zero(ar, cvt(isize, sizeof(isize)), lf.blocks.len), calls: vec_make_zero(ar, cvt(isize, sizeof(bool)), lf.blocks.len),
+		hoisted: false}
+	let r: isize = 0
+	while r < n:
+		h.to.data[r] = -1
+		r = r + 1
+	a64_hoist_survey(&h)
+	let l: isize = 0
+	while l < lf.loops.len:
+		a64_hoist_loop(&h, &lf.loops.data[l])
+		l = l + 1
+	if h.hoisted:
+		a64_hoist_apply(&h)
+		lf.live_valid = false
+	ret
+
+# a64_hoist_survey counts the writes and the registers in use.
+pub F a64_hoist_survey(h: *A64Hoist):
+	let lf = h.lf
+	lfunc_live(lf)
+	let defs: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	let uses: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	let live = bits_new(lf.arena, lf.nregs)
+	let bi: isize = 0
+	while bi < lf.blocks.len:
+		let b = lf.blocks.data[bi]
+		bits_copy(&live, &b.live_out)
+		let count = []isize{0, 0}
+		let r: isize = 0
+		while r < lf.nregs:
+			if live.data[r >> 6] == 0:
+				r = r + 64
+				continue
+			if inline bits_has(&live, r):
+				let class = cvt(usize, lf.class.data[r])
+				count[class] = count[class] + 1
+			r = r + 1
+		h.gp.data[bi] = count[0]
+		h.fp.data[bi] = count[1]
+		let k = b.insts.len - 1
+		while k >= 0:
+			let i = b.insts.data[k]
+			k = k - 1
+			lir_effects(lf, i, &defs, &uses)
+			let d: isize = 0
+			while d < defs.len:
+				let x = defs.data[d]
+				d = d + 1
+				h.writes.data[x] = h.writes.data[x] + 1
+				if inline bits_has(&live, x):
+					inline bits_clear(&live, x)
+					let class = cvt(usize, lf.class.data[x])
+					count[class] = count[class] - 1
+			let u: isize = 0
+			while u < uses.len:
+				let x = uses.data[u]
+				u = u + 1
+				if !i.move:
+					h.real.data[x] = true
+				if !inline bits_has(&live, x):
+					inline bits_set(&live, x)
+					let class = cvt(usize, lf.class.data[x])
+					count[class] = count[class] + 1
+			if i.op == A_BL:
+				h.calls.data[bi] = true
+			h.gp.data[bi] = inline imax(h.gp.data[bi], count[0])
+			h.fp.data[bi] = inline imax(h.fp.data[bi], count[1])
+		bi = bi + 1
+	ret
+
+# a64_hoist_before is the block before the loop l, the only one that enters it, or null.
+pub F a64_hoist_before(lf: *LFunc, l: *LLoop) -> *LBlock:
+	let before: *LBlock = null
+	let bi: isize = 0
+	while bi < lf.blocks.len:
+		let b = lf.blocks.data[bi]
+		bi = bi + 1
+		if inline bits_has(&l.body, b.id):
+			continue
+		let s: isize = 0
+		while s < b.succs.len:
+			if (b.succs.data[s]).id == l.header:
+				if before != null:
+					ret null
+				before = b
+			s = s + 1
+	ret before
+
+pub F a64_hoist_loop(h: *A64Hoist, l: *LLoop):
+	let lf = h.lf
+	let before = a64_hoist_before(lf, l)
+	if before == null:
+		ret
+	let gp = h.gp.data[before.id]
+	let fp = h.fp.data[before.id]
+	let calls = false
+	let written = bits_new(lf.arena, lf.nregs)
+	let defs: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	let uses: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	let bi: isize = 0
+	while bi < lf.blocks.len:
+		if inline bits_has(&l.body, bi):
+			let b = lf.blocks.data[bi]
+			gp = inline imax(gp, h.gp.data[bi])
+			fp = inline imax(fp, h.fp.data[bi])
+			calls = calls || h.calls.data[bi]
+			let k: isize = 0
+			while k < b.insts.len:
+				lir_effects(lf, b.insts.data[k], &defs, &uses)
+				k = k + 1
+				let d: isize = 0
+				while d < defs.len:
+					inline bits_set(&written, defs.data[d])
+					d = d + 1
+		bi = bi + 1
+	let gp_most = A64_HOIST_GP
+	let fp_most = A64_HOIST_FP
+	if calls:
+		gp_most = A64_HOIST_KEPT
+		fp_most = 0
+	if gp >= gp_most && fp >= fp_most:
+		ret
+	let shared: Vec[A64Shared] = vec_new(lf.arena, cvt(isize, sizeof(A64Shared)))
+	bi = 0
+	while bi < lf.blocks.len:
+		let b = lf.blocks.data[bi]
+		bi = bi + 1
+		if !inline bits_has(&l.body, b.id):
+			continue
+		let weight = cvt(i64, 1) << cvt(u64, 3 * imin(b.depth, 6))
+		let k: isize = 0
+		while k < b.insts.len:
+			let i = b.insts.data[k]
+			k = k + 1
+			let cost = a64_hoist_cost(h, i, &written)
+			if cost == 0 || (calls && cost < 2):
+				continue
+			let at: isize = 0
+			while at < shared.len && !a64_same_again(shared.data[at].inst, i):
+				at = at + 1
+			if at == shared.len:
+				if at == 64:
+					continue
+				let new = A64Shared{inst: i, weight: 0, cost: cost, reg: -1}
+				vec_push(&shared, &new)
+			let g = &shared.data[at]
+			g.weight = g.weight + weight * cvt(i64, cost)
+	# The dearest first, while there is room.
+	let made: isize = 0
+	let turn: isize = 0
+	while turn < shared.len:
+		turn = turn + 1
+		let best: *A64Shared = null
+		let at: isize = 0
+		while at < shared.len:
+			let g = &shared.data[at]
+			at = at + 1
+			let room = gp < gp_most
+			if lf.class.data[g.inst.a.r] == 1:
+				room = fp < fp_most
+			if room && g.reg < 0 && (best == null || g.weight > best.weight):
+				best = g
+		if best == null:
+			break
+		let class = lf.class.data[best.inst.a.r]
+		best.reg = lfunc_new_like(lf, best.inst.a.r)
+		a64_hoist_put(h, before, best)
+		made = made + 1
+		if class == 1:
+			fp = fp + 1
+		else:
+			gp = gp + 1
+		let counts = &h.gp
+		if class == 1:
+			counts = &h.fp
+		counts.data[before.id] = counts.data[before.id] + 1
+		bi = 0
+		while bi < lf.blocks.len:
+			if inline bits_has(&l.body, bi):
+				counts.data[bi] = counts.data[bi] + 1
+			bi = bi + 1
+	if made == 0:
+		ret
+	h.hoisted = true
+	bi = 0
+	while bi < lf.blocks.len:
+		let b = lf.blocks.data[bi]
+		bi = bi + 1
+		if !inline bits_has(&l.body, b.id):
+			continue
+		let k: isize = 0
+		while k < b.insts.len:
+			let i = b.insts.data[k]
+			k = k + 1
+			let at: isize = 0
+			if a64_hoist_cost(h, i, &written) == 0:
+				continue
+			while at < shared.len:
+				if shared.data[at].reg >= 0 && a64_same_again(shared.data[at].inst, i):
+					h.to.data[i.a.r] = shared.data[at].reg
+				at = at + 1
+	ret
+
+# a64_hoist_cost is a64_again_cost of an instruction that may leave the loop that writes the registers written.
+pub F a64_hoist_cost(h: *A64Hoist, i: *LInst, written: *Vec[u64]) -> isize:
+	let cost = a64_again_cost(i)
+	if cost == 0 || i.a.r >= h.to.len || h.to.data[i.a.r] >= 0 || h.writes.data[i.a.r] != 1 || !h.real.data[i.a.r]:
+		ret 0
+	if i.b.k == LO_MEM && i.b.base >= LREG_VIRTUAL && (i.b.base >= h.to.len || inline bits_has(written, i.b.base)):
+		ret 0
+	ret cost
+
+# a64_hoist_put makes g at the end of the block before, ahead of its jumps.
+pub F a64_hoist_put(h: *A64Hoist, before: *LBlock, g: *A64Shared):
+	let ar = h.lf.arena
+	let i = ptrcast(*LInst, arena_alloc(ar, sizeof(LInst)))
+	i.op = g.inst.op
+	i.a = lreg(ar, g.reg, g.inst.a.w)
+	i.b = lop_new(ar, g.inst.b.k)
+	*i.b = *g.inst.b
+	i.node = g.inst.node
+	i.ctx = g.inst.ctx
+	i.role = g.inst.role
+	vec_push(&before.insts, &i)
+	let at = before.insts.len - 1
+	while at > 0:
+		let last = before.insts.data[at - 1]
+		if last.a == null || (last.a.k != LO_BLOCK && last.a.k != LO_TRAP) || at + 2 < before.insts.len:
+			break
+		before.insts.data[at] = last
+		at = at - 1
+	before.insts.data[at] = i
+	ret
+
+# a64_hoist_apply takes the instructions out whose register has another in its place, and renames the uses.
+pub F a64_hoist_apply(h: *A64Hoist):
+	let lf = h.lf
+	while h.to.len < lf.nregs:
+		inline vec_push_isize(&h.to, -1)
+	let bi: isize = 0
+	while bi < lf.blocks.len:
+		let b = lf.blocks.data[bi]
+		bi = bi + 1
+		let kept: isize = 0
+		let begins: Vec[*Node] = vec_new(lf.arena, cvt(isize, sizeof(*Node)))
+		let k: isize = 0
+		while k < b.insts.len:
+			let i = b.insts.data[k]
+			k = k + 1
+			if a64_again_cost(i) > 0 && h.to.data[i.a.r] >= 0:
+				# The statements that begin here begin with the next instruction.
+				let n: isize = 0
+				while n < i.begins.len:
+					vec_push(&begins, &i.begins.data[n])
+					n = n + 1
+				continue
+			if begins.len > 0:
+				let n: isize = 0
+				while n < i.begins.len:
+					vec_push(&begins, &i.begins.data[n])
+					n = n + 1
+				i.begins = begins
+				begins = vec_new(lf.arena, cvt(isize, sizeof(*Node)))
+			a64_hoist_rename(h, i.a)
+			a64_hoist_rename(h, i.b)
+			a64_hoist_rename(h, i.c)
+			a64_hoist_rename(h, i.d)
+			b.insts.data[kept] = i
+			kept = kept + 1
+		b.insts.len = kept
+	ret
+
+pub F a64_hoist_rename(h: *A64Hoist, o: *LOp):
+	if o == null:
+		ret
+	if o.k == LO_REG && h.to.data[o.r] >= 0:
+		o.r = h.to.data[o.r]
+	elif o.k == LO_MEM:
+		if o.base >= 0 && h.to.data[o.base] >= 0:
+			o.base = h.to.data[o.base]
+		if o.index >= 0 && h.to.data[o.index] >= 0:
+			o.index = h.to.data[o.index]
+	ret

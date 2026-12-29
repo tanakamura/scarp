@@ -245,7 +245,8 @@ pub F isel_updated(s: *ISel, b: *IrBlock, v: *IrValue, x: *IrValue, at: isize) -
 	let y = inline ir_arg(x, 0)
 	if y.op != IR_LOAD || y.aux != v.aux || ik_width(y.kind) != v.aux2 || !opt_same_place(inline ir_arg(y, 0), inline ir_arg(v, 0)):
 		ret false
-	ret !s.folded.data[inline ir_arg(x, 1).id] && isel_foldable_load(s, b, x, y, at)
+	# Only the bytes the store writes count, whatever the kinds of the two.
+	ret !s.folded.data[inline ir_arg(x, 1).id] && inline ir_arg(x, 1) != y && isel_load_before(s, b, y, at)
 
 # isel_fold_compared folds a load into the integer comparison v at index k of block b, on either side: cmp reads its
 # memory at the load's width, so both sides must be of the load's kind, and an order of its signedness.
@@ -603,7 +604,7 @@ pub F isel_value(s: *ISel, v: *IrValue):
 			x = y
 			y = t
 		let d = isel_def(s, v)
-		if v.kind == IK_U32 && op != IR_AND && op != IR_OR && op != IR_XOR:
+		if v.kind == IK_U32:
 			# In 32 bits, which clear the upper half: the result is canonical.
 			isel_move(s, d, isel_reg(s, x))
 			let right: *LOp = null

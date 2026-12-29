@@ -16,9 +16,14 @@ pub R Form:
 	ops: isize
 	mul: bool
 
+# IvLoop is a loop whose header has two predecessors, pre from outside and the latch, at the indices pre_at and latch_at.
 pub R IvLoop:
 	f: *IrFunc
 	l: *Loop
+	pre: *IrBlock
+	latch: *IrBlock
+	pre_at: isize
+	latch_at: isize
 	ivs: Vec[*IrValue]
 	inits: Vec[*IrValue]
 	steps: Vec[i64]
@@ -153,38 +158,37 @@ pub F opt_ivopt(f: *IrFunc) -> bool:
 		ssa_dce(f)
 	ret changed
 
-# iv_reduce reduces the affine values of loop l; it reports a change.
-pub F iv_reduce(f: *IrFunc, l: *Loop) -> bool:
+# iv_loop finds the induction variables of il.l, for iv_form; it reports that there are any.
+pub F iv_loop(il: *IvLoop) -> bool:
+	let f = il.f
+	let l = il.l
 	let h = l.header
-	let latch: *IrBlock = null
-	let pre: *IrBlock = null
 	let p: isize = 0
 	while p < h.preds.len:
 		let pred = h.preds.data[p]
 		p = p + 1
 		if opt_in_loop(l, pred):
-			if latch != null:
+			if il.latch != null:
 				ret false
-			latch = pred
+			il.latch = pred
 		else:
-			if pre != null:
+			if il.pre != null:
 				ret false
-			pre = pred
-	if latch == null || pre == null || pre.succs.len != 1 || latch.kind == BK_RET:
+			il.pre = pred
+	if il.latch == null || il.pre == null || il.pre.succs.len != 1 || il.latch.kind == BK_RET:
 		ret false
-	let pi = ssa_pred_index(h, pre)
-	let li = ssa_pred_index(h, latch)
-	let n = f.next_id
-	let il = IvLoop{f: f, l: l, ivs: vec_new(f.arena, cvt(isize, sizeof(*IrValue))), inits: vec_new(f.arena, cvt(isize, sizeof(*IrValue))),
-		steps: vec_new(f.arena, cvt(isize, sizeof(i64))), memo: vec_new(f.arena, cvt(isize, sizeof(*Form))),
-		done: vec_new(f.arena, cvt(isize, sizeof(bool))), visiting: vec_new(f.arena, cvt(isize, sizeof(bool)))}
+	il.pre_at = ssa_pred_index(h, il.pre)
+	il.latch_at = ssa_pred_index(h, il.latch)
+	il.ivs = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	il.inits = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	il.steps = vec_new(f.arena, cvt(isize, sizeof(i64)))
 	let k: isize = 0
-	while k < h.values.len && (h.values.data[k]).op == IR_PHI:
+	while k < h.values.len:
 		let phi = h.values.data[k]
 		k = k + 1
-		if ik_float(phi.kind) || ik_width(phi.kind) != 8:
+		if phi.op != IR_PHI || ik_float(phi.kind) || ik_width(phi.kind) != 8:
 			continue
-		let next = inline ir_arg(phi, li)
+		let next = inline ir_arg(phi, il.latch_at)
 		let step: i64 = 0
 		let ok = false
 		if next.op == IR_ADD && inline ir_arg(next, 0) == phi && inline ir_arg(next, 1).op == IR_CONST:
@@ -195,18 +199,46 @@ pub F iv_reduce(f: *IrFunc, l: *Loop) -> bool:
 			ok = true
 		if ok:
 			vec_push(&il.ivs, &phi)
-			vec_push(&il.inits, &phi.args.data[pi])
+			vec_push(&il.inits, &phi.args.data[il.pre_at])
 			vec_push(&il.steps, &step)
 	if il.ivs.len == 0:
 		ret false
-	k = 0
-	while k < n:
-		let none: *Form = null
-		let no = false
-		vec_push(&il.memo, &none)
-		vec_push(&il.done, &no)
-		vec_push(&il.visiting, &no)
-		k = k + 1
+	il.memo = vec_make_zero(f.arena, cvt(isize, sizeof(*Form)), f.next_id)
+	il.done = vec_make_zero(f.arena, cvt(isize, sizeof(bool)), f.next_id)
+	il.visiting = vec_make_zero(f.arena, cvt(isize, sizeof(bool)), f.next_id)
+	ret true
+
+# iv_phi is a new phi, the first of the block h, its arguments not set yet.
+pub F iv_phi(f: *IrFunc, h: *IrBlock, kind: isize) -> *IrValue:
+	let phi = ir_value_new(f, IR_PHI, kind)
+	phi.block = h
+	phi.ctx = h.ctx
+	let p: isize = 0
+	while p < h.preds.len:
+		let none: *IrValue = null
+		vec_push(&phi.args, &none)
+		p = p + 1
+	let phis: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	vec_push(&phis, &phi)
+	let q: isize = 0
+	while q < h.values.len:
+		vec_push(&phis, &h.values.data[q])
+		q = q + 1
+	h.values = phis
+	ret phi
+
+# iv_reduce reduces the affine values of loop l; it reports a change.
+pub F iv_reduce(f: *IrFunc, l: *Loop) -> bool:
+	let h = l.header
+	let n = f.next_id
+	let il = zero(IvLoop)
+	il.f = f
+	il.l = l
+	if !iv_loop(&il):
+		ret false
+	let pre = il.pre
+	let latch = il.latch
+	let k: isize = 0
 	# Who uses each value: inside the loop, by a value that is no affine operation of the induction variable (or by
 	# a branch); outside the loop at all.
 	let ends: Vec[bool] = vec_new(f.arena, cvt(isize, sizeof(bool)))
@@ -306,24 +338,10 @@ pub F iv_reduce(f: *IrFunc, l: *Loop) -> bool:
 			acc = iv_sum(f, pre, v, acc, iv_const(f, v, cvt(u64, a.c0)))
 		if acc.kind != v.kind:
 			acc = iv_emit1(f, pre, v, IR_EXT, v.kind, acc)
-		let phi = ir_value_new(f, IR_PHI, v.kind)
-		phi.block = h
-		phi.ctx = h.ctx
-		p = 0
-		while p < h.preds.len:
-			let none: *IrValue = null
-			vec_push(&phi.args, &none)
-			p = p + 1
-		let phis: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
-		vec_push(&phis, &phi)
-		let q: isize = 0
-		while q < h.values.len:
-			vec_push(&phis, &h.values.data[q])
-			q = q + 1
-		h.values = phis
+		let phi = iv_phi(f, h, v.kind)
 		let next = iv_emit2(f, latch, v, IR_ADD, v.kind, phi, iv_const(f, v, cvt(u64, a.scale * step)))
-		phi.args.data[pi] = acc
-		phi.args.data[li] = next
+		phi.args.data[il.pre_at] = acc
+		phi.args.data[il.latch_at] = next
 		opt_copy(v, phi)
 		vec_push(&made, &phi)
 	ret true

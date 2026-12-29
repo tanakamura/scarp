@@ -11,7 +11,9 @@ source memory
 source thread
 source switch
 source select
+source narrow
 source ivopt
+source carry
 
 use super::base::Arena
 use super::base::Str
