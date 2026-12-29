@@ -743,6 +743,8 @@ pub F ae_function(lf: *LFunc, out: *CodeFragment):
 	ae_layout(&e)
 	em_sink_exits(lf, &order)
 	em_rotate_loops(lf, &order)
+	em_copy_tests(lf, &order)
+	em_lay_aside(lf, &order)
 	let headers = em_loop_headers(lf, &order)
 	if e.frame:
 		ae_prologue(&e)

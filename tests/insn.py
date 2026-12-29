@@ -209,7 +209,7 @@ def vectors(compiler, work, lanes):
 
 
 def mmio(compiler, work):
-    """Each access written is one instruction of its width, in order."""
+    """Each access is done by one instruction of its width, as often as it is reached, in order."""
     head = 'unit e\nR U:\n\tdata: u32\n\tstatus: u32\n\tbyte: u8\n'
     text = head + """F f(u: *U, p: *u32) -> u32 export "f":
 	while mmio_read(&u.status) & 1 == 0:
@@ -230,7 +230,8 @@ def mmio(compiler, work):
     code = run('objdump', '-d', '-M', 'intel', '--no-show-raw-insn', path.with_suffix('.o')).stdout.decode()
     accesses = re.findall(r'(?:(BYTE|DWORD) PTR \[(rdi|rsi)(\+0x\w+)?\](,)?)', code)
     seen = [('w' if comma else 'r') + size[0] + register[1] + offset for size, register, offset, comma in accesses]
-    assert seen == ['wDd', 'rDd+0x4', 'rDd+0x4', 'rDd+0x4', 'wDs', 'wDd', 'wDd', 'wDs', 'rDd', 'rBd+0x8', 'wBd+0x8'], seen
+    # The loop's test stands before the loop and at its end: each turn still reads once.
+    assert seen == ['rDd+0x4', 'wDd', 'rDd+0x4', 'rDd+0x4', 'rDd+0x4', 'wDs', 'wDd', 'wDd', 'wDs', 'rDd', 'rBd+0x8', 'wBd+0x8'], seen
     # The names are the program's when it declares them, also after a build that took them for the language's own.
     cache = ['--cache-dir', str(work / 'mmio-cache')]
     use = 'F g(p: *u32) -> u32 export "g":\n\tret mmio_read(p)\n'

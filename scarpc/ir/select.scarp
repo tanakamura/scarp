@@ -66,7 +66,7 @@ F sel_branch(f: *IrFunc, a: *IrBlock) -> bool:
 			if ik_xmm(phi.kind):
 				ret false
 			cost = cost + 1
-	if cost > SEL_COST:
+	if cost > SEL_COST || sel_chases(f, join, at_t, at_e, c):
 		ret false
 	if t != join:
 		sel_take(a, t)
@@ -96,6 +96,43 @@ F sel_branch(f: *IrFunc, a: *IrBlock) -> bool:
 	a.succs.len = 0
 	ir_edge(a, join)
 	ret true
+
+# The most values sel_chases looks at.
+C SEL_LOOK: isize = 64
+
+# sel_chases reports a condition read from memory at an address that comes from a phi the select would make, on the turn
+# before: where to read next would wait for what was read, which a guessed branch does not (a scan over characters). Only
+# a test for one constant is guessed well enough; an order, as in a search tree, is not.
+F sel_chases(f: *IrFunc, join: *IrBlock, at_t: isize, at_e: isize, c: *IrValue) -> bool:
+	if c.op != IR_CMP || ik_float(c.aux2) || c.aux > cvt(i64, CC_NE) || !opt_const(ssa_resolve(inline ir_arg(c, 1))):
+		ret false
+	# The values looked at, and for each whether it is in the address of a load.
+	let seen: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	let inside: Vec[bool] = vec_new(f.arena, cvt(isize, sizeof(bool)))
+	let no = false
+	vec_push(&seen, &c)
+	vec_push(&inside, &no)
+	let k: isize = 0
+	while k < seen.len && seen.len < SEL_LOOK:
+		let v = seen.data[k]
+		let address = inside.data[k]
+		k = k + 1
+		if address && v.op == IR_PHI && v.block == join && !opt_same_operand(inline ir_arg(v, at_t), inline ir_arg(v, at_e)):
+			ret true
+		if opt_location(v) || v.op == IR_CALL || (v.op == IR_PHI && !address):
+			continue
+		let next = address || v.op == IR_LOAD
+		let a: isize = 0
+		while a < v.args.len:
+			let x = ssa_resolve(inline ir_arg(v, a))
+			a = a + 1
+			let i: isize = 0
+			while i < seen.len && (seen.data[i] != x || inside.data[i] != next):
+				i = i + 1
+			if i == seen.len:
+				vec_push(&seen, &x)
+				vec_push(&inside, &next)
+	ret false
 
 # sel_cost is what the values of b cost, about one for an instruction; more than SEL_COST when one may not be made for
 # nothing or is worth a branch.

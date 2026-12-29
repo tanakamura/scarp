@@ -342,6 +342,8 @@ pub F em_function(w: *VProgram, function: *VFunction, lf: *LFunc):
 		em_prologue(&e, function)
 	em_sink_exits(lf, &order)
 	em_rotate_loops(lf, &order)
+	em_copy_tests(lf, &order)
+	em_lay_aside(lf, &order)
 	let headers = em_loop_headers(lf, &order)
 	let oi: isize = 0
 	while oi < order.len:

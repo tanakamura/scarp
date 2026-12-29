@@ -108,7 +108,8 @@ pub R LInst:
 	result_regs: Vec[isize]
 	begins: Vec[*Node]
 
-# LBlock is a block; depth is the number of loops around it (lfunc_loops); reached is set by em_order.
+# LBlock is a block; depth is the number of loops around it (lfunc_loops); reached is set by em_order; aside is the
+# matching side of an unlikely branch (IrBlock.unlikely).
 pub R LBlock:
 	id: isize
 	insts: Vec[*LInst]
@@ -117,6 +118,7 @@ pub R LBlock:
 	live_out: Vec[u64]
 	depth: isize
 	reached: bool
+	aside: bool
 
 # LLoop is a natural loop: the block of its header and the set of its blocks, by id.
 pub R LLoop:

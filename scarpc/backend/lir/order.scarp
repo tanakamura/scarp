@@ -97,6 +97,110 @@ pub F em_rotate_loops(lf: *LFunc, order: *Vec[*LBlock]):
 		order.data[latch] = head
 	ret
 
+# The most instructions of a test that is copied, its two jumps among them.
+pub C EM_TEST: isize = 5
+
+# em_copy_tests copies a small test of a loop to the ends of the blocks of order that jump to it, unless it comes next:
+# each of them then goes where the test says with one jump instead of two. A processor fetches nothing for a moment
+# after every jump taken.
+pub F em_copy_tests(lf: *LFunc, order: *Vec[*LBlock]):
+	# The blocks as they were: a copy is made of those.
+	let was: Vec[Vec[*LInst]] = vec_new(lf.arena, cvt(isize, sizeof(Vec[*LInst])))
+	let i: isize = 0
+	while i < lf.blocks.len:
+		vec_push(&was, &(lf.blocks.data[i]).insts)
+		i = i + 1
+	let copied: Vec[bool] = vec_make_zero(lf.arena, cvt(isize, sizeof(bool)), lf.blocks.len)
+	let any = false
+	i = 0
+	while i < order.len:
+		let b = order.data[i]
+		i = i + 1
+		let n = b.insts.len
+		if n == 0 || (b.insts.data[n - 1]).op != lf.machine.jump || (b.insts.data[n - 1]).a.k != LO_BLOCK:
+			continue
+		let test = em_forward(lf, (b.insts.data[n - 1]).a.blk)
+		if test == b || test.depth == 0 || (i < order.len && order.data[i] == test) || !em_small_test(lf, &was.data[test.id]):
+			continue
+		let insts: Vec[*LInst] = vec_new(lf.arena, cvt(isize, sizeof(*LInst)))
+		vec_reserve(&insts, n + was.data[test.id].len)
+		let k: isize = 0
+		while k < n - 1:
+			vec_push(&insts, &b.insts.data[k])
+			k = k + 1
+		k = 0
+		while k < was.data[test.id].len:
+			let x = ptrcast(*LInst, arena_alloc(lf.arena, sizeof(LInst)))
+			*x = *was.data[test.id].data[k]
+			vec_push(&insts, &x)
+			k = k + 1
+		b.insts = insts
+		copied.data[test.id] = true
+		any = true
+	if !any:
+		ret
+	# A test nothing goes to any more is left out.
+	let wanted: Vec[bool] = vec_make_zero(lf.arena, cvt(isize, sizeof(bool)), lf.blocks.len)
+	i = 0
+	while i < order.len:
+		let b = order.data[i]
+		i = i + 1
+		let k: isize = 0
+		while k < b.insts.len:
+			let x = b.insts.data[k]
+			k = k + 1
+			if x.a != null && x.a.k == LO_BLOCK:
+				wanted.data[em_forward(lf, x.a.blk).id] = true
+	let at: isize = 0
+	i = 0
+	while i < order.len:
+		let b = order.data[i]
+		if i == 0 || wanted.data[b.id] || !copied.data[b.id] || em_falls(lf, order.data[i - 1]):
+			order.data[at] = b
+			at = at + 1
+		i = i + 1
+	order.len = at
+	ret
+
+# em_lay_aside moves the matching sides of the unlikely branches that the other side would jump over to the end of order.
+pub F em_lay_aside(lf: *LFunc, order: *Vec[*LBlock]):
+	let out: Vec[*LBlock] = vec_new(lf.arena, cvt(isize, sizeof(*LBlock)))
+	let at: isize = 0
+	let i: isize = 0
+	while i < order.len:
+		let b = order.data[i]
+		let n = b.insts.len
+		if (b.aside && i + 1 < order.len && n > 0 && (b.insts.data[n - 1]).op == lf.machine.jump && (b.insts.data[n - 1]).a.k == LO_BLOCK &&
+				em_forward(lf, (b.insts.data[n - 1]).a.blk) == order.data[i + 1]):
+			vec_push(&out, &b)
+		else:
+			order.data[at] = b
+			at = at + 1
+		i = i + 1
+	i = 0
+	while i < out.len:
+		order.data[at] = out.data[i]
+		at = at + 1
+		i = i + 1
+	ret
+
+# em_small_test reports the instructions of a block that ends in a conditional jump and a jump, with few before them.
+pub F em_small_test(lf: *LFunc, insts: *Vec[*LInst]) -> bool:
+	let n = insts.len
+	if (n < 2 || (insts.data[n - 1]).op != lf.machine.jump || (insts.data[n - 1]).a.k != LO_BLOCK || lir_inverse(lf, (insts.data[n - 2]).op) < 0 ||
+			(insts.data[n - 2]).a.k != LO_BLOCK):
+		ret false
+	let count: isize = 0
+	let k: isize = 0
+	while k < n:
+		let op = (insts.data[k]).op
+		k = k + 1
+		if op == lf.machine.call || op >= LP_RET && op != LP_DEBUG:
+			ret false
+		if op != LP_DEBUG:
+			count = count + 1
+	ret count <= EM_TEST
+
 # em_loop_headers marks the blocks of order a block at or after them jumps to: the heads of loops as laid out.
 pub F em_loop_headers(lf: *LFunc, order: *Vec[*LBlock]) -> Vec[bool]:
 	let at: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))

@@ -297,8 +297,10 @@ use super::lir::LP_NOMARK
 use super::lir::LP_RET
 use super::lir::LirMachine
 use super::lir::RaHeld
+use super::lir::em_copy_tests
 use super::lir::em_falls
 use super::lir::em_forward
+use super::lir::em_lay_aside
 use super::lir::em_loop_headers
 use super::lir::em_order
 use super::lir::em_rotate_loops

@@ -76,6 +76,7 @@ pub F ssa_optimize(f: *IrFunc):
 		opt_narrow(f)
 		ssa_dce(f)
 	ssa_phis_first(f)
+	ssa_note_unlikely(f)
 	ssa_split_edges(f)
 	ssa_rpo(f)
 	span_mark(p, "opt.finish", t)
@@ -191,7 +192,8 @@ pub F ssa_unsee(f: *IrFunc):
 	ret
 
 # ssa_rpo puts the blocks in reverse postorder from the entry and numbers them so (id and rpo). The successors are
-# walked last first, so that the first one (a branch's taken side, a loop's body) comes right after its block.
+# walked last first, so that the first one (a branch's taken side, a loop's body) comes right after its block; of an unlikely branch it is
+# the second one.
 pub F ssa_rpo(f: *IrFunc):
 	ssa_unsee(f)
 	let post: Vec[*IrBlock] = vec_new(f.arena, cvt(isize, sizeof(*IrBlock)))
@@ -205,6 +207,8 @@ pub F ssa_rpo(f: *IrFunc):
 		let next = &at.data[at.len - 1]
 		if *next < top.succs.len:
 			let s = top.succs.data[top.succs.len - 1 - *next]
+			if top.unlikely:
+				s = top.succs.data[*next]
 			*next = *next + 1
 			if !s.seen:
 				s.seen = true
@@ -223,6 +227,26 @@ pub F ssa_rpo(f: *IrFunc):
 		vec_push(&order, &b)
 		i = i - 1
 	f.blocks = order
+	ret
+
+# ssa_note_unlikely marks the branches on x == a constant whose two sides are in the same loops: of a chain of such tests
+# most fail, so the next test follows and the code of a match is what is jumped to.
+pub F ssa_note_unlikely(f: *IrFunc):
+	ssa_dominators(f)
+	let loops = opt_loops(f)
+	let k: isize = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		if b.kind != BK_IF || b.control.op != IR_CMP || b.control.aux != CC_EQ || ik_float(b.control.aux2) || inline ir_arg(b.control, 1).op != IR_CONST:
+			continue
+		let same = true
+		let l: isize = 0
+		while l < loops.len:
+			let one = loops.data[l]
+			l = l + 1
+			same = same && opt_in_loop(one, b.succs.data[0]) == opt_in_loop(one, b.succs.data[1]) && one.header != b
+		b.unlikely = same
 	ret
 
 # Dominators (Cooper, Harvey and Kennedy), the dominator tree with its depth-first numbers, and the frontiers.

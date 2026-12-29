@@ -179,6 +179,8 @@ pub F isel_start(f: *IrFunc, machine: *LirMachine, first_fp: isize) -> ISel:
 	while k < f.blocks.len:
 		let lb = ptrcast(*LBlock, arena_alloc(f.arena, sizeof(LBlock)))
 		lb.id = k
+		let from = &(f.blocks.data[k]).preds
+		lb.aside = from.len == 1 && (from.data[0]).unlikely && (from.data[0]).succs.data[0] == f.blocks.data[k]
 		lb.insts = vec_new(f.arena, cvt(isize, sizeof(*LInst)))
 		lb.succs = vec_new(f.arena, cvt(isize, sizeof(*LBlock)))
 		vec_push(&s.blocks, &lb)

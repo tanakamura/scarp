@@ -259,6 +259,7 @@ pub R IrBlock:
 	node: *Node
 	ctx: isize
 	seen: bool
+	unlikely: bool
 	rpo: isize
 	idom: *IrBlock
 	kids: Vec[*IrBlock]

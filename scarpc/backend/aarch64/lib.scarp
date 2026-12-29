@@ -185,8 +185,10 @@ use super::lir::bits_copy
 use super::lir::bits_has
 use super::lir::bits_new
 use super::lir::bits_set
+use super::lir::em_copy_tests
 use super::lir::em_falls
 use super::lir::em_forward
+use super::lir::em_lay_aside
 use super::lir::em_loop_headers
 use super::lir::em_order
 use super::lir::em_rotate_loops
