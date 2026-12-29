@@ -64,6 +64,8 @@ pub F ssa_optimize(f: *IrFunc):
 	let joined = opt_switches(f)
 	if opt_ranges(f) || joined:
 		opt_simplify(f)
+	if f.target.selects && opt_select(f):
+		opt_simplify(f)
 	ssa_dce(f)
 	opt_merge(f)
 	ssa_phis_first(f)

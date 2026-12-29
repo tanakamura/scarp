@@ -66,6 +66,9 @@ pub C A_UCVTF: isize = 41
 pub C A_FCVTZS: isize = 42
 pub C A_FCVTZU: isize = 43
 pub C A_FRINT: isize = 44
+# A_ROR rotates b right by the immediate c; A_CSEL is b when the condition d holds, else c, each maybe the immediate 0.
+pub C A_ROR: isize = 45
+pub C A_CSEL: isize = 46
 
 # The opcodes that write no operand.
 pub C A_NO_RESULT: isize = 100

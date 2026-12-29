@@ -220,7 +220,9 @@ use super::super::ir::IR_OR
 use super::super::ir::IR_PHI
 use super::super::ir::IR_POPCNT
 use super::super::ir::IR_REM
+use super::super::ir::IR_ROTR
 use super::super::ir::IR_SAR
+use super::super::ir::IR_SELECT
 use super::super::ir::IR_SHL
 use super::super::ir::IR_SHR
 use super::super::ir::IR_SLOT_ADDR
@@ -254,6 +256,7 @@ use super::super::ir::ir_arg
 use super::super::ir::ir_fits32
 use super::super::ir::ir_type_kind
 use super::super::ir::opt_ext_same
+use super::super::ir::opt_negate_cc
 use super::super::ir::opt_same_place
 use super::super::ir::va_value_source_type
 use super::super::link::CodeFragment

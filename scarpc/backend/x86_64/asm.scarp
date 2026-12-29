@@ -202,6 +202,17 @@ pub F asm_opcode(op: isize) -> Str:
 	names[cvt(usize, VM_INSN)] = "insn"
 	names[cvt(usize, VM_MOVV)] = "movups"
 	names[cvt(usize, VM_VZEROUPPER)] = "vzeroupper"
+	names[cvt(usize, VM_ROR)] = "ror"
+	names[113] = "cmove"
+	names[114] = "cmovne"
+	names[115] = "cmovl"
+	names[116] = "cmovle"
+	names[117] = "cmovg"
+	names[118] = "cmovge"
+	names[119] = "cmovb"
+	names[120] = "cmovbe"
+	names[121] = "cmova"
+	names[122] = "cmovae"
 	if op < 0 || op >= 128:
 		ret "ud2"
 	let mn = names[cvt(usize, op)]

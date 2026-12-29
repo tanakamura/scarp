@@ -445,6 +445,14 @@ pub F a64_value(s: *ISel, v: *IrValue):
 			x = d
 		isel_emit(s, A_CLZ, lreg(ar, d, w), lreg(ar, x, w))
 		ret
+	if op == IR_ROTR:
+		let w = cvt(isize, v.aux / 8)
+		let x = a64_reg(s, inline ir_arg(v, 0))
+		a64_emit(s, A_ROR, lreg(ar, isel_def(s, v), w), lreg(ar, x, w), a64_i(s, inline ir_arg(v, 1).aux))
+		ret
+	if op == IR_SELECT:
+		a64_choose(s, v)
+		ret
 	if op == IR_MEMCPY || op == IR_MEMZERO:
 		let to = a64_reg(s, inline ir_arg(v, 0))
 		let code = A_CLEAR
@@ -475,6 +483,25 @@ pub F a64_value(s: *ISel, v: *IrValue):
 		ret
 	fatal("isel: unsupported value")
 	ret
+
+# a64_choose makes a select, its values in their registers before the comparison.
+pub F a64_choose(s: *ISel, v: *IrValue):
+	let c = inline ir_arg(v, 0)
+	let yes = a64_side(s, inline ir_arg(v, 1))
+	let no = a64_side(s, inline ir_arg(v, 2))
+	let condition = A64_NE
+	if c.op == IR_CMP && s.fused.data[c.id]:
+		condition = a64_compare(s, c)
+	else:
+		isel_emit(s, A_CMP, a64_r(s, a64_reg(s, c)), a64_i(s, 0))
+	let i = a64_emit(s, A_CSEL, a64_r(s, isel_def(s, v)), yes, no)
+	i.d = a64_i(s, cvt(i64, condition))
+	ret
+
+pub F a64_side(s: *ISel, v: *IrValue) -> *LOp:
+	if v.op == IR_CONST && v.aux == 0:
+		ret a64_i(s, 0)
+	ret a64_r(s, a64_reg(s, v))
 
 # a64_binary makes an integer addition, subtraction, multiplication or operation on bits.
 pub F a64_binary(s: *ISel, v: *IrValue):

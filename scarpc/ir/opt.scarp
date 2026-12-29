@@ -20,7 +20,7 @@ pub F opt_pure(f: *IrFunc, v: *IrValue) -> bool:
 			op == IR_SHR || op == IR_SAR || op == IR_NEG || op == IR_NOT || op == IR_CMP || op == IR_EXT || op == IR_BITCAST ||
 			op == IR_OFF_PTR || op == IR_MULHU || op == IR_MULHS ||
 			op == IR_CLZ || op == IR_CTZ || op == IR_POPCNT || op == IR_BSWAP || op == IR_SQRT || op == IR_INSN_RESULT || op == IR_VECTOR ||
-			op == IR_SPLAT):
+			op == IR_SPLAT || op == IR_SELECT || op == IR_ROTR):
 		ret true
 	if op == IR_DIV || op == IR_REM:
 		ret ik_float(v.kind) || ssa_divisor_safe(v)
@@ -301,6 +301,8 @@ pub F opt_fold(f: *IrFunc, v: *IrValue) -> bool:
 	if op == IR_STORE && inline ir_arg(v, 1).op == IR_BITCAST:
 		# A store writes the bits, in either register file.
 		v.args.data[1] = inline ir_arg(inline ir_arg(v, 1), 0)
+		ret true
+	if f.target.selects && (op == IR_EXT || op == IR_OR || op == IR_XOR || op == IR_ADD) && opt_rotate(f, v):
 		ret true
 	if op == IR_EXT:
 		let x = inline ir_arg(v, 0)
@@ -863,6 +865,8 @@ pub F opt_upper(x0: *IrValue, depth: isize) -> u64:
 		ret opt_min(opt_upper(a, depth + 1), opt_upper(b, depth + 1))
 	if x.op == IR_CLZ || x.op == IR_CTZ || x.op == IR_POPCNT:
 		ret cvt(u64, x.aux)
+	if x.op == IR_ROTR && x.aux == 32:
+		ret 4294967295
 	if x.op == IR_OR || x.op == IR_XOR:
 		# No bit above the highest one either side may have.
 		let bits = opt_upper(inline ir_arg(x, 0), depth + 1) | opt_upper(inline ir_arg(x, 1), depth + 1)

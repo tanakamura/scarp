@@ -58,6 +58,9 @@ pub F is_setcc(op: isize) -> bool:
 	ret (op == VM_SETA || op == VM_SETAE || op == VM_SETB || op == VM_SETBE || op == VM_SETE || op == VM_SETG ||
 			op == VM_SETGE || op == VM_SETL || op == VM_SETLE || op == VM_SETNE || op == VM_SETNP || op == VM_SETP)
 
+pub F is_cmov(op: isize) -> bool:
+	ret op >= VM_CMOV && op < VM_CMOV + 10
+
 pub F insn_effects(x: *LInsn, defs: *Vec[isize], uses: *Vec[isize]):
 	let place: isize = 0
 	while place < 3:
@@ -115,7 +118,7 @@ pub F linst_effects(i: *LInst, defs: *Vec[isize], uses: *Vec[isize]):
 	if (op == VM_ADD || op == VM_SUB || op == VM_AND || op == VM_OR || op == VM_XOR || op == VM_IMUL || op == VM_NEG ||
 			op == VM_NOT || op == VM_SHL || op == VM_SHR || op == VM_SAR || op == VM_ADDSD || op == VM_ADDSS ||
 			op == VM_SUBSD || op == VM_SUBSS || op == VM_MULSD || op == VM_MULSS || op == VM_DIVSD || op == VM_DIVSS ||
-			op == VM_XORPS || op == VM_BSF || op == VM_BSR || op == VM_BSWAP):
+			op == VM_XORPS || op == VM_BSF || op == VM_BSR || op == VM_BSWAP || op == VM_ROR || is_cmov(op)):
 		inline push_reg(defs, ra)
 		inline push_reg(uses, ra)
 		inline push_reg(uses, rb)

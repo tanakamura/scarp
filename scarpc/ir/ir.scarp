@@ -150,6 +150,10 @@ pub C IR_SPLAT: isize = 48
 # done as often as they are reached, by one access of their width, in order with every other access of memory.
 pub C IR_MMIO_READ: isize = 49
 pub C IR_MMIO_WRITE: isize = 50
+# IR_SELECT is args[1] when the bool args[0] holds, else args[2]: both are made whatever it is (opt_select). IR_ROTR
+# rotates the low aux bits (32 or 64) of args[0] right by the constant args[1], and has zeros above them.
+pub C IR_SELECT: isize = 51
+pub C IR_ROTR: isize = 52
 
 # Integer comparison conditions.
 pub C CC_EQ: isize = 0

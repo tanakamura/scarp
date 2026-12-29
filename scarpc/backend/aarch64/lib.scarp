@@ -101,7 +101,9 @@ use super::super::ir::IR_OR
 use super::super::ir::IR_PHI
 use super::super::ir::IR_POPCNT
 use super::super::ir::IR_REM
+use super::super::ir::IR_ROTR
 use super::super::ir::IR_SAR
+use super::super::ir::IR_SELECT
 use super::super::ir::IR_SHL
 use super::super::ir::IR_SHR
 use super::super::ir::IR_SLOT_ADDR

@@ -381,6 +381,9 @@ pub F encode_instruction(mem: *Arena, ins: *Instruction, defined: *Table) -> *En
 			encode_vector(mem, e, long, 16, left.reg, right)
 		else:
 			encode_vector(mem, e, long, 40, left.reg, right)
+	elif is_cmov(op):
+		let codes = []isize{68, 69, 76, 78, 79, 77, 66, 70, 71, 67}
+		enc_op(mem, e, "", left.width == 8, bytes_pair(mem, 15, codes[cvt(usize, op - VM_CMOV)]), left.reg, false, right)
 	elif op == VM_VZEROUPPER:
 		enc_bytes(e, "\xc5\xf8\x77")
 	elif op == VM_INSN:
@@ -471,6 +474,8 @@ pub F encode_instruction(mem: *Arena, ins: *Instruction, defined: *Table) -> *En
 		encode_shift(mem, e, 4, left, right)
 	elif op == VM_SHR:
 		encode_shift(mem, e, 5, left, right)
+	elif op == VM_ROR:
+		encode_shift(mem, e, 1, left, right)
 	elif op == VM_SAR:
 		encode_shift(mem, e, 7, left, right)
 	elif op == VM_CALL:

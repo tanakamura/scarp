@@ -85,7 +85,7 @@ pub F isel_def(s: *ISel, v: *IrValue) -> isize:
 	s.regs.data[v.id] = d
 	ret d
 
-# isel_mark_fused marks the comparisons used only by traps and branches: each makes the comparison where it stands.
+# isel_mark_fused marks the comparisons used only by traps, selects and branches: each makes the comparison where it stands.
 pub F isel_mark_fused(s: *ISel):
 	let tests: Vec[isize] = vec_make_zero(s.lf.arena, cvt(isize, sizeof(isize)), s.uses.len)
 	let bi: isize = 0
@@ -98,6 +98,8 @@ pub F isel_mark_fused(s: *ISel):
 			k = k + 1
 			if v.op == IR_TRAP_IF:
 				isel_note_test(s, &tests, inline ir_arg(v, 0), true)
+			elif v.op == IR_SELECT:
+				isel_note_test(s, &tests, inline ir_arg(v, 0), false)
 		if b.kind == BK_IF:
 			isel_note_test(s, &tests, b.control, false)
 	ret

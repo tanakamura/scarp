@@ -224,6 +224,9 @@ pub C VM_INSN: isize = 110
 # 32, is that of the vector. VM_VZEROUPPER clears the upper halves of the ymm registers.
 pub C VM_MOVV: isize = 111
 pub C VM_VZEROUPPER: isize = 112
+# VM_CMOV + a condition (CC_*) moves right to left when it holds. VM_ROR rotates left right by the count right.
+pub C VM_CMOV: isize = 113
+pub C VM_ROR: isize = 123
 
 # Register operands are never changed once made, so one operand serves every use of a register and
 # width (reg 0..15, width 0..8), in static storage; others are made each time.

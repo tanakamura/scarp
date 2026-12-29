@@ -50,6 +50,7 @@ use super::super::ir::IR_OFF_PTR
 use super::super::ir::IR_PHI
 use super::super::ir::IR_REM
 use super::super::ir::IR_SAR
+use super::super::ir::IR_SELECT
 use super::super::ir::IR_SHL
 use super::super::ir::IR_SHR
 use super::super::ir::IR_SLOT_ADDR

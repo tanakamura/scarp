@@ -1,0 +1,219 @@
+unit
+
+# Selects and rotations: a branch around a few cheap values becomes both sides and the choice of one (IR_SELECT), which
+# no processor can guess wrong; two shifts and an or become the rotation they spell.
+
+# The most a branch may cost to go: the values of its two sides and the selects. A branch the processor guesses right
+# costs nothing, so more than this is made only where it is needed.
+C SEL_COST: isize = 5
+
+# opt_select replaces the branches whose two sides join again after values that may be made for nothing. An inner branch
+# goes first, which may leave the one around it as small.
+pub F opt_select(f: *IrFunc) -> bool:
+	let changed = false
+	let again = true
+	while again:
+		again = false
+		ssa_phis_first(f)
+		let k: isize = 0
+		while k < f.blocks.len:
+			again = sel_branch(f, f.blocks.data[k]) || again
+			k = k + 1
+		if again:
+			changed = true
+			ssa_reachable(f)
+			opt_merge(f)
+	ret changed
+
+# sel_side reports that t, a side of block a's branch, is a block of its own that only goes on to another.
+F sel_side(a: *IrBlock, t: *IrBlock) -> bool:
+	ret t != a && t.kind == BK_PLAIN && t.preds.len == 1 && t.succs.len == 1
+
+# sel_branch replaces the branch that ends a: with sides that join in one block, one of which may be that block itself.
+F sel_branch(f: *IrFunc, a: *IrBlock) -> bool:
+	if a.kind != BK_IF || a.succs.data[0] == a.succs.data[1]:
+		ret false
+	let t = a.succs.data[0]
+	let e = a.succs.data[1]
+	let join: *IrBlock = null
+	if sel_side(a, t) && (t.succs.data[0] == e || (sel_side(a, e) && t.succs.data[0] == e.succs.data[0])):
+		join = t.succs.data[0]
+	elif sel_side(a, e) && e.succs.data[0] == t:
+		join = t
+	if join == null || join == a || join == t && join == e:
+		ret false
+	let c = ssa_resolve(a.control)
+	if c.op == IR_CMP && ik_float(c.aux2) && (c.aux == CC_EQ || c.aux == CC_NE):
+		# On x86-64 no one condition says it.
+		ret false
+	# The predecessor of the join each side comes from: a itself where the side is the join.
+	let from_t = a
+	let from_e = a
+	let cost: isize = 0
+	if t != join:
+		from_t = t
+		cost = sel_cost(f, t)
+	if e != join:
+		from_e = e
+		cost = cost + sel_cost(f, e)
+	let at_t = ssa_pred_index(join, from_t)
+	let at_e = ssa_pred_index(join, from_e)
+	let i: isize = 0
+	while i < join.values.len && cost <= SEL_COST:
+		let phi = join.values.data[i]
+		i = i + 1
+		if phi.op == IR_PHI && !opt_same_operand(inline ir_arg(phi, at_t), inline ir_arg(phi, at_e)):
+			if ik_xmm(phi.kind):
+				ret false
+			cost = cost + 1
+	if cost > SEL_COST:
+		ret false
+	if t != join:
+		sel_take(a, t)
+	if e != join:
+		sel_take(a, e)
+	# What each phi gets from a, in the place of what came from the two sides.
+	let made: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	i = 0
+	while i < join.values.len:
+		let phi = join.values.data[i]
+		i = i + 1
+		if phi.op == IR_PHI:
+			let v = sel_value(f, a, phi.kind, c, ssa_resolve(inline ir_arg(phi, at_t)), ssa_resolve(inline ir_arg(phi, at_e)))
+			vec_push(&made, &v)
+	ssa_remove_pred(join, from_t)
+	ssa_remove_pred(join, from_e)
+	let n: isize = 0
+	i = 0
+	while i < join.values.len:
+		let phi = join.values.data[i]
+		i = i + 1
+		if phi.op == IR_PHI:
+			vec_push(&phi.args, &made.data[n])
+			n = n + 1
+	a.kind = BK_PLAIN
+	a.control = null
+	a.succs.len = 0
+	ir_edge(a, join)
+	ret true
+
+# sel_cost is what the values of b cost, about one for an instruction; more than SEL_COST when one may not be made for
+# nothing or is worth a branch.
+F sel_cost(f: *IrFunc, b: *IrBlock) -> isize:
+	let cost: isize = 0
+	let i: isize = 0
+	while i < b.values.len:
+		let v = b.values.data[i]
+		i = i + 1
+		let op = v.op
+		if op == IR_COPY || opt_location(v) || op == IR_OFF_PTR:
+			continue
+		if !opt_pure(f, v) || ik_xmm(v.kind) || (op == IR_CMP && ik_float(v.aux2)):
+			ret SEL_COST + 1
+		if op == IR_MUL && opt_const(ssa_resolve(inline ir_arg(v, 1))):
+			cost = cost + 2
+		elif (op == IR_ADD || op == IR_SUB || op == IR_AND || op == IR_OR || op == IR_XOR || op == IR_NEG || op == IR_NOT || op == IR_CMP ||
+				op == IR_EXT || op == IR_SELECT || op == IR_ROTR || op == IR_SHL || op == IR_SHR || op == IR_SAR):
+			cost = cost + 1
+		else:
+			ret SEL_COST + 1
+	ret cost
+
+# sel_take moves the values of the side b to the end of a.
+F sel_take(a: *IrBlock, b: *IrBlock):
+	let i: isize = 0
+	while i < b.values.len:
+		let v = b.values.data[i]
+		i = i + 1
+		if v.op == IR_PHI:
+			opt_copy(v, inline ir_arg(v, 0))
+		v.block = a
+		vec_push(&a.values, &v)
+	b.values.len = 0
+	ret
+
+# sel_value is x where c holds, else y, made at the end of a. Of bools it is c, its negation, or an and or an or with it.
+F sel_value(f: *IrFunc, a: *IrBlock, kind: isize, c: *IrValue, x: *IrValue, y: *IrValue) -> *IrValue:
+	if opt_same_operand(x, y):
+		ret x
+	let v = ir_value_new(f, IR_SELECT, kind)
+	v.block = a
+	v.node = a.node
+	v.ctx = a.ctx
+	if v.node == null:
+		v.node = c.node
+		v.ctx = c.ctx
+	v.role = ORIGIN_CODE
+	if kind == IK_BOOL && c.kind == IK_BOOL && x.kind == IK_BOOL && y.kind == IK_BOOL:
+		if opt_const(x) && opt_const(y):
+			if x.aux != 0:
+				ret c
+			v.op = IR_XOR
+			vec_push(&v.args, &c)
+			vec_push(&v.args, &y)
+		elif opt_const(y) && y.aux == 0:
+			v.op = IR_AND
+			vec_push(&v.args, &c)
+			vec_push(&v.args, &x)
+		elif opt_const(x) && x.aux != 0:
+			v.op = IR_OR
+			vec_push(&v.args, &c)
+			vec_push(&v.args, &y)
+	if v.op == IR_SELECT:
+		vec_push(&v.args, &c)
+		vec_push(&v.args, &x)
+		vec_push(&v.args, &y)
+	vec_push(&a.values, &v)
+	ret v
+
+# Rotations.
+
+# rot_low is a value with the low 32 bits of x: what x is before the conversions that keep them.
+F rot_low(x0: *IrValue) -> *IrValue:
+	let x = ssa_resolve(x0)
+	while x.op == IR_EXT && ik_width(x.kind) >= 4 && !ik_float(inline ir_arg(x, 0).kind) && ik_width(inline ir_arg(x, 0).kind) >= 4:
+		x = ssa_resolve(inline ir_arg(x, 0))
+	ret x
+
+# opt_rotate makes v a rotation when it is x >> n | x << (w - n) for a constant n: of the 64 bits of x, or of its low 32
+# where v is a u32 or has no higher ones.
+pub F opt_rotate(f: *IrFunc, v: *IrValue) -> bool:
+	let sum = v
+	if v.op == IR_EXT:
+		if v.kind != IK_U32:
+			ret false
+		sum = rot_low(inline ir_arg(v, 0))
+	if (sum.op != IR_OR && sum.op != IR_XOR && sum.op != IR_ADD) || ik_float(sum.kind) || ik_width(sum.kind) < 4 || sum.kind == IK_PTR:
+		ret false
+	let right = rot_low(inline ir_arg(sum, 0))
+	let left = rot_low(inline ir_arg(sum, 1))
+	if right.op == IR_SHL:
+		let t = right
+		right = left
+		left = t
+	if right.op != IR_SHR || left.op != IR_SHL:
+		ret false
+	let n = ssa_resolve(inline ir_arg(right, 1))
+	let m = ssa_resolve(inline ir_arg(left, 1))
+	if !opt_const(n) || !opt_const(m) || n.aux <= 0 || m.aux <= 0 || (n.aux + m.aux != 64 && n.aux + m.aux != 32):
+		ret false
+	let x = ssa_resolve(inline ir_arg(right, 0))
+	let bits = n.aux + m.aux
+	if bits == 64:
+		if (v.op == IR_EXT || ik_width(v.kind) != 8 || ssa_resolve(inline ir_arg(v, 0)) != right && ssa_resolve(inline ir_arg(v, 1)) != right ||
+				ssa_resolve(inline ir_arg(v, 0)) != left && ssa_resolve(inline ir_arg(v, 1)) != left ||
+				ik_width(right.kind) != 8 || ik_width(left.kind) != 8 || !opt_same_operand(x, inline ir_arg(left, 0))):
+			ret false
+	else:
+		if opt_upper(x, 0) > 4294967295 || (v.op != IR_EXT && (opt_upper(v, 0) > 4294967295 || v.kind == IK_I32)):
+			ret false
+		x = rot_low(x)
+		if !opt_same_operand(x, rot_low(inline ir_arg(left, 0))):
+			ret false
+	v.op = IR_ROTR
+	v.aux = bits
+	v.aux2 = 0
+	v.args.len = 0
+	vec_push(&v.args, &x)
+	vec_push(&v.args, &n)
+	ret true

@@ -256,7 +256,7 @@ pub F isel_fold_compared(s: *ISel, b: *IrBlock, v: *IrValue, k: isize):
 		if s.uses.data[v.id] != 1:
 			ret
 		at = k + 1
-		while at < b.values.len && ((b.values.data[at]).op != IR_TRAP_IF || inline ir_arg(b.values.data[at], 0) != v):
+		while at < b.values.len && (((b.values.data[at]).op != IR_TRAP_IF && (b.values.data[at]).op != IR_SELECT) || inline ir_arg(b.values.data[at], 0) != v):
 			at = at + 1
 		if at == b.values.len && b.control != v:
 			ret
@@ -789,6 +789,14 @@ pub F isel_value(s: *ISel, v: *IrValue):
 	if op == IR_CLZ || op == IR_CTZ || op == IR_POPCNT:
 		isel_count_bits(s, v)
 		ret
+	if op == IR_SELECT:
+		isel_choose(s, v)
+		ret
+	if op == IR_ROTR:
+		let d = isel_def(s, v)
+		isel_move(s, d, isel_reg(s, inline ir_arg(v, 0)))
+		isel_emit(s, VM_ROR, lreg(s.lf.arena, d, cvt(isize, v.aux / 8)), limm(s.lf.arena, cvt(u64, inline ir_arg(v, 1).aux)))
+		ret
 	if op == IR_CALL_RESULT:
 		let d = isel_def(s, v)
 		isel_move(s, d, cvt(isize, v.aux))
@@ -826,6 +834,36 @@ pub F isel_value(s: *ISel, v: *IrValue):
 			isel_emit(s, VM_MFENCE, null, null)
 		ret
 	fatal("isel: unsupported value")
+	ret
+
+# isel_choose makes a select: the value of one side, then the other's moved over it by the condition. The values are in
+# their registers before the comparison, whose flags nothing between it and the move changes.
+pub F isel_choose(s: *ISel, v: *IrValue):
+	let c = inline ir_arg(v, 0)
+	let taken = inline ir_arg(v, 1)
+	let other = inline ir_arg(v, 2)
+	# The side that ends here gives the result its register.
+	let turned = !isel_remat(taken) && s.uses.data[taken.id] == 1 && (isel_remat(other) || s.uses.data[other.id] > 1)
+	if turned:
+		let t = taken
+		taken = other
+		other = t
+	let from = isel_reg(s, taken)
+	let start = isel_reg(s, other)
+	let d = isel_def(s, v)
+	isel_move(s, d, start)
+	let cc = CC_NE
+	if c.op == IR_CMP && s.fused.data[c.id]:
+		if ik_float(c.aux2):
+			cc = isel_fcompare(s, c)
+		else:
+			cc = isel_compare(s, c)
+	else:
+		let r = isel_reg(s, c)
+		isel_emit(s, VM_TEST, lreg(s.lf.arena, r, 8), lreg(s.lf.arena, r, 8))
+	if turned:
+		cc = opt_negate_cc(cc)
+	isel_emit(s, VM_CMOV + cc, lreg(s.lf.arena, d, 8), lreg(s.lf.arena, from, 8))
 	ret
 
 # isel_count_bits makes IR_CLZ, IR_CTZ and IR_POPCNT. Without lzcnt and tzcnt (bmi1), bsr and bsf give the place of

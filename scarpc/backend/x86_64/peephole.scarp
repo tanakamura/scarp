@@ -266,7 +266,7 @@ pub F ph_mask(lf: *LFunc, i: *LInst, from: isize):
 	ret
 
 # ph_short_forms gives the constants and masks of b the shortest instructions that do the same: a write of a 32-bit
-# register clears the upper half. xor r, r writes the flags, so it stands for mov r, 0 only where no jump or setcc
+# register clears the upper half. xor r, r writes the flags, so it stands for mov r, 0 only where no jump, cmov or setcc
 # after it reads them; they are never read in another block.
 pub F ph_short_forms(lf: *LFunc, b: *LBlock):
 	let flags = false
@@ -298,7 +298,7 @@ pub F ph_short_forms(lf: *LFunc, b: *LBlock):
 			elif i.b.index == i.a.r:
 				i.op = VM_ADD
 				i.b = lreg(lf.arena, i.b.base, 8)
-		if em_inverse(op) >= 0 || op == VM_JP || is_setcc(op):
+		if em_inverse(op) >= 0 || op == VM_JP || is_setcc(op) || is_cmov(op):
 			flags = true
 		elif op == VM_CMP || op == VM_TEST || op == VM_BT || op == VM_ADD || op == VM_SUB || op == VM_UCOMISD || op == VM_UCOMISS:
 			flags = false

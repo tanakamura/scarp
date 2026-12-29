@@ -473,6 +473,19 @@ pub F ae_inst(e: *A64Emitter, i: *LInst):
 		ae_word(e, a64_fields(505806848, a.r, 31, 0))
 	elif op == A_CSET:
 		ae_word(e, a64_fields(444597248, a.r, 31, 31) | ((b.imm ^ 1) << 12))
+	elif op == A_ROR:
+		let word: u64 = 327155712
+		if a.w == 8:
+			word = 2478833664
+		ae_word(e, a64_fields(word, a.r, b.r, b.r) | (c.imm << 10))
+	elif op == A_CSEL:
+		let yes: isize = 31
+		let no: isize = 31
+		if b.k == LO_REG:
+			yes = b.r
+		if c.k == LO_REG:
+			no = c.r
+		ae_word(e, a64_fields(2592079872, a.r, yes, no) | (i.d.imm << 12))
 	elif op == A_FIMM:
 		ae_float_const(e, a.r, a.w, b.imm)
 	elif op == A_FADD:
