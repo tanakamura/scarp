@@ -70,6 +70,8 @@ use super::base::table_get_str
 use super::base::table_new
 use super::base::table_put_str
 use super::base::utoa
+use super::base::utf8_value
+use super::base::utf8_width
 use super::base::vec_new
 use super::base::vec_push
 use super::base::vec_push_isize

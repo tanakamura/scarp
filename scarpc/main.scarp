@@ -64,6 +64,8 @@ use base::str_last_index_byte
 use base::str_split
 use base::str_sub
 use base::str_trim_right
+use base::utf8_value
+use base::utf8_width
 use base::vec_new
 use base::vec_push
 use target::ARCH_WASM

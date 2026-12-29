@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURES = ['mmio', 'pointer_address', 'tuple_let']
+FIXTURES = ['mmio', 'pointer_address', 'strings', 'tuple_let']
 HEAD = '''unit e
 F t() -> (u8, u8) extern "t"
 F g(a: u32) -> u32 attr(inline):
@@ -25,7 +25,10 @@ ERRORS = [
     'let (x, y) = nothing\n\tlet z: bool = x', 'let (x, y, z) = t()\n\tlet w: bool = a', 'let (x, y): (u8, u8) = t()',
     'let (x, _) = t()\n\tlet z: bool = x', 'let (_, _) = t()\n\tlet z = _',
     "let z = 'ab'", "let z = ''", "let z = 'a", "let z = '\\q'", "let z: bool = 'a'", "let z: u8 = -'a'", 'let z = "\\\'"',
-    'let z = ptrcast(*u8, -1)', 'let z = ptrcast(*u8, a)', 'let z = ptrcast(*u8, 1.5)', 'let z = ptrcast(*fn() -> void, n)',
+    'let z = ptrcast(*u8, -1)', 'let z = ptrcast(*u8, a)', 'let z = ptrcast(*u8, 1.5)', 'let z = ptrcast(*fn() -> void, p)', 'let z = ptrcast(*u32, &g)', 'let z = ptrcast(*fn() -> void, a)', 'let z = ptrcast(fn() -> void, n)',
+    'let z = "a\tb"', 'let z = "a\x1bb"', 'let z = "\u202e"', 'let z = "\u0085"', 'let z = "\udcff"', 'let z = "あ\udce3\udc81"', 'let z = "\\e"',
+    "let z = 'あ'", "let z: bool = 'é'", 'let z: bool = "日本"', 'let z = "日本" + 1', 'ret [', 'ret [n]', 'ret [] = 1', 'ret []u8{1, 2}',
+    'defer ret []u8{1}',
     'mmio_read(a)', 'mmio_read(r)', 'mmio_read()', 'mmio_read(p, a)', 'mmio_write(p)', 'mmio_write(q, a)', 'mmio_write(p, n)',
     'let z = inline mmio_read(p)', 'let z: bool = mmio_read(p)', 'let z = mmio_write(p, a)', 'mmio_read(nothing)', 'let z = &mmio_read',
 ]
@@ -38,7 +41,8 @@ GOOD = [
     ('let z = n + 15 & n', 'let z = n + (15 & n)'), ('let z = n | (n ^ n)', None), ('let z = (n * n) + n', 'let z = n * n + n'),
     ('let z = (n + 15) & n', None), ('let z = n << 3 | n >> 5', None),
     ('mmio_read(q)', None), ('mmio_write(p, mmio_read(q))', None), ('let z = ptrcast(*u32, 0xFEE00000)', None),
-    ('let z = ptrcast(*u32, n * 4)', None),
+    ('let z = ptrcast(*u32, n * 4)', None), ('let z = ptrcast(*fn(i32) -> void, 1)', 'let z = ptrcast(*fn(i32), 1)'), ('let z = ptrcast(*fn(i32), n)', None),
+    ('let z = "日本語 é 🎉\\r\\n"', None), ("let z: u8 = '\\r'", None), ('let ret = zero([4]u32)\n\tret[1] = 3\n\tret[n] = ret[1]', None),
 ]
 
 
@@ -62,7 +66,7 @@ def diagnostics(compiler, path):
 
 def errors(seed, compiler, work, number, statement):
     path = work/f'e{number}.scarp'
-    path.write_text(HEAD + statement + '\n\tret 0\n')
+    path.write_bytes((HEAD + statement + '\n\tret 0\n').encode(errors='surrogateescape'))
     found, wanted = diagnostics(seed, path), diagnostics(compiler, path)
     assert found and found == wanted, (statement, found, wanted)
 

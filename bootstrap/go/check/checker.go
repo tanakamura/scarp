@@ -477,8 +477,8 @@ func vcheck_expr_core(fc *VCheckContext, e syntax.AstExpr, want *Type) (*Node, e
 		if source.Kind != TYPE_PTR && !address {
 			return nil, vd_constraint(context, token, "data pointer or usize", value.Type, "SPEC-memory-pointers")
 		}
-		if vplain(targetPlain.Target).Kind == TYPE_FUNCTION || !address && vplain(source.Target).Kind == TYPE_FUNCTION {
-			return nil, vf_fail(context, token, 501, "ptrcast cannot convert function pointers [SPEC-memory-pointers]")
+		if !address && (vplain(targetPlain.Target).Kind == TYPE_FUNCTION || vplain(source.Target).Kind == TYPE_FUNCTION) {
+			return nil, vf_fail(context, token, 501, "ptrcast converts no function pointer; one is made from an address, a usize [SPEC-memory-pointers]")
 		}
 		node := vnode_struct(fc, NODE_CAST, target, token)
 		node.Value = value

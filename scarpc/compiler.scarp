@@ -162,6 +162,11 @@ F pad_left(mem: *Arena, s: Str, width: isize) -> Str:
 	buf_str(&b, s)
 	ret buf_text(&b)
 
+# is_wide tells a character that takes two columns of a terminal: those of East Asia, and pictures.
+F is_wide(c: u64) -> bool:
+	ret ((c >= 0x1100 && c < 0x1160) || (c >= 0x2E80 && c < 0xA4D0) || (c >= 0xAC00 && c < 0xD7A4) || (c >= 0xF900 && c < 0xFB00) ||
+		(c >= 0xFE30 && c < 0xFE70) || (c >= 0xFF00 && c < 0xFF61) || (c >= 0xFFE0 && c < 0xFFE7) || (c >= 0x1F300 && c < 0x1FB00) || (c >= 0x20000 && c < 0x40000))
+
 # diagnostic_context is the source around a diagnostic: the two lines before its line, its line, and a
 # caret under its column, each line numbered. A diagnostic without a position has none.
 F diagnostic_context(mem: *Arena, d: *Diagnostic) -> Str:
@@ -197,12 +202,14 @@ F diagnostic_context(mem: *Arena, d: *Diagnostic) -> Str:
 		let lead = buf_new(mem)
 		let k: isize = 0
 		while k < take:
-			let c = text[cvt(usize, k)]
-			if c != 9:
-				buf_byte(&lead, 32)
-			else:
+			let width = utf8_width(text, cvt(usize, k))
+			if text[cvt(usize, k)] == 9:
 				buf_byte(&lead, 9)
-			k = k + 1
+			else:
+				buf_byte(&lead, 32)
+			if width >= 3 && is_wide(utf8_value(text, cvt(usize, k), width)):
+				buf_byte(&lead, 32)
+			k = k + imax(1, cvt(isize, width))
 		buf_str(&out, pad_left(mem, "", 6))
 		buf_str(&out, " | ")
 		buf_bytes_of(&out, lead.data, lead.len)
@@ -236,6 +243,14 @@ F json_string(b: *Buf, text: Str):
 			if c < 16:
 				buf_byte(b, 48)
 			buf_hex(b, cvt(u64, c))
+		elif c >= 128:
+			# A source may hold anything; JSON only UTF-8.
+			let width = utf8_width(text, i - 1)
+			if width == 0:
+				buf_str(b, "\\ufffd")
+			else:
+				buf_str(b, str_sub(text, cvt(isize, i) - 1, cvt(isize, i + width) - 1))
+				i = i + width - 1
 		else:
 			buf_byte(b, c)
 	buf_byte(b, 34)

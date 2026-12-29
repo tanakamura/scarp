@@ -182,43 +182,6 @@ pub F json_string_html(b: *Buf, s: Str):
 	buf_byte(b, 34)
 	ret
 
-# utf8_width is the length of the valid UTF-8 sequence at i: 1 for ASCII, 0 when invalid.
-pub F utf8_width(s: Str, i: usize) -> usize:
-	let c = cvt(u64, s[i])
-	if c < 128:
-		ret 1
-	if c >= 194 && c <= 223:
-		if i + 1 < s.len && cont_byte(s[i + 1]):
-			ret 2
-		ret 0
-	if c >= 224 && c <= 239:
-		if i + 2 < s.len && cont_byte(s[i + 1]) && cont_byte(s[i + 2]):
-			let v = utf8_value(s, i, 3)
-			if v >= 2048 && (v < 55296 || v > 57343):
-				ret 3
-		ret 0
-	if c >= 240 && c <= 244:
-		if i + 3 < s.len && cont_byte(s[i + 1]) && cont_byte(s[i + 2]) && cont_byte(s[i + 3]):
-			let v4 = utf8_value(s, i, 4)
-			if v4 >= 65536 && v4 <= 1114111:
-				ret 4
-		ret 0
-	ret 0
-
-pub F cont_byte(c: u8) -> bool:
-	ret c >= 128 && c <= 191
-
-# utf8_value decodes the code point of a sequence of width bytes at i.
-pub F utf8_value(s: Str, i: usize, width: usize) -> u64:
-	let c = cvt(u64, s[i])
-	if width == 2:
-		ret ((c & 31) << 6) | (cvt(u64, s[i + 1]) & 63)
-	if width == 3:
-		ret ((c & 15) << 12) | ((cvt(u64, s[i + 1]) & 63) << 6) | (cvt(u64, s[i + 2]) & 63)
-	if width == 4:
-		ret ((c & 7) << 18) | ((cvt(u64, s[i + 1]) & 63) << 12) | ((cvt(u64, s[i + 2]) & 63) << 6) | (cvt(u64, s[i + 3]) & 63)
-	ret c
-
 # json_marshal writes the JSON text of a value.
 pub F json_marshal(mem: *Arena, v: JVal) -> Str:
 	let b = buf_new(mem)

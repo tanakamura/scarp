@@ -11,6 +11,7 @@ import (
 	"scarpc/base"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -345,6 +346,8 @@ func (l *lexer) str(quote byte) {
 				out = append(out, '\n')
 			case 't':
 				out = append(out, '\t')
+			case 'r':
+				out = append(out, '\r')
 			case '0':
 				out = append(out, 0)
 			case 'x':
@@ -364,13 +367,19 @@ func (l *lexer) str(quote byte) {
 			l.pos += 2
 			continue
 		}
-		if c < 0x20 || c > 0x7e {
-			l.fail(l.pos, l.pos+1, 104, "string bytes must be printable ASCII or escapes [SPEC-lexical-strings]")
+		r, width := utf8.DecodeRuneInString(l.data[l.pos:])
+		if r == utf8.RuneError && width == 1 {
+			l.fail(l.pos, l.pos+1, 104, "this byte is not UTF-8; in a string it is written \\xHH [V2-string-text]")
 			l.pos = l.lineEnd(l.pos)
 			return
 		}
-		out = append(out, c)
-		l.pos++
+		if isUnseen(r) {
+			l.fail(l.pos, l.pos+width, 104, "a control character in a string is written as an escape, as \\n or \\x1b [V2-string-text]")
+			l.pos = l.lineEnd(l.pos)
+			return
+		}
+		out = append(out, l.data[l.pos:l.pos+width]...)
+		l.pos += width
 	}
 	if quote == '"' {
 		l.emit(tSTRING, string(out), start, l.pos)
@@ -379,6 +388,12 @@ func (l *lexer) str(quote byte) {
 	} else {
 		l.emit(tCHAR, strconv.Itoa(int(out[0])), start, l.pos)
 	}
+}
+
+// isUnseen tells a character that a source does not show as it is: a control character, or one that changes the direction
+// of the text around it (docs/language_v2/syntax.md).
+func isUnseen(c rune) bool {
+	return c < 32 || c >= 127 && c < 160 || c == 0x61C || c == 0x200E || c == 0x200F || c >= 0x202A && c <= 0x202E || c >= 0x2066 && c <= 0x2069
 }
 
 func (l *lexer) number() {
@@ -566,6 +581,20 @@ func reservedWord(name, what string) string {
 		return name + " is a keyword, so a function cannot be named " + name + "; rename it, as " + name + "_"
 	}
 	return ""
+}
+
+// startsStatement tells whether the next word is one that starts a statement, and not a variable of that name, which an
+// assignment follows: ret = 1, ret.x = 1, ret[i] = 1. An index is not empty: ret []T{...} returns a slice.
+func (p *parser) startsStatement() bool {
+	word, follow := p.peek(), p.peekAt(1)
+	if word.kind != tNAME || !statementWords[word.text] {
+		return false
+	}
+	if follow.kind == tOP && follow.text == "[" {
+		inner := p.peekAt(2)
+		return inner.kind == tOP && inner.text == "]"
+	}
+	return follow.kind != tOP || follow.text != "=" && follow.text != "."
 }
 
 func (p *parser) peek() ptok { return p.toks[p.i] }
@@ -1402,8 +1431,7 @@ func (p *parser) stmt() AstStmt {
 	case tINDENT:
 		p.fail(t, 201, "unexpected indent: the line before does not end with ':' [syntax-to-ast]")
 	}
-	follow := p.peekAt(1)
-	if t.kind == tNAME && statementWords[t.text] && !(follow.kind == tOP && strings.Contains(" = . [ ", " "+follow.text+" ")) {
+	if p.startsStatement() {
 		p.next()
 		switch t.text {
 		case "let":
@@ -1500,7 +1528,7 @@ func (p *parser) stmt() AstStmt {
 				return &Defer{Token: p.span(t.start, "defer"), Body: body}
 			}
 			at := p.peek()
-			if follow := p.peekAt(1); at.kind == tNAME && statementWords[at.text] && !(follow.kind == tOP && strings.Contains(" = . [ ", " "+follow.text+" ")) {
+			if p.startsStatement() {
 				p.fail(at, 201, "defer on one line takes a call or an assignment; write defer: and the statements below it, one tab deeper [SPEC-flow-defer]")
 			}
 			s := p.simple(at)

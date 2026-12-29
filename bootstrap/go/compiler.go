@@ -12,6 +12,7 @@ import (
 	"scarpc/check"
 	"scarpc/syntax"
 	"strings"
+	"unicode/utf8"
 )
 
 // namedError is an error printed by its name.
@@ -346,6 +347,12 @@ func jsonString(b *strings.Builder, text string) {
 		default:
 			if c < 0x20 {
 				fmt.Fprintf(b, "\\u%04x", c)
+			} else if r, width := utf8.DecodeRuneInString(text[i:]); r == utf8.RuneError && width == 1 {
+				// A source may hold anything; JSON only UTF-8.
+				b.WriteString("\\ufffd")
+			} else if width > 1 {
+				b.WriteString(text[i : i+width])
+				i += width - 1
 			} else {
 				b.WriteByte(c)
 			}

@@ -387,6 +387,11 @@ pub F quote_byte(mem: *Arena, c: isize) -> Str:
 	buf_byte(&b, 39)
 	ret buf_text(&b)
 
+# is_unseen tells a character that a source does not show as it is: a control character, or one that changes the
+# direction of the text around it (docs/language_v2/syntax.md).
+F is_unseen(c: u64) -> bool:
+	ret c < 32 || (c >= 127 && c < 160) || c == 0x61C || c == 0x200E || c == 0x200F || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069)
+
 # lx_str reads a string, or a character (docs/language_v2/syntax.md), up to the byte quote that began it.
 pub F lx_str(l: *Lexer, quote: isize):
 	let start = l.pos
@@ -411,6 +416,8 @@ pub F lx_str(l: *Lexer, quote: isize):
 				buf_byte(&out, 10)
 			elif e == 116:
 				buf_byte(&out, 9)
+			elif e == 114:
+				buf_byte(&out, 13)
 			elif e == 48:
 				buf_byte(&out, 0)
 			elif e == 120:
@@ -428,12 +435,18 @@ pub F lx_str(l: *Lexer, quote: isize):
 				ret
 			l.pos = l.pos + 2
 			continue
-		if c < 32 || c > 126:
-			lx_fail(l, l.pos, l.pos + 1, 104, "string bytes must be printable ASCII or escapes [SPEC-lexical-strings]")
+		let width = utf8_width(l.data, cvt(usize, l.pos))
+		if width == 0 || is_unseen(utf8_value(l.data, cvt(usize, l.pos), width)):
+			let what: Str = "a control character in a string is written as an escape, as \\n or \\x1b [V2-string-text]"
+			if width == 0:
+				what = "this byte is not UTF-8; in a string it is written \\xHH [V2-string-text]"
+			lx_fail(l, l.pos, l.pos + imax(1, cvt(isize, width)), 104, what)
 			l.pos = lx_line_end(l, l.pos)
 			ret
-		buf_byte(&out, cvt(u8, c))
-		l.pos = l.pos + 1
+		while width > 0:
+			buf_byte(&out, l.data[cvt(usize, l.pos)])
+			l.pos = l.pos + 1
+			width = width - 1
 	let read = buf_text(&out)
 	if quote == 34:
 		lx_emit(l, TSTRING, read, start, l.pos)
@@ -806,6 +819,20 @@ pub F statement_word(w: Str) -> bool:
 	ret (str_eq(w, "let") || str_eq(w, "ret") || str_eq(w, "if") || str_eq(w, "elif") || str_eq(w, "else") ||
 			str_eq(w, "static_if") || str_eq(w, "while") || str_eq(w, "do") || str_eq(w, "match") || str_eq(w, "break") || str_eq(w, "continue") ||
 			str_eq(w, "defer") || str_eq(w, "rmb") || str_eq(w, "wmb") || str_eq(w, "mb"))
+
+# starts_statement tells whether the next word is one that starts a statement, and not a variable of that name, which an
+# assignment follows: ret = 1, ret.x = 1, ret[i] = 1. An index is not empty: ret []T{...} returns a slice.
+F starts_statement(p: *Parser) -> bool:
+	let word = p_peek(p)
+	let follow = p_peek_at(p, 1)
+	if word.kind != TNAME || !statement_word(word.text):
+		ret false
+	if follow.kind != TOP:
+		ret true
+	if str_eq(follow.text, "["):
+		let inner = p_peek_at(p, 2)
+		ret inner.kind == TOP && str_eq(inner.text, "]")
+	ret !str_eq(follow.text, "=") && !str_eq(follow.text, ".")
 
 # p_name reads an identifier that is not a reserved word.
 pub F p_name(p: *Parser, what: Str) -> *Token:
@@ -1758,9 +1785,7 @@ pub F parse_stmt(p: *Parser) -> AstStmt:
 		ret AstStmt::COMMENT(cm)
 	if t.kind == TINDENT:
 		p_fail(p, t, 201, "unexpected indent: the line before does not end with ':' [syntax-to-ast]")
-	let follow = p_peek_at(p, 1)
-	let follow_is_plain = follow.kind == TOP && (str_eq(follow.text, "=") || str_eq(follow.text, ".") || str_eq(follow.text, "[") )
-	if t.kind == TNAME && statement_word(t.text) && !follow_is_plain:
+	if starts_statement(p):
 		p_next(p)
 		if str_eq(t.text, "let"):
 			if p_is_op(p, "("):
@@ -1909,9 +1934,7 @@ pub F parse_stmt(p: *Parser) -> AstStmt:
 # parse_defer_line reads the one-line form of defer: one call or one assignment, which is the body.
 pub F parse_defer_line(p: *Parser, t: PTok) -> AstStmt:
 	let first = p_peek(p)
-	let follow = p_peek_at(p, 1)
-	let follow_is_plain = follow.kind == TOP && (str_eq(follow.text, "=") || str_eq(follow.text, ".") || str_eq(follow.text, "["))
-	if first.kind == TNAME && statement_word(first.text) && !follow_is_plain:
+	if starts_statement(p):
 		p_fail(p, first, 201, "defer on one line takes a call or an assignment; write defer: and its body on the lines after for other statements [SPEC-flow-defer]")
 	let e = parse_expr(p)
 	let inner = AstStmt::NIL

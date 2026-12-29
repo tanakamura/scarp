@@ -81,7 +81,7 @@ WRONG = [
     ('F g(n: u32) -> u32 export "g":\n\tret mmio_read(n)', 'mismatch'),
     ('F g(n: u32) -> *u8 export "g":\n\tret ptrcast(*u8, n)', 'mismatch'),
     ('F g() -> *u8 export "g":\n\tret ptrcast(*u8, 0 - 1)', 'an address is a usize'),
-    ('F g(n: usize) -> *fn() export "g":\n\tret ptrcast(*fn(), n)', 'cannot convert function pointers'),
+    ('F g(n: *u8) -> *fn() export "g":\n\tret ptrcast(*fn(), n)', 'converts no function pointer'),
     ('F g(a: u32x4, b: u32x4) -> u32x4 export "g":\n\tret a * b', 'needs sse4.1'),
     ('F g(a: u8x16) -> u8x16 export "g":\n\tret a << 1', 'no instruction for this shift of u8x16'),
     ('F g(a: u32x4) -> u32x4 export "g":\n\tret a << 32', 'a constant less than the bits'),

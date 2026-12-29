@@ -577,9 +577,9 @@ pub F vcheck_expr_core(fc: *VCheckContext, e: AstExpr, want: *Type, out: **Node)
 			if source2.kind != TYPE_PTR && !address:
 				*out = null
 				ret vd_constraint(context, token, "data pointer or usize", value.type_ref, "SPEC-memory-pointers")
-			if vplain(target_plain.target).kind == TYPE_FUNCTION || (!address && vplain(source2.target).kind == TYPE_FUNCTION):
+			if !address && (vplain(target_plain.target).kind == TYPE_FUNCTION || vplain(source2.target).kind == TYPE_FUNCTION):
 				*out = null
-				ret vf_fail(context, token, 501, "ptrcast cannot convert function pointers [SPEC-memory-pointers]")
+				ret vf_fail(context, token, 501, "ptrcast converts no function pointer; one is made from an address, a usize [SPEC-memory-pointers]")
 			let pnode = vnode_struct(fc, NODE_CAST, target, token)
 			as_unary(pnode).value = value
 			*out = pnode

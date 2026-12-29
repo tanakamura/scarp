@@ -1,0 +1,39 @@
+unit main
+
+# The text of strings, ret of a slice, and a function pointer from an address.
+
+F printf(format: *const char, ...) -> i32 extern "printf"
+
+T Handler = *fn(i32) -> i32
+
+F twice(n: i32) -> i32:
+	ret cvt(i32, n * 2)
+
+F address(h: Handler) -> usize:
+	ret cvt(usize, h)
+
+F first(data: *const char, len: usize) -> []const char:
+	ret []const char{data: data, len: len}
+
+F some(n: i32) -> []const char:
+	let ret = zero([2]i32)
+	ret[0] = n
+	ret[1] = cvt(i32, ret[0] + 1)
+	if ret[1] == 3:
+		ret first("été\0".data, 5)
+	ret []const char{data: "x\0".data, len: cvt(usize, ret[1])}
+
+F main() -> i32 export "main":
+	let s: []const char = "日本語 é 🎉\0"
+	printf("%s %d\n\0".data, s.data, cvt(i32, s.len))
+	let greeting = "こんにちは\0"
+	printf("%s %d %d\n\0".data, greeting.data, cvt(i32, greeting.len), cvt(i32, greeting[0]))
+	if s[0] != '\xe6' || "\r"[0] != 13 || '\r' != 13 || "あ".len != "\xe3\x81\x82".len:
+		ret 1
+	printf("%s %d\n\0".data, some(2).data, cvt(i32, some(0).len))
+	let h = ptrcast(Handler, address(&twice))
+	printf("%d %d\n\0".data, (*h)(21), (*ptrcast(Handler, cvt(usize, &twice)))(4))
+	let ignored = ptrcast(Handler, 1)
+	if ignored == null || cvt(usize, ignored) != 1 || ptrcast(Handler, 0) != null:
+		ret 2
+	ret 0
