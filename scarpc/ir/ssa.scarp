@@ -233,20 +233,14 @@ pub F ssa_rpo(f: *IrFunc):
 # most fail, so the next test follows and the code of a match is what is jumped to.
 pub F ssa_note_unlikely(f: *IrFunc):
 	ssa_dominators(f)
-	let loops = opt_loops(f)
+	opt_loops(f)
 	let k: isize = 0
 	while k < f.blocks.len:
 		let b = f.blocks.data[k]
 		k = k + 1
 		if b.kind != BK_IF || b.control.op != IR_CMP || b.control.aux != CC_EQ || ik_float(b.control.aux2) || inline ir_arg(b.control, 1).op != IR_CONST:
 			continue
-		let same = true
-		let l: isize = 0
-		while l < loops.len:
-			let one = loops.data[l]
-			l = l + 1
-			same = same && opt_in_loop(one, b.succs.data[0]) == opt_in_loop(one, b.succs.data[1]) && one.header != b
-		b.unlikely = same
+		b.unlikely = b.succs.data[0].loop == b.succs.data[1].loop && (b.loop == null || b.loop.header != b)
 	ret
 
 # Dominators (Cooper, Harvey and Kennedy), the dominator tree with its depth-first numbers, and the frontiers.

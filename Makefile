@@ -34,7 +34,8 @@ scarpc: bootstrap
 # out/scarpc, with as, ld and objcopy guarded and every compile's debug information checked, passes the
 # fixtures (one thread and 16) and the test suites; gives the same output whatever its threads, the order of
 # its tasks and its cache; stops on a source changed during the build; gives back all the memory it takes;
-# and links programs that run as those cc links do.
+# links programs that run as those cc links do; and compiles functions of thousands of lines in time and memory in
+# proportion. tests/bench/bench.py measures the code it makes, beside clang's.
 test: scarpc
 	$(PYTHON) tests/spec_examples_metadata.py
 	$(PYTHON) tests/spec_examples.py --validate-only
@@ -48,6 +49,7 @@ test: scarpc
 	$(PYTHON) tests/compile_cache.py --compiler out/scarpc
 	$(PYTHON) tests/source_changed.py --compiler out/scarpc
 	$(PYTHON) tests/check_leaks.py --compiler out/scarpc
+	$(PYTHON) tests/large.py --compiler out/scarpc --seed $(BOOTSTRAP)
 
 clean:
 	rm -rf out

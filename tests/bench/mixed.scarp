@@ -1,0 +1,787 @@
+unit mixed
+
+# The kernels of mixed.c, line for line where the languages allow it.
+
+F next(s: *u64) -> u64 attr(inline):
+	let x = *s
+	x = x ^ (x << 13)
+	x = x ^ (x >> 7)
+	x = x ^ (x << 17)
+	*s = x
+	ret x
+
+# list: a linked list in random order, which waits for memory.
+R Item:
+	next: *Item
+	value: u64
+	pad: [6]u64
+
+F b_list(m: *u8) -> u64 export "b_list":
+	let a = ptrcast(*Item, m)
+	let order = ptrcast(*u32, offset(m, 8388608))
+	let n: i64 = 100000
+	let seed: u64 = 88172645463325252
+	let i: i64 = 0
+	while i < n:
+		order[i] = cvt(u32, i)
+		i = i + 1
+	i = n - 1
+	while i > 0:
+		let j = cvt(i64, inline next(&seed) % (cvt(u64, i) + 1))
+		let t = order[i]
+		order[i] = order[j]
+		order[j] = t
+		i = i - 1
+	i = 0
+	while i < n:
+		let p = offset(a, order[i])
+		p.value = cvt(u64, i)
+		p.next = null
+		if i + 1 < n:
+			p.next = offset(a, order[i + 1])
+		i = i + 1
+	let s: u64 = 0
+	let turn: i64 = 0
+	while turn < 10:
+		let p = offset(a, order[0])
+		while p != null:
+			s = s * 3 + p.value
+			p = p.next
+		turn = turn + 1
+	ret s
+
+# virtual: calls through a table of functions.
+R Shape:
+	area: *fn(*Shape) -> u64
+	a: u64
+	b: u64
+
+F square(s: *Shape) -> u64:
+	ret s.a * s.a
+
+F rect(s: *Shape) -> u64:
+	ret s.a * s.b
+
+F frame(s: *Shape) -> u64:
+	ret s.a * s.b - (s.a - 1) * (s.b - 1)
+
+F grow(s: *Shape) -> u64:
+	s.a = (s.a + 1) & 63
+	ret s.a + s.b
+
+F b_virtual(m: *u8) -> u64 export "b_virtual":
+	let a = ptrcast(*Shape, m)
+	let seed: u64 = 88172645463325252
+	let i: i64 = 0
+	while i < 1024:
+		let x = inline next(&seed)
+		let s = offset(a, i)
+		s.a = ((x >> 8) & 63) + 1
+		s.b = ((x >> 20) & 63) + 1
+		let k = (x >> 40) & 3
+		if k == 0:
+			s.area = &square
+		elif k == 1:
+			s.area = &rect
+		elif k == 2:
+			s.area = &frame
+		else:
+			s.area = &grow
+		i = i + 1
+	let sum: u64 = 0
+	let turn: i64 = 0
+	while turn < 3000:
+		i = 0
+		while i < 1024:
+			let s = offset(a, i)
+			let f = s.area
+			sum = sum + (*f)(s)
+			i = i + 1
+		turn = turn + 1
+	ret sum
+
+# rays: small records passed and returned by value.
+R V3:
+	x: f64
+	y: f64
+	z: f64
+
+F add(a: V3, b: V3) -> V3:
+	ret V3{x: a.x + b.x, y: a.y + b.y, z: a.z + b.z}
+
+F mul(a: V3, k: f64) -> V3:
+	ret V3{x: a.x * k, y: a.y * k, z: a.z * k}
+
+F dot(a: V3, b: V3) -> f64:
+	ret a.x * b.x + a.y * b.y + a.z * b.z
+
+F hit(from: V3, way: V3, center: V3, r: f64) -> f64:
+	let o = add(from, mul(center, -1.0))
+	let b = dot(o, way)
+	let c = dot(o, o) - r * r
+	let d = b * b - c * dot(way, way)
+	if d < 0.0:
+		ret -1.0
+	ret d
+
+F b_rays(m: *u8) -> u64 export "b_rays":
+	let c = ptrcast(*V3, m)
+	let i: i64 = 0
+	while i < 16:
+		c[i] = V3{x: cvt(f64, i % 4) - 1.5, y: cvt(f64, i / 4) - 1.5, z: 5.0 + cvt(f64, i) * 0.25}
+		i = i + 1
+	let hits: u64 = 0
+	let sum: f64 = 0.0
+	let y: i64 = 0
+	while y < 256:
+		let x: i64 = 0
+		while x < 256:
+			let way = V3{x: cvt(f64, x) / 128.0 - 1.0, y: cvt(f64, y) / 128.0 - 1.0, z: 1.0}
+			i = 0
+			while i < 16:
+				let d = hit(V3{x: 0.0, y: 0.0, z: 0.0}, way, c[i], 0.6)
+				if d >= 0.0:
+					hits = hits + 1
+					sum = sum + d
+				i = i + 1
+			x = x + 1
+		y = y + 1
+	ret hits * 1000003 + cvt(u64, cvt(i64, sum * 1000.0))
+
+# blend: bytes, computed in more bits and cut again.
+F b_blend(m: *u8) -> u64 export "b_blend":
+	let a = m
+	let b = offset(m, 1048576)
+	let c = offset(m, 2097152)
+	let n: i64 = 1000000
+	let i: i64 = 0
+	while i < n:
+		a[i] = cvt(u8, i * 7)
+		b[i] = cvt(u8, (i * 13) >> 2)
+		i = i + 1
+	let turn: i64 = 0
+	while turn < 8:
+		i = 0
+		while i < n:
+			let alpha = cvt(u32, (i + turn) & 255)
+			let x = cvt(u32, a[i] * alpha + b[i] * (255 - alpha) + 128)
+			x = cvt(u32, cvt(u32, x + (x >> 8)) >> 8)
+			c[i] = cvt(u8, x)
+			a[i] = cvt(u8, x + a[i])
+			i = i + 1
+		turn = turn + 1
+	let h: u64 = 0
+	i = 0
+	while i < n:
+		h = h * 31 + c[i]
+		i = i + 1
+	ret h
+
+# lz: finds repeated bytes and copies them back.
+F b_lz(m: *u8) -> u64 export "b_lz":
+	let in = m
+	let out = offset(m, 1048576)
+	let back = offset(m, 4194304)
+	let head = ptrcast(*i32, offset(m, 8388608))
+	let n: i64 = 700000
+	let seed: u64 = 88172645463325252
+	let i: i64 = 0
+	while i < 32:
+		in[i] = cvt(u8, i)
+		i = i + 1
+	while i < n:
+		let r = inline next(&seed)
+		let len = cvt(i64, (r >> 8) & 15) + 1
+		let far = cvt(i64, (r >> 16) & 1023) + 1
+		if far > i:
+			far = i
+		if r & 3 == 0:
+			in[i] = cvt(u8, r >> 32)
+			i = i + 1
+			continue
+		while len > 0 && i < n:
+			in[i] = in[i - far]
+			i = i + 1
+			len = len - 1
+	i = 0
+	while i < 16384:
+		head[i] = -1
+		i = i + 1
+	let at: i64 = 0
+	i = 0
+	while i + 4 <= n:
+		let four = cvt(u32, in[i] | (cvt(u32, in[i + 1]) << 8) | (cvt(u32, in[i + 2]) << 16) | (cvt(u32, in[i + 3]) << 24))
+		let h = cvt(u32, four * 2654435761) >> 18
+		let from = cvt(i64, head[h])
+		head[h] = cvt(i32, i)
+		let len: i64 = 0
+		if from >= 0 && i - from < 65536:
+			while len < 130 && i + len < n && in[from + len] == in[i + len]:
+				len = len + 1
+		if len >= 4:
+			let far = i - from
+			out[at] = cvt(u8, 128 + len - 4)
+			out[at + 1] = cvt(u8, far)
+			out[at + 2] = cvt(u8, far >> 8)
+			at = at + 3
+			i = i + len
+		else:
+			out[at] = 0
+			out[at + 1] = in[i]
+			at = at + 2
+			i = i + 1
+	while i < n:
+		out[at] = 0
+		out[at + 1] = in[i]
+		at = at + 2
+		i = i + 1
+	let to: i64 = 0
+	let k: i64 = 0
+	while k < at:
+		let c = out[k]
+		if c == 0:
+			back[to] = out[k + 1]
+			to = to + 1
+			k = k + 2
+		else:
+			let len = cvt(i64, c) - 128 + 4
+			let far = cvt(i64, out[k + 1]) | (cvt(i64, out[k + 2]) << 8)
+			k = k + 3
+			while len > 0:
+				back[to] = back[to - far]
+				to = to + 1
+				len = len - 1
+	let bad: u64 = 0
+	k = 0
+	while k < n:
+		if back[k] != in[k]:
+			bad = bad + 1
+		k = k + 1
+	ret cvt(u64, at) * 1000 + bad
+
+# queens: recursion over sets of bits.
+F place(all: u32, columns: u32, left: u32, right: u32) -> u64:
+	if columns == all:
+		ret 1
+	let n: u64 = 0
+	let open = cvt(u32, all & ~(columns | left | right))
+	while open != 0:
+		let bit = cvt(u32, open & (0 - open))
+		open = cvt(u32, open ^ bit)
+		n = n + place(all, cvt(u32, columns | bit), cvt(u32, (left | bit) << 1), cvt(u32, (right | bit) >> 1))
+	ret n
+
+F b_queens(m: *u8) -> u64 export "b_queens":
+	ret place(4095, 0, 0, 0)
+
+# route: the shortest ways over a grid, with a heap.
+F b_route(m: *u8) -> u64 export "b_route":
+	let w: i64 = 256
+	let cost = ptrcast(*u32, m)
+	let dist = offset(cost, 65536)
+	let heap = ptrcast(*u64, offset(m, 1048576))
+	let seed: u64 = 88172645463325252
+	let i: i64 = 0
+	while i < w * w:
+		cost[i] = cvt(u32, ((inline next(&seed) >> 30) & 15) + 1)
+		dist[i] = 0xffffffff
+		i = i + 1
+	let n: i64 = 1
+	heap[0] = 0
+	dist[0] = 0
+	let pops: u64 = 0
+	while n > 0:
+		let top = heap[0]
+		n = n - 1
+		let last = heap[n]
+		i = 0
+		while true:
+			let c = i * 2 + 1
+			if c >= n:
+				break
+			if c + 1 < n && heap[c + 1] < heap[c]:
+				c = c + 1
+			if heap[c] >= last:
+				break
+			heap[i] = heap[c]
+			i = c
+		heap[i] = last
+		pops = pops + 1
+		let at = cvt(i64, top & 0xffffffff)
+		let d = cvt(u32, top >> 32)
+		if d > dist[at]:
+			continue
+		let x = at % w
+		let y = at / w
+		let k: i64 = 0
+		while k < 4:
+			let nx = x
+			let ny = y
+			if k == 0:
+				nx = nx - 1
+			elif k == 1:
+				nx = nx + 1
+			elif k == 2:
+				ny = ny - 1
+			else:
+				ny = ny + 1
+			k = k + 1
+			if nx < 0 || ny < 0 || nx >= w || ny >= w:
+				continue
+			let to = ny * w + nx
+			let e = cvt(u32, d + cost[to])
+			if e < dist[to]:
+				dist[to] = e
+				let key = (cvt(u64, e) << 32) | cvt(u64, to)
+				let j = n
+				n = n + 1
+				while j > 0 && heap[(j - 1) / 2] > key:
+					heap[j] = heap[(j - 1) / 2]
+					j = (j - 1) / 2
+				heap[j] = key
+	let h = pops
+	i = 0
+	while i < w * w:
+		h = h * 31 + dist[i]
+		i = i + 1
+	ret h
+
+# fft: many floating-point values at once, at growing strides.
+F b_fft(m: *u8) -> u64 export "b_fft":
+	let n: i64 = 65536
+	let re = ptrcast(*f64, m)
+	let im = offset(re, n)
+	let cs = offset(im, n)
+	let sn = offset(cs, n)
+	cs[0] = 1.0
+	sn[0] = 0.0
+	let c1: f64 = 0.9999999954045510
+	let s1: f64 = 0.0000958737990959773
+	let i: i64 = 1
+	while i < n / 2:
+		cs[i] = cs[i - 1] * c1 - sn[i - 1] * s1
+		sn[i] = sn[i - 1] * c1 + cs[i - 1] * s1
+		i = i + 1
+	i = 0
+	while i < n:
+		re[i] = cvt(f64, i * 37 % 101) - 50.0
+		im[i] = 0.0
+		i = i + 1
+	i = 1
+	let j: i64 = 0
+	while i < n:
+		let bit = n >> 1
+		while j & bit != 0:
+			j = j ^ bit
+			bit = bit >> 1
+		j = j ^ bit
+		if i < j:
+			let t = re[i]
+			re[i] = re[j]
+			re[j] = t
+			t = im[i]
+			im[i] = im[j]
+			im[j] = t
+		i = i + 1
+	let len: i64 = 2
+	while len <= n:
+		let half = len / 2
+		let step = n / len
+		i = 0
+		while i < n:
+			let k: i64 = 0
+			while k < half:
+				let c = cs[k * step]
+				let s = sn[k * step]
+				let xr = re[i + k + half]
+				let xi = im[i + k + half]
+				let tr = xr * c + xi * s
+				let ti = xi * c - xr * s
+				let ur = re[i + k]
+				let ui = im[i + k]
+				re[i + k] = ur + tr
+				im[i + k] = ui + ti
+				re[i + k + half] = ur - tr
+				im[i + k + half] = ui - ti
+				k = k + 1
+			i = i + len
+		len = len * 2
+	let e: f64 = 0.0
+	i = 0
+	while i < n:
+		e = e + (re[i] * re[i] + im[i] * im[i])
+		i = i + 1
+	ret cvt(u64, cvt(i64, e / 1000.0))
+
+# bignum: long numbers in digits of 32 bits, with carries.
+F b_bignum(m: *u8) -> u64 export "b_bignum":
+	let a = ptrcast(*u32, m)
+	a[0] = 1
+	let i: i64 = 1
+	while i < 4096:
+		a[i] = 0
+		i = i + 1
+	let n: i64 = 1
+	let k: u64 = 2
+	while k <= 2500:
+		let carry: u64 = 0
+		i = 0
+		while i < n:
+			let t = a[i] * k + carry
+			a[i] = cvt(u32, t)
+			carry = t >> 32
+			i = i + 1
+		if carry != 0:
+			a[n] = cvt(u32, carry)
+			n = n + 1
+		k = k + 1
+	let h: u64 = 0
+	i = 0
+	while i < n:
+		h = h * 31 + a[i]
+		i = i + 1
+	let turn: i64 = 0
+	while turn < 400:
+		let rest: u64 = 0
+		i = n - 1
+		while i >= 0:
+			let t = (rest << 32) | a[i]
+			a[i] = cvt(u32, t / 1000000007)
+			rest = t % 1000000007
+			i = i - 1
+		h = h * 31 + rest
+		turn = turn + 1
+	ret h
+
+# utf8: a table of states over bytes.
+F b_utf8(m: *u8) -> u64 export "b_utf8":
+	let kind = m
+	let step = offset(m, 256)
+	let text = offset(m, 4096)
+	let n: i64 = 3000000
+	let i: i64 = 0
+	while i < 256:
+		if i < 128:
+			kind[i] = 0
+		elif i < 192:
+			kind[i] = 1
+		elif i < 224:
+			kind[i] = 2
+		elif i < 240:
+			kind[i] = 3
+		elif i < 248:
+			kind[i] = 4
+		else:
+			kind[i] = 5
+		i = i + 1
+	i = 0
+	while i < 64:
+		step[i] = 5
+		i = i + 1
+	step[0] = 0
+	step[2] = 1
+	step[3] = 2
+	step[4] = 3
+	step[9] = 0
+	step[17] = 1
+	step[25] = 2
+	let word = zero([10]u8)
+	word[0] = 65
+	word[1] = 195
+	word[2] = 169
+	word[3] = 66
+	word[4] = 230
+	word[5] = 188
+	word[6] = 162
+	word[7] = 240
+	word[8] = 159
+	word[9] = 152
+	i = 0
+	while i < n:
+		if i % 11 == 10:
+			text[i] = 128
+		else:
+			text[i] = word[cvt(usize, i % 11)]
+		i = i + 1
+	let state: u64 = 0
+	let code: u64 = 0
+	let h: u64 = 0
+	let chars: u64 = 0
+	i = 0
+	while i < n:
+		let c = text[i]
+		let k = cvt(u64, kind[c])
+		if state == 0:
+			code = c & (cvt(u64, 255) >> k)
+		else:
+			code = (code << 6) | (c & 63)
+		state = cvt(u64, step[state * 8 + k])
+		if state == 0:
+			h = h + code
+			chars = chars + 1
+		i = i + 1
+	ret h * 31 + chars + state
+
+# digits: numbers to text and back.
+F b_digits(m: *u8) -> u64 export "b_digits":
+	let seed: u64 = 88172645463325252
+	let h: u64 = 0
+	let i: i64 = 0
+	while i < 200000:
+		let x = inline next(&seed) >> cvt(u64, i & 63)
+		let b = zero([24]u8)
+		let n: usize = 0
+		while true:
+			b[n] = cvt(u8, 48 + x % 10)
+			n = n + 1
+			x = x / 10
+			if x == 0:
+				break
+		let k: usize = 0
+		while k < n:
+			m[k] = b[n - 1 - k]
+			k = k + 1
+		m[n] = 0
+		let y: u64 = 0
+		let p = m
+		while *p != 0:
+			y = y * 10 + (*p - 48)
+			p = offset(p, 1)
+		h = h * 31 + y + n
+		i = i + 1
+	ret h
+
+# keccak: more values at once than there are registers.
+F rol(x: u64, n: u64) -> u64 attr(inline):
+	ret (x << n) | (x >> (64 - n))
+
+F b_keccak(m: *u8) -> u64 export "b_keccak":
+	let a = ptrcast(*u64, m)
+	let i: i64 = 0
+	while i < 25:
+		a[i] = cvt(u64, i) * 11400714819323198485
+		i = i + 1
+	let a0 = a[0]
+	let a1 = a[1]
+	let a2 = a[2]
+	let a3 = a[3]
+	let a4 = a[4]
+	let a5 = a[5]
+	let a6 = a[6]
+	let a7 = a[7]
+	let a8 = a[8]
+	let a9 = a[9]
+	let b0 = a[10]
+	let b1 = a[11]
+	let b2 = a[12]
+	let b3 = a[13]
+	let b4 = a[14]
+	let b5 = a[15]
+	let b6 = a[16]
+	let b7 = a[17]
+	let b8 = a[18]
+	let b9 = a[19]
+	let c0 = a[20]
+	let c1 = a[21]
+	let c2 = a[22]
+	let c3 = a[23]
+	let c4 = a[24]
+	let round: u64 = 0
+	while round < 400000:
+		let p0 = a0 ^ a5 ^ b0 ^ b5 ^ c0
+		let p1 = a1 ^ a6 ^ b1 ^ b6 ^ c1
+		let p2 = a2 ^ a7 ^ b2 ^ b7 ^ c2
+		let p3 = a3 ^ a8 ^ b3 ^ b8 ^ c3
+		let p4 = a4 ^ a9 ^ b4 ^ b9 ^ c4
+		let d0 = p4 ^ inline rol(p1, 1)
+		let d1 = p0 ^ inline rol(p2, 1)
+		let d2 = p1 ^ inline rol(p3, 1)
+		let d3 = p2 ^ inline rol(p4, 1)
+		let d4 = p3 ^ inline rol(p0, 1)
+		let q0 = a0 ^ d0
+		let q1 = inline rol(a6 ^ d1, 44)
+		let q2 = inline rol(b2 ^ d2, 43)
+		let q3 = inline rol(b8 ^ d3, 21)
+		let q4 = inline rol(c4 ^ d4, 14)
+		let q5 = inline rol(a3 ^ d3, 28)
+		let q6 = inline rol(a9 ^ d4, 20)
+		let q7 = inline rol(b0 ^ d0, 3)
+		let q8 = inline rol(b6 ^ d1, 45)
+		let q9 = inline rol(c2 ^ d2, 61)
+		let r0 = inline rol(a1 ^ d1, 1)
+		let r1 = inline rol(a7 ^ d2, 6)
+		let r2 = inline rol(b3 ^ d3, 25)
+		let r3 = inline rol(b9 ^ d4, 8)
+		let r4 = inline rol(c0 ^ d0, 18)
+		let r5 = inline rol(a4 ^ d4, 27)
+		let r6 = inline rol(a5 ^ d0, 36)
+		let r7 = inline rol(b1 ^ d1, 10)
+		let r8 = inline rol(b7 ^ d2, 15)
+		let r9 = inline rol(c3 ^ d3, 56)
+		let s0 = inline rol(a2 ^ d2, 62)
+		let s1 = inline rol(a8 ^ d3, 55)
+		let s2 = inline rol(b4 ^ d4, 39)
+		let s3 = inline rol(b5 ^ d0, 41)
+		let s4 = inline rol(c1 ^ d1, 2)
+		a0 = q0 ^ (~q1 & q2) ^ round
+		a1 = q1 ^ (~q2 & q3)
+		a2 = q2 ^ (~q3 & q4)
+		a3 = q3 ^ (~q4 & q0)
+		a4 = q4 ^ (~q0 & q1)
+		a5 = q5 ^ (~q6 & q7)
+		a6 = q6 ^ (~q7 & q8)
+		a7 = q7 ^ (~q8 & q9)
+		a8 = q8 ^ (~q9 & q5)
+		a9 = q9 ^ (~q5 & q6)
+		b0 = r0 ^ (~r1 & r2)
+		b1 = r1 ^ (~r2 & r3)
+		b2 = r2 ^ (~r3 & r4)
+		b3 = r3 ^ (~r4 & r0)
+		b4 = r4 ^ (~r0 & r1)
+		b5 = r5 ^ (~r6 & r7)
+		b6 = r6 ^ (~r7 & r8)
+		b7 = r7 ^ (~r8 & r9)
+		b8 = r8 ^ (~r9 & r5)
+		b9 = r9 ^ (~r5 & r6)
+		c0 = s0 ^ (~s1 & s2)
+		c1 = s1 ^ (~s2 & s3)
+		c2 = s2 ^ (~s3 & s4)
+		c3 = s3 ^ (~s4 & s0)
+		c4 = s4 ^ (~s0 & s1)
+		round = round + 1
+	ret a0 ^ a6 ^ b2 ^ b8 ^ c4 ^ a3 ^ b5
+
+# gcd: division by what is not known before.
+F b_gcd(m: *u8) -> u64 export "b_gcd":
+	let s: u64 = 0
+	let i: u64 = 1
+	while i < 700:
+		let j: u64 = 1
+		while j < 700:
+			let a = i * 1009 + 7
+			let b = j * 2003 + 11
+			while b != 0:
+				let t = a % b
+				a = b
+				b = t
+			s = s + a
+			j = j + 1
+		i = i + 1
+	ret s
+
+# records: whole records moved about.
+R Rec:
+	key: u64
+	a: u32
+	b: u32
+	c: f64
+	d: f64
+	name: [24]u8
+
+F b_records(m: *u8) -> u64 export "b_records":
+	let r = ptrcast(*Rec, m)
+	let n: i64 = 5000
+	let h: u64 = 0
+	let seed: u64 = 88172645463325252
+	let i: i64 = 0
+	while i < n:
+		let x = zero(Rec)
+		x.key = inline next(&seed) >> 40
+		x.a = cvt(u32, i)
+		x.b = cvt(u32, i * 3)
+		x.c = cvt(f64, i)
+		x.d = 0.5
+		x.name[cvt(usize, i % 24)] = 1
+		r[i] = x
+		i = i + 1
+	i = 1
+	while i < n:
+		let x = r[i]
+		let j = i
+		while j > 0 && r[j - 1].key > x.key:
+			r[j] = r[j - 1]
+			j = j - 1
+		r[j] = x
+		i = i + 1
+	i = 0
+	while i < n:
+		h = h * 31 + r[i].key + r[i].b + r[i].name[3]
+		i = i + 1
+	ret h
+
+# life: a cell and the eight around it.
+F b_life(m: *u8) -> u64 export "b_life":
+	let w: i64 = 512
+	let a = m
+	let b = offset(m, 262144)
+	let seed: u64 = 88172645463325252
+	let i: i64 = 0
+	while i < w * w:
+		a[i] = cvt(u8, (inline next(&seed) >> 30) & 1)
+		b[i] = 0
+		i = i + 1
+	let turn: i64 = 0
+	while turn < 10:
+		let y: i64 = 1
+		while y < w - 1:
+			let x: i64 = 1
+			while x < w - 1:
+				let p = offset(a, y * w + x)
+				let n = cvt(u32, p[-w - 1] + p[-w] + p[-w + 1] + p[-1] + p[1] + p[w - 1] + p[w] + p[w + 1])
+				b[y * w + x] = 0
+				if n == 3 || (n == 2 && *p != 0):
+					b[y * w + x] = 1
+				x = x + 1
+			y = y + 1
+		let t = a
+		a = b
+		b = t
+		turn = turn + 1
+	let s: u64 = 0
+	i = 0
+	while i < w * w:
+		s = s * 31 + a[i]
+		i = i + 1
+	ret s
+
+# tak: calls of three arguments that call again.
+F tak(x: i64, y: i64, z: i64) -> i64:
+	if y >= x:
+		ret z
+	ret tak(tak(x - 1, y, z), tak(y - 1, z, x), tak(z - 1, x, y))
+
+F b_tak(m: *u8) -> u64 export "b_tak":
+	ret cvt(u64, tak(22, 14, 6))
+
+# stencil: single precision over a plane.
+F b_stencil(m: *u8) -> u64 export "b_stencil":
+	let w: i64 = 512
+	let a = ptrcast(*f32, m)
+	let b = offset(a, w * w)
+	let i: i64 = 0
+	while i < w * w:
+		a[i] = cvt(f32, i * 7 % 97)
+		b[i] = a[i]
+		i = i + 1
+	let half: f32 = 0.5
+	let eighth: f32 = 0.125
+	let turn: i64 = 0
+	while turn < 12:
+		let y: i64 = 1
+		while y < w - 1:
+			let x: i64 = 1
+			while x < w - 1:
+				i = y * w + x
+				b[i] = a[i] * half + (a[i - 1] + a[i + 1] + a[i - w] + a[i + w]) * eighth
+				x = x + 1
+			y = y + 1
+		let t = a
+		a = b
+		b = t
+		turn = turn + 1
+	let s: f32 = 0.0
+	i = 0
+	while i < w * w:
+		s = s + a[i]
+		i = i + 1
+	ret cvt(u64, cvt(i64, s))

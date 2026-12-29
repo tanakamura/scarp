@@ -173,6 +173,28 @@ pub F vparse_integer(context: *VProgram, token: *Token, out: *I128) -> Err:
 # vconst_int evaluates an integer literal expression: integer literals and arithmetic, bitwise and
 # shift operations whose operands are all literals. ok is false when e is not such an expression.
 pub F vconst_int(fc: *VCheckContext, e: AstExpr, out: *I128, ok: *bool) -> Err:
+	# Of a long sum the first operand tells most often: each of its parts asks, and is not to walk all of the others.
+	let first = e
+	let deep = false
+	let down = true
+	while down:
+		down = false
+		match first:
+			case AstExpr::BINARY(bin):
+				if bin.op < OP_EQ:
+					first = bin.lhs
+					deep = true
+					down = true
+			else:
+				down = false
+	if deep:
+		let err = vconst_fold(fc, first, out, ok)
+		if !*ok:
+			ret err
+	ret vconst_fold(fc, e, out, ok)
+
+# vconst_fold is vconst_int, of all of e.
+pub F vconst_fold(fc: *VCheckContext, e: AstExpr, out: *I128, ok: *bool) -> Err:
 	let context = fc.program
 	*ok = false
 	match e:
@@ -213,7 +235,7 @@ pub F vconst_int(fc: *VCheckContext, e: AstExpr, out: *I128, ok: *bool) -> Err:
 				ret err_none()
 			let v = zero(I128)
 			let inner_ok = false
-			let err = vconst_int(fc, un.operand, &v, &inner_ok)
+			let err = vconst_fold(fc, un.operand, &v, &inner_ok)
 			if !inner_ok:
 				ret err
 			if un.op == UNOP_NEG:
@@ -230,10 +252,10 @@ pub F vconst_int(fc: *VCheckContext, e: AstExpr, out: *I128, ok: *bool) -> Err:
 			let r = zero(I128)
 			let lok = false
 			let rok = false
-			let err1 = vconst_int(fc, bin.lhs, &l, &lok)
+			let err1 = vconst_fold(fc, bin.lhs, &l, &lok)
 			if !lok:
 				ret err1
-			let err2 = vconst_int(fc, bin.rhs, &r, &rok)
+			let err2 = vconst_fold(fc, bin.rhs, &r, &rok)
 			if !rok:
 				ret err2
 			let v = zero(I128)

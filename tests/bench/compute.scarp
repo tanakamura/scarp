@@ -1,0 +1,532 @@
+unit compute
+
+F sqrt(x: f64) -> f64 intrinsic "sqrt"
+
+F next(s: *u64) -> u64 attr(inline):
+	let x = *s
+	x = x ^ (x << 13)
+	x = x ^ (x >> 7)
+	x = x ^ (x << 17)
+	*s = x
+	ret x
+
+F fib(n: i64) -> i64:
+	if n < 2:
+		ret n
+	ret fib(n - 1) + fib(n - 2)
+
+F b_fib(m: *u8) -> u64 export "b_fib":
+	ret cvt(u64, fib(35))
+
+F b_sieve(m: *u8) -> u64 export "b_sieve":
+	let n: i64 = 4000000
+	let i: i64 = 0
+	while i < n:
+		m[i] = 1
+		i = i + 1
+	i = 2
+	while i * i < n:
+		if m[i] != 0:
+			let k = i * i
+			while k < n:
+				m[k] = 0
+				k = k + i
+		i = i + 1
+	let count: u64 = 0
+	i = 2
+	while i < n:
+		count = count + m[i]
+		i = i + 1
+	ret count
+
+F b_matmul(m: *u8) -> u64 export "b_matmul":
+	let n: i64 = 240
+	let a = ptrcast(*f64, m)
+	let b = offset(a, n * n)
+	let c = offset(b, n * n)
+	let i: i64 = 0
+	while i < n * n:
+		a[i] = cvt(f64, i % 7) + 0.5
+		b[i] = cvt(f64, i % 11) - 3.0
+		c[i] = 0.0
+		i = i + 1
+	i = 0
+	while i < n:
+		let k: i64 = 0
+		while k < n:
+			let x = a[i * n + k]
+			let j: i64 = 0
+			while j < n:
+				c[i * n + j] = c[i * n + j] + x * b[k * n + j]
+				j = j + 1
+			k = k + 1
+		i = i + 1
+	let s: f64 = 0.0
+	i = 0
+	while i < n * n:
+		s = s + c[i]
+		i = i + 1
+	ret cvt(u64, cvt(i64, s))
+
+F b_dot(m: *u8) -> u64 export "b_dot":
+	let n: i64 = 240
+	let a = ptrcast(*f64, m)
+	let b = offset(a, n * n)
+	let i: i64 = 0
+	while i < n * n:
+		a[i] = cvt(f64, i % 7) + 0.5
+		b[i] = cvt(f64, i % 11) - 3.0
+		i = i + 1
+	let t: f64 = 0.0
+	i = 0
+	while i < n:
+		let j: i64 = 0
+		while j < n:
+			let s: f64 = 0.0
+			let k: i64 = 0
+			while k < n:
+				s = s + a[i * n + k] * b[k * n + j]
+				k = k + 1
+			t = t + s
+			j = j + 1
+		i = i + 1
+	ret cvt(u64, cvt(i64, t))
+
+R Body:
+	x: f64
+	y: f64
+	z: f64
+	vx: f64
+	vy: f64
+	vz: f64
+	mass: f64
+
+F b_nbody(m: *u8) -> u64 export "b_nbody":
+	let b = ptrcast(*Body, m)
+	let i: i64 = 0
+	while i < 5:
+		let f = cvt(f64, i)
+		b[i] = Body{x: f * 1.5, y: f * f * 0.3, z: 1.0 - f, vx: 0.01 * f, vy: 0.02, vz: 0.0 - 0.01 * f, mass: 1.0 / (f + 1.0)}
+		i = i + 1
+	let step: i64 = 0
+	while step < 400000:
+		i = 0
+		while i < 5:
+			let p = offset(b, i)
+			let j = i + 1
+			while j < 5:
+				let q = offset(b, j)
+				let dx = p.x - q.x
+				let dy = p.y - q.y
+				let dz = p.z - q.z
+				let d = dx * dx + dy * dy + dz * dz + 0.01
+				let g = 0.0001 / (d * sqrt(d))
+				p.vx = p.vx - dx * q.mass * g
+				p.vy = p.vy - dy * q.mass * g
+				p.vz = p.vz - dz * q.mass * g
+				q.vx = q.vx + dx * p.mass * g
+				q.vy = q.vy + dy * p.mass * g
+				q.vz = q.vz + dz * p.mass * g
+				j = j + 1
+			i = i + 1
+		i = 0
+		while i < 5:
+			let p = offset(b, i)
+			p.x = p.x + 0.0001 * p.vx
+			p.y = p.y + 0.0001 * p.vy
+			p.z = p.z + 0.0001 * p.vz
+			i = i + 1
+		step = step + 1
+	ret cvt(u64, cvt(i64, (b[0].x + b[1].y + b[2].z) * 1000000000.0))
+
+F sort(a: *i32, low: i64, high: i64):
+	while low < high:
+		let pivot = a[(low + high) / 2]
+		let i = low
+		let j = high
+		while i <= j:
+			while a[i] < pivot:
+				i = i + 1
+			while a[j] > pivot:
+				j = j - 1
+			if i <= j:
+				let t = a[i]
+				a[i] = a[j]
+				a[j] = t
+				i = i + 1
+				j = j - 1
+		if j - low < high - i:
+			sort(a, low, j)
+			low = i
+		else:
+			sort(a, i, high)
+			high = j
+	ret
+
+F b_qsort(m: *u8) -> u64 export "b_qsort":
+	let a = ptrcast(*i32, m)
+	let seed: u64 = 88172645463325252
+	let i: i64 = 0
+	while i < 500000:
+		a[i] = cvt(i32, inline next(&seed) >> 34)
+		i = i + 1
+	sort(a, 0, 499999)
+	let h: u64 = 0
+	i = 0
+	while i < 500000:
+		h = h * 31 + cvt(u64, a[i])
+		i = i + 1
+	ret h
+
+F b_hash(m: *u8) -> u64 export "b_hash":
+	let keys = ptrcast(*u64, m)
+	let vals = offset(keys, 65536)
+	let i: i64 = 0
+	while i < 65536:
+		keys[i] = 0
+		vals[i] = 0
+		i = i + 1
+	let seed: u64 = 88172645463325252
+	let sum: u64 = 0
+	i = 0
+	while i < 4000000:
+		let key = (inline next(&seed) >> 20 & 32767) + 1
+		let at = key * 11400714819323198485 >> 48
+		while keys[at] != key && keys[at] != 0:
+			at = (at + 1) & 65535
+		keys[at] = key
+		vals[at] = vals[at] + 1
+		sum = sum + vals[at]
+		i = i + 1
+	ret sum
+
+F b_crc(m: *u8) -> u64 export "b_crc":
+	let table = ptrcast(*u32, offset(m, 4194304))
+	let i: i64 = 0
+	while i < 256:
+		let c = cvt(u32, i)
+		let k: i64 = 0
+		while k < 8:
+			if (c & 1) != 0:
+				c = cvt(u32, 0xedb88320 ^ (c >> 1))
+			else:
+				c = cvt(u32, c >> 1)
+			k = k + 1
+		table[i] = c
+		i = i + 1
+	i = 0
+	while i < 4194304:
+		m[i] = cvt(u8, i * 7 >> 3)
+		i = i + 1
+	let r: u32 = 0xffffffff
+	i = 0
+	while i < 4194304:
+		r = cvt(u32, table[(r ^ m[i]) & 255] ^ (r >> 8))
+		i = i + 1
+	ret cvt(u64, r)
+
+F rotr(x: u32, n: u32) -> u32 attr(inline):
+	ret cvt(u32, x >> n | x << (32 - n))
+
+F b_sha(m: *u8) -> u64 export "b_sha":
+	let k = ptrcast(*u32, m)
+	let w = offset(k, 64)
+	let h = offset(w, 64)
+	let i: i64 = 0
+	while i < 64:
+		k[i] = cvt(u32, (cvt(u64, i) + 1) * 11400714819323198485 >> 32)
+		i = i + 1
+	i = 0
+	while i < 8:
+		h[i] = cvt(u32, i * 7919)
+		i = i + 1
+	let block: u32 = 0
+	while block < 60000:
+		i = 0
+		while i < 16:
+			w[i] = cvt(u32, block * 31 + cvt(u32, i))
+			i = i + 1
+		while i < 64:
+			let p = w[i - 15]
+			let q = w[i - 2]
+			let s0 = inline rotr(p, 7) ^ inline rotr(p, 18) ^ (p >> 3)
+			let s1 = inline rotr(q, 17) ^ inline rotr(q, 19) ^ (q >> 10)
+			w[i] = cvt(u32, w[i - 16] + s0 + w[i - 7] + s1)
+			i = i + 1
+		let a = h[0]
+		let b = h[1]
+		let c = h[2]
+		let d = h[3]
+		let e = h[4]
+		let f = h[5]
+		let g = h[6]
+		let z = h[7]
+		i = 0
+		while i < 64:
+			let s1 = inline rotr(e, 6) ^ inline rotr(e, 11) ^ inline rotr(e, 25)
+			let ch = (e & f) ^ (~e & g)
+			let t1 = cvt(u32, z + s1 + ch + k[i] + w[i])
+			let s0 = inline rotr(a, 2) ^ inline rotr(a, 13) ^ inline rotr(a, 22)
+			let maj = (a & b) ^ (a & c) ^ (b & c)
+			z = g
+			g = f
+			f = e
+			e = cvt(u32, d + t1)
+			d = c
+			c = b
+			b = a
+			a = cvt(u32, t1 + s0 + maj)
+			i = i + 1
+		h[0] = cvt(u32, h[0] + a)
+		h[1] = cvt(u32, h[1] + b)
+		h[2] = cvt(u32, h[2] + c)
+		h[3] = cvt(u32, h[3] + d)
+		h[4] = cvt(u32, h[4] + e)
+		h[5] = cvt(u32, h[5] + f)
+		h[6] = cvt(u32, h[6] + g)
+		h[7] = cvt(u32, h[7] + z)
+		block = cvt(u32, block + 1)
+	ret cvt(u64, h[0]) << 32 | h[7]
+
+F b_lexer(m: *u8) -> u64 export "b_lexer":
+	let text = "{\"name\": \"value one\", \"list\": [1, 23, 456.5, -7], \"flag\": true, \"none\": null}\n"
+	let n: i64 = 0
+	let i: i64 = 0
+	while n < 4000000:
+		i = 0
+		while i < cvt(i64, text.len):
+			m[n] = cvt(u8, *offset(text.data, i))
+			n = n + 1
+			i = i + 1
+	let strings: u64 = 0
+	let numbers: u64 = 0
+	let words: u64 = 0
+	let marks: u64 = 0
+	let value: u64 = 0
+	i = 0
+	while i < n:
+		let c = m[i]
+		if c == ' ' || c == '\n':
+			i = i + 1
+		elif c == '"':
+			i = i + 1
+			while m[i] != '"':
+				if m[i] == '\\':
+					i = i + 1
+				i = i + 1
+			i = i + 1
+			strings = strings + 1
+		elif c >= '0' && c <= '9' || c == '-':
+			i = i + 1
+			while m[i] >= '0' && m[i] <= '9' || m[i] == '.':
+				value = value * 10 + m[i]
+				i = i + 1
+			numbers = numbers + 1
+		elif c >= 'a' && c <= 'z':
+			while m[i] >= 'a' && m[i] <= 'z':
+				i = i + 1
+			words = words + 1
+		else:
+			marks = marks + 1
+			i = i + 1
+	ret strings * 1000003 + numbers * 10007 + words * 101 + marks + value
+
+R Node:
+	left: *Node
+	right: *Node
+	key: u64
+
+F depth_sum(n: *Node, depth: u64) -> u64:
+	if n == null:
+		ret 0
+	ret depth + depth_sum(n.left, depth + 1) + depth_sum(n.right, depth + 1)
+
+F b_tree(m: *u8) -> u64 export "b_tree":
+	let nodes = ptrcast(*Node, m)
+	let seed: u64 = 88172645463325252
+	let tree: *Node = null
+	let i: i64 = 0
+	while i < 60000:
+		let n = offset(nodes, i)
+		n.key = inline next(&seed)
+		n.left = null
+		n.right = null
+		let at = &tree
+		while *at != null:
+			if n.key < (*at).key:
+				at = &(*at).left
+			else:
+				at = &(*at).right
+		*at = n
+		i = i + 1
+	let s: u64 = 0
+	i = 0
+	while i < 10:
+		s = s + depth_sum(tree, cvt(u64, i + 1))
+		i = i + 1
+	ret s
+
+F b_mandel(m: *u8) -> u64 export "b_mandel":
+	let total: u64 = 0
+	let y: i64 = 0
+	while y < 200:
+		let x: i64 = 0
+		while x < 200:
+			let cr = cvt(f64, x) * 0.015 - 2.0
+			let ci = cvt(f64, y) * 0.015 - 1.5
+			let zr: f64 = 0.0
+			let zi: f64 = 0.0
+			let k: u64 = 0
+			while k < 1000 && zr * zr + zi * zi < 4.0:
+				let t = zr * zr - zi * zi + cr
+				zi = 2.0 * zr * zi + ci
+				zr = t
+				k = k + 1
+			total = total + k
+			x = x + 1
+		y = y + 1
+	ret total
+
+F b_sum(m: *u8) -> u64 export "b_sum":
+	let a = ptrcast(*i32, m)
+	let i: i64 = 0
+	while i < 100000:
+		a[i] = cvt(i32, i * 3 - 1000)
+		i = i + 1
+	let s: i64 = 0
+	let turn: i64 = 0
+	while turn < 300:
+		i = 0
+		while i < 100000:
+			s = s + (a[i] ^ turn)
+			i = i + 1
+		turn = turn + 1
+	ret cvt(u64, s)
+
+F b_collatz(m: *u8) -> u64 export "b_collatz":
+	let best: u64 = 0
+	let i: u64 = 1
+	while i < 300000:
+		let n = i
+		let steps: u64 = 0
+		while n != 1:
+			if n % 2 == 0:
+				n = n / 2
+			else:
+				n = 3 * n + 1
+			steps = steps + 1
+		if steps > best:
+			best = steps
+		i = i + 1
+	ret best
+
+F b_modpow(m: *u8) -> u64 export "b_modpow":
+	let sum: u64 = 0
+	let i: u64 = 1
+	while i < 100000:
+		let base = i
+		let e: u64 = 1000003
+		let r: u64 = 1
+		let p = 2147483647 - (i & 1023)
+		while e > 0:
+			if (e & 1) != 0:
+				r = r * base % p
+			base = base * base % p
+			e = e >> 1
+		sum = sum + r
+		i = i + 1
+	ret sum
+
+E Op:
+	PUSH
+	ADD
+	SUB
+	MUL
+	DUP
+	SWAP
+	LOOP
+	END
+
+F b_vm(m: *u8) -> u64 export "b_vm":
+	let code = ptrcast(*Op, m)
+	let stack = ptrcast(*u64, offset(m, 4096))
+	code[0] = Op::DUP
+	code[1] = Op::PUSH
+	code[2] = Op::ADD
+	code[3] = Op::SWAP
+	code[4] = Op::PUSH
+	code[5] = Op::MUL
+	code[6] = Op::SWAP
+	code[7] = Op::SUB
+	code[8] = Op::DUP
+	code[9] = Op::ADD
+	code[10] = Op::LOOP
+	code[11] = Op::END
+	let left: u64 = 4000000
+	let pc: i64 = 0
+	let sp: i64 = 1
+	stack[0] = 12345
+	while true:
+		let op = code[pc]
+		pc = pc + 1
+		match op:
+			case Op::PUSH:
+				stack[sp] = cvt(u64, pc)
+				sp = sp + 1
+			case Op::ADD:
+				sp = sp - 1
+				stack[sp - 1] = stack[sp - 1] + stack[sp]
+			case Op::SUB:
+				sp = sp - 1
+				stack[sp - 1] = stack[sp - 1] - stack[sp]
+			case Op::MUL:
+				sp = sp - 1
+				stack[sp - 1] = stack[sp - 1] * stack[sp]
+			case Op::DUP:
+				stack[sp] = stack[sp - 1]
+				sp = sp + 1
+			case Op::SWAP:
+				let t = stack[sp - 1]
+				stack[sp - 1] = stack[sp - 2]
+				stack[sp - 2] = t
+			case Op::LOOP:
+				left = left - 1
+				if left != 0:
+					pc = 0
+			case Op::END:
+				ret stack[sp - 1]
+
+F b_edit(m: *u8) -> u64 export "b_edit":
+	let n: i64 = 3000
+	let a = m
+	let b = offset(m, 4096)
+	let row = ptrcast(*u32, offset(m, 8192))
+	let seed: u64 = 88172645463325252
+	let i: i64 = 0
+	while i < n:
+		a[i] = cvt(u8, inline next(&seed) >> 20 & 3)
+		b[i] = cvt(u8, inline next(&seed) >> 20 & 3)
+		i = i + 1
+	i = 0
+	while i <= n:
+		row[i] = cvt(u32, i)
+		i = i + 1
+	i = 0
+	while i < n:
+		let before = row[0]
+		row[0] = cvt(u32, i + 1)
+		let j: i64 = 0
+		while j < n:
+			let up = row[j + 1]
+			let best = before
+			if a[i] != b[j]:
+				if up < best:
+					best = up
+				if row[j] < best:
+					best = row[j]
+				best = cvt(u32, best + 1)
+			row[j + 1] = best
+			before = up
+			j = j + 1
+		i = i + 1
+	ret cvt(u64, row[n])

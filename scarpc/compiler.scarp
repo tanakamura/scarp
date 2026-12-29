@@ -171,17 +171,28 @@ F diagnostic_context(mem: *Arena, d: *Diagnostic) -> Str:
 	let data = token.source.data
 	let line = position_line(data, token.offset)
 	let column = position_column(data, token.offset)
-	let lines = str_split(mem, data, "\n")
 	let out = buf_new(mem)
 	let n = inline imax(1, line - 2)
-	while n <= line && n <= lines.len:
+	# Where line n starts: only the lines shown are looked at, however long the source and many the diagnostics.
+	let start = inline imax(0, imin(token.offset, slen(data)))
+	let above = line - n
+	while start > 0 && (above > 0 || data[cvt(usize, start - 1)] != 10):
+		start = start - 1
+		if data[cvt(usize, start)] == 10:
+			above = above - 1
+	let text = str_empty()
+	while n <= line:
+		let end = str_index_byte(str_from(data, start), 10)
+		if end < 0:
+			end = slen(data) - start
+		text = str_sub(data, start, start + end)
+		start = imin(start + end + 1, slen(data))
 		buf_str(&out, pad_left(mem, itoa(mem, n), 6))
 		buf_str(&out, " | ")
-		buf_str(&out, lines.data[n - 1])
+		buf_str(&out, text)
 		buf_byte(&out, 10)
 		n = n + 1
-	if line <= lines.len:
-		let text = lines.data[line - 1]
+	if line > 0:
 		let take = imin(column - 1, slen(text))
 		let lead = buf_new(mem)
 		let k: isize = 0

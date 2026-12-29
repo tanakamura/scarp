@@ -1073,15 +1073,21 @@ pub F opt_cse_block(c: *Cse, b: *IrBlock):
 
 # Loop-invariant code motion.
 
-# Loop is a natural loop: its header and the blocks of its body (by block id, a set).
+# Loop is a natural loop: its header, its blocks in the order of f.blocks, and the innermost loop around it. Two loops
+# share no block or one is inside the other.
 pub R Loop:
 	header: *IrBlock
-	body: Vec[bool]
-	size: isize
+	blocks: Vec[*IrBlock]
+	parent: *Loop
 
+# opt_loops finds the loops of f, in the order of the first jumps back to their headers; the dominators are known.
 pub F opt_loops(f: *IrFunc) -> Vec[*Loop]:
 	let loops: Vec[*Loop] = vec_new(f.arena, cvt(isize, sizeof(*Loop)))
 	let k: isize = 0
+	while k < f.blocks.len:
+		f.blocks.data[k].loop = null
+		k = k + 1
+	k = 0
 	while k < f.blocks.len:
 		let b = f.blocks.data[k]
 		k = k + 1
@@ -1089,40 +1095,51 @@ pub F opt_loops(f: *IrFunc) -> Vec[*Loop]:
 		while s < b.succs.len:
 			let h = b.succs.data[s]
 			s = s + 1
-			if !ssa_dominates(h, b):
-				continue
-			let l: *Loop = null
-			let j: isize = 0
-			while j < loops.len:
-				if (loops.data[j]).header == h:
-					l = loops.data[j]
-				j = j + 1
-			if l == null:
-				l = ptrcast(*Loop, arena_alloc(f.arena, sizeof(Loop)))
+			if h.loop == null && ssa_dominates(h, b):
+				let l = ptrcast(*Loop, arena_alloc(f.arena, sizeof(Loop)))
 				l.header = h
-				l.body = vec_new(f.arena, cvt(isize, sizeof(bool)))
-				j = 0
-				while j < f.blocks.len:
-					let no = false
-					vec_push(&l.body, &no)
-					j = j + 1
-				l.body.data[h.id] = true
-				l.size = 1
+				l.blocks = vec_new(f.arena, cvt(isize, sizeof(*IrBlock)))
+				h.loop = l
 				vec_push(&loops, &l)
-			let stack: Vec[*IrBlock] = vec_new(f.arena, cvt(isize, sizeof(*IrBlock)))
-			vec_push(&stack, &b)
-			while stack.len > 0:
-				let x = stack.data[stack.len - 1]
-				stack.len = stack.len - 1
-				if l.body.data[x.id]:
-					continue
-				l.body.data[x.id] = true
-				l.size = l.size + 1
-				let p: isize = 0
-				while p < x.preds.len:
-					vec_push(&stack, &x.preds.data[p])
-					p = p + 1
+	# The inner loops first: a header comes after those of the loops around it.
+	k = f.blocks.len - 1
+	while k >= 0:
+		let h = f.blocks.data[k]
+		k = k - 1
+		if h.loop != null && h.loop.header == h:
+			opt_loop_body(f, h.loop)
+	k = 0
+	while k < f.blocks.len:
+		opt_add_to_loop(f.blocks.data[k].loop, f.blocks.data[k])
+		k = k + 1
 	ret loops
+
+# opt_loop_body finds what is right inside l: the blocks that reach its header again, and the loops, found before it.
+pub F opt_loop_body(f: *IrFunc, l: *Loop):
+	let stack: Vec[*IrBlock] = vec_new(f.arena, cvt(isize, sizeof(*IrBlock)))
+	let p: isize = 0
+	while p < l.header.preds.len:
+		if ssa_dominates(l.header, l.header.preds.data[p]):
+			vec_push(&stack, &l.header.preds.data[p])
+		p = p + 1
+	while stack.len > 0:
+		let x = stack.data[stack.len - 1]
+		stack.len = stack.len - 1
+		if x.loop == null:
+			x.loop = l
+		else:
+			let top = x.loop
+			while top.parent != null && top != l:
+				top = top.parent
+			if top == l:
+				continue
+			top.parent = l
+			x = top.header
+		p = 0
+		while p < x.preds.len:
+			vec_push(&stack, &x.preds.data[p])
+			p = p + 1
+	ret
 
 # opt_preheader is the one block outside l that enters its header, with one successor; it is made when there is
 # none. The header's phis take the values from outside through a phi of the new block.
@@ -1133,7 +1150,7 @@ pub F opt_preheader(f: *IrFunc, l: *Loop) -> *IrBlock:
 	while p < h.preds.len:
 		let pred = h.preds.data[p]
 		p = p + 1
-		if pred.id >= l.body.len || !l.body.data[pred.id]:
+		if !opt_in_loop(l, pred):
 			vec_push(&outside, &pred)
 	if outside.len == 0:
 		ret null
@@ -1157,7 +1174,7 @@ pub F opt_preheader(f: *IrFunc, l: *Loop) -> *IrBlock:
 		p = 0
 		while p < h.preds.len:
 			let pred = h.preds.data[p]
-			if pred.id < l.body.len && l.body.data[pred.id]:
+			if opt_in_loop(l, pred):
 				vec_push(&inside, &phi.args.data[p])
 			else:
 				vec_push(&np.args, &phi.args.data[p])
@@ -1169,7 +1186,7 @@ pub F opt_preheader(f: *IrFunc, l: *Loop) -> *IrBlock:
 	while p < h.preds.len:
 		let pred = h.preds.data[p]
 		p = p + 1
-		if pred.id < l.body.len && l.body.data[pred.id]:
+		if opt_in_loop(l, pred):
 			vec_push(&kept, &pred)
 		else:
 			let s: isize = 0
@@ -1195,7 +1212,7 @@ pub F opt_licm(f: *IrFunc) -> bool:
 	while i < loops.len:
 		let l = loops.data[i]
 		let t = i
-		while t > 0 && (loops.data[t - 1]).size > l.size:
+		while t > 0 && (loops.data[t - 1]).blocks.len > l.blocks.len:
 			loops.data[t] = loops.data[t - 1]
 			t = t - 1
 		loops.data[t] = l
@@ -1210,22 +1227,15 @@ pub F opt_licm(f: *IrFunc) -> bool:
 		if pre == null:
 			continue
 		if pre.id >= made:
-			# A new block: inside every other loop that holds the blocks that enter it.
-			let j: isize = 0
-			while j < loops.len:
-				let other = loops.data[j]
-				j = j + 1
-				if other != l && opt_in_loop(other, pre.preds.data[0]):
-					opt_add_to_loop(other, pre)
+			# A new block: inside the loops around l.
+			opt_add_to_loop(l.parent, pre)
 		let moved = true
 		while moved:
 			moved = false
 			let k: isize = 0
-			while k < f.blocks.len:
-				let b = f.blocks.data[k]
+			while k < l.blocks.len:
+				let b = l.blocks.data[k]
 				k = k + 1
-				if !opt_in_loop(l, b):
-					continue
 				let out: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
 				vec_reserve(&out, b.values.len)
 				let j: isize = 0
@@ -1249,13 +1259,18 @@ pub F opt_location(v: *IrValue) -> bool:
 	ret v.op == IR_CONST || v.op == IR_SLOT_ADDR || v.op == IR_SYM_ADDR
 
 pub F opt_in_loop(l: *Loop, b: *IrBlock) -> bool:
-	ret b.id < l.body.len && l.body.data[b.id]
+	let at = b.loop
+	while at != null && at != l:
+		at = at.parent
+	ret at != null
 
+# opt_add_to_loop puts b, the last of its blocks, in the loop l (or in none) and those around it.
 pub F opt_add_to_loop(l: *Loop, b: *IrBlock):
-	while l.body.len <= b.id:
-		let no = false
-		vec_push(&l.body, &no)
-	l.body.data[b.id] = true
+	b.loop = l
+	let at = l
+	while at != null:
+		vec_push(&at.blocks, &b)
+		at = at.parent
 	ret
 
 # opt_invariant reports a value whose operands are all made outside the loop (or are the same wherever they are made).

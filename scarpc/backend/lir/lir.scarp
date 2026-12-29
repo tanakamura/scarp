@@ -230,6 +230,15 @@ pub F lfunc_new_like(lf: *LFunc, r: isize) -> isize:
 
 # Bit sets over registers.
 
+# bits_renew makes v an empty set of up to n, in the memory it has when that is enough.
+pub F bits_renew(ar: *Arena, v: *Vec[u64], n: isize):
+	if v.data == null || v.cap < (n + 63) / 64:
+		*v = bits_new(ar, n)
+		ret
+	v.len = (n + 63) / 64
+	memset(ptrcast(*u8, v.data), 0, cvt(usize, v.len * 8))
+	ret
+
 pub F bits_new(ar: *Arena, n: isize) -> Vec[u64]:
 	let words = (n + 63) / 64
 	let v: Vec[u64] = vec_new(ar, cvt(isize, sizeof(u64)))
@@ -324,20 +333,27 @@ pub F lfunc_live(lf: *LFunc):
 		lf.live_valid = true
 	ret
 
+# The registers from which lfunc_liveness has an arena of its own for the sets it needs only while it runs.
+pub C LIVE_OWN: isize = 1000
+
 pub F lfunc_liveness(lf: *LFunc):
 	let n = lf.nregs
-	let gens: Vec[Vec[u64]] = vec_new(lf.arena, cvt(isize, sizeof(Vec[u64])))
-	let kills: Vec[Vec[u64]] = vec_new(lf.arena, cvt(isize, sizeof(Vec[u64])))
-	let defs: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
-	let uses: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	# What only this needs, of a large function: given back at the end.
+	let own = lf.arena
+	if n >= LIVE_OWN:
+		own = arena_new(MEM_TASK)
+	let gens: Vec[Vec[u64]] = vec_new(own, cvt(isize, sizeof(Vec[u64])))
+	let kills: Vec[Vec[u64]] = vec_new(own, cvt(isize, sizeof(Vec[u64])))
+	let defs: Vec[isize] = vec_new(own, cvt(isize, sizeof(isize)))
+	let uses: Vec[isize] = vec_new(own, cvt(isize, sizeof(isize)))
 	let bi: isize = 0
 	while bi < lf.blocks.len:
 		let b = lf.blocks.data[bi]
 		bi = bi + 1
-		b.live_in = bits_new(lf.arena, n)
-		b.live_out = bits_new(lf.arena, n)
-		let gen = bits_new(lf.arena, n)
-		let kill = bits_new(lf.arena, n)
+		bits_renew(lf.arena, &b.live_in, n)
+		bits_renew(lf.arena, &b.live_out, n)
+		let gen = bits_new(own, n)
+		let kill = bits_new(own, n)
 		let k: isize = 0
 		while k < b.insts.len:
 			lir_effects(lf, b.insts.data[k], &defs, &uses)
@@ -354,7 +370,7 @@ pub F lfunc_liveness(lf: *LFunc):
 				d = d + 1
 		vec_push(&gens, &gen)
 		vec_push(&kills, &kill)
-	let tmp = bits_new(lf.arena, n)
+	let tmp = bits_new(own, n)
 	let changed = true
 	while changed:
 		changed = false
@@ -386,4 +402,6 @@ pub F lfunc_liveness(lf: *LFunc):
 				bits_copy(&b.live_in, &tmp)
 				changed = true
 			i = i - 1
+	if own != lf.arena:
+		arena_free(own)
 	ret

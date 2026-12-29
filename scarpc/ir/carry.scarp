@@ -7,10 +7,13 @@ unit
 pub F opt_carry(f: *IrFunc) -> bool:
 	ssa_dominators(f)
 	let loops = opt_loops(f)
+	if loops.len == 0:
+		ret false
 	let changed = false
 	let i: isize = 0
+	let work = iv_work_new(f)
 	while i < loops.len:
-		changed = carry_loop(f, loops.data[i]) || changed
+		changed = carry_loop(f, loops.data[i], work) || changed
 		i = i + 1
 	if changed:
 		ssa_copy_prop(f)
@@ -22,21 +25,20 @@ pub F carry_writes(v: *IrValue) -> bool:
 	ret (op == IR_STORE || op == IR_CALL || op == IR_CALL_RESULT || op == IR_MEMCPY || op == IR_MEMZERO || op == IR_FENCE || op == IR_FCONV ||
 		op == IR_MMIO_READ || op == IR_MMIO_WRITE || (op == IR_INSN && v.aux2 != 0))
 
-pub F carry_loop(f: *IrFunc, l: *Loop) -> bool:
+pub F carry_loop(f: *IrFunc, l: *Loop, work: *IvWork) -> bool:
 	let il = zero(IvLoop)
 	il.f = f
 	il.l = l
+	il.work = work
 	if !iv_loop(&il):
 		ret false
 	# The only write of the loop, made on every turn.
 	let store: *IrValue = null
 	let loads: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
 	let k: isize = 0
-	while k < f.blocks.len:
-		let b = f.blocks.data[k]
+	while k < l.blocks.len:
+		let b = l.blocks.data[k]
 		k = k + 1
-		if !opt_in_loop(l, b):
-			continue
 		let i: isize = 0
 		while i < b.values.len:
 			let v = b.values.data[i]

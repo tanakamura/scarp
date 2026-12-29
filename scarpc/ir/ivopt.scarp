@@ -17,6 +17,7 @@ pub R Form:
 	mul: bool
 
 # IvLoop is a loop whose header has two predecessors, pre from outside and the latch, at the indices pre_at and latch_at.
+# turn is the number of the loop in work, from 1; the values numbered below known were made before it.
 pub R IvLoop:
 	f: *IrFunc
 	l: *Loop
@@ -27,9 +28,73 @@ pub R IvLoop:
 	ivs: Vec[*IrValue]
 	inits: Vec[*IrValue]
 	steps: Vec[i64]
+	work: *IvWork
+	turn: isize
+	known: isize
+
+# IvWork is what a pass keeps by value for the loop it is at: an entry of another loop has another number.
+# uses is how many uses each value has; inside, how many of them are in the loop (when counted is its number); ends, whether
+# one of those is a branch or a value that is no affine operation of the induction variable.
+pub R IvWork:
+	turn: isize
 	memo: Vec[*Form]
-	done: Vec[bool]
-	visiting: Vec[bool]
+	done: Vec[isize]
+	visiting: Vec[isize]
+	uses: Vec[isize]
+	counted: Vec[isize]
+	inside: Vec[isize]
+	ends: Vec[isize]
+
+pub F iv_work_new(f: *IrFunc) -> *IvWork:
+	let w = ptrcast(*IvWork, arena_alloc(f.arena, sizeof(IvWork)))
+	w.memo = vec_new(f.arena, cvt(isize, sizeof(*Form)))
+	w.done = vec_new(f.arena, cvt(isize, sizeof(isize)))
+	w.visiting = vec_new(f.arena, cvt(isize, sizeof(isize)))
+	w.uses = vec_new(f.arena, cvt(isize, sizeof(isize)))
+	w.counted = vec_new(f.arena, cvt(isize, sizeof(isize)))
+	w.inside = vec_new(f.arena, cvt(isize, sizeof(isize)))
+	w.ends = vec_new(f.arena, cvt(isize, sizeof(isize)))
+	iv_work_grow(f, w)
+	ret w
+
+# iv_work_grow makes room for the values made since.
+pub F iv_work_grow(f: *IrFunc, w: *IvWork):
+	iv_grow(&w.memo, f.next_id)
+	iv_grow(&w.done, f.next_id)
+	iv_grow(&w.visiting, f.next_id)
+	iv_grow(&w.uses, f.next_id)
+	iv_grow(&w.counted, f.next_id)
+	iv_grow(&w.inside, f.next_id)
+	iv_grow(&w.ends, f.next_id)
+	ret
+
+# iv_grow makes v n long: the arena's memory comes zeroed.
+pub F iv_grow[T](v: *Vec[T], n: isize):
+	if n > v.cap:
+		vec_reserve(v, inline imax(n, v.cap + v.cap / 2))
+	v.len = n
+	ret
+
+# iv_count_uses adds by to the number of uses of each value that the block b uses.
+pub F iv_count_uses(w: *IvWork, b: *IrBlock, by: isize):
+	let i: isize = 0
+	while i < b.values.len:
+		let v = b.values.data[i]
+		i = i + 1
+		let a: isize = 0
+		while a < v.args.len:
+			let n = &w.uses.data[inline ir_arg(v, a).id]
+			*n = *n + by
+			a = a + 1
+	if b.control != null:
+		let n = &w.uses.data[b.control.id]
+		*n = *n + by
+	i = 0
+	while i < b.rets.len:
+		let n = &w.uses.data[(b.rets.data[i]).id]
+		*n = *n + by
+		i = i + 1
+	ret
 
 pub F iv_form_new(f: *IrFunc) -> *Form:
 	let a = ptrcast(*Form, arena_alloc(f.arena, sizeof(Form)))
@@ -100,11 +165,14 @@ pub F iv_index(il: *IvLoop, v: *IrValue) -> isize:
 
 # iv_form is v's affine form in the loop, or null.
 pub F iv_form(il: *IvLoop, v: *IrValue) -> *Form:
-	if v.id < il.done.len && il.done.data[v.id]:
-		ret il.memo.data[v.id]
-	if v.id >= il.done.len || il.visiting.data[v.id]:
+	let w = il.work
+	if v.id >= il.known:
 		ret null
-	il.visiting.data[v.id] = true
+	if w.done.data[v.id] == il.turn:
+		ret w.memo.data[v.id]
+	if w.visiting.data[v.id] == il.turn:
+		ret null
+	w.visiting.data[v.id] = il.turn
 	let f = il.f
 	let r: *Form = null
 	let wide = !ik_float(v.kind) && ik_width(v.kind) == 8
@@ -136,9 +204,8 @@ pub F iv_form(il: *IvLoop, v: *IrValue) -> *Form:
 	elif v.op == IR_SHL && inline ir_arg(v, 1).op == IR_CONST && inline ir_arg(v, 1).aux >= 0 && inline ir_arg(v, 1).aux < 63:
 		let c = inline ir_arg(v, 1).aux
 		r = iv_scale(f, iv_form(il, inline ir_arg(v, 0)), cvt(i64, cvt(u64, 1) << cvt(u64, c)), c > 3)
-	il.visiting.data[v.id] = false
-	il.done.data[v.id] = true
-	il.memo.data[v.id] = r
+	w.done.data[v.id] = il.turn
+	w.memo.data[v.id] = r
 	ret r
 
 pub F iv_affine_op(v: *IrValue) -> bool:
@@ -147,10 +214,17 @@ pub F iv_affine_op(v: *IrValue) -> bool:
 pub F opt_ivopt(f: *IrFunc) -> bool:
 	ssa_dominators(f)
 	let loops = opt_loops(f)
+	if loops.len == 0:
+		ret false
 	let changed = false
 	let i: isize = 0
+	let work = iv_work_new(f)
+	while i < f.blocks.len:
+		iv_count_uses(work, f.blocks.data[i], 1)
+		i = i + 1
+	i = 0
 	while i < loops.len:
-		if iv_reduce(f, loops.data[i]):
+		if iv_reduce(f, loops.data[i], work):
 			changed = true
 		i = i + 1
 	if changed:
@@ -203,9 +277,10 @@ pub F iv_loop(il: *IvLoop) -> bool:
 			vec_push(&il.steps, &step)
 	if il.ivs.len == 0:
 		ret false
-	il.memo = vec_make_zero(f.arena, cvt(isize, sizeof(*Form)), f.next_id)
-	il.done = vec_make_zero(f.arena, cvt(isize, sizeof(bool)), f.next_id)
-	il.visiting = vec_make_zero(f.arena, cvt(isize, sizeof(bool)), f.next_id)
+	iv_work_grow(f, il.work)
+	il.known = f.next_id
+	il.work.turn = il.work.turn + 1
+	il.turn = il.work.turn
 	ret true
 
 # iv_phi is a new phi, the first of the block h, its arguments not set yet.
@@ -228,67 +303,44 @@ pub F iv_phi(f: *IrFunc, h: *IrBlock, kind: isize) -> *IrValue:
 	ret phi
 
 # iv_reduce reduces the affine values of loop l; it reports a change.
-pub F iv_reduce(f: *IrFunc, l: *Loop) -> bool:
+pub F iv_reduce(f: *IrFunc, l: *Loop, w: *IvWork) -> bool:
 	let h = l.header
-	let n = f.next_id
 	let il = zero(IvLoop)
 	il.f = f
 	il.l = l
+	il.work = w
 	if !iv_loop(&il):
 		ret false
 	let pre = il.pre
 	let latch = il.latch
 	let k: isize = 0
-	# Who uses each value: inside the loop, by a value that is no affine operation of the induction variable (or by
-	# a branch); outside the loop at all.
-	let ends: Vec[bool] = vec_new(f.arena, cvt(isize, sizeof(bool)))
-	let outside: Vec[bool] = vec_new(f.arena, cvt(isize, sizeof(bool)))
-	k = 0
-	while k < n:
-		let no = false
-		vec_push(&ends, &no)
-		vec_push(&outside, &no)
-		k = k + 1
 	let body: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
 	let bi: isize = 0
-	while bi < f.blocks.len:
-		let b = f.blocks.data[bi]
+	while bi < l.blocks.len:
+		let b = l.blocks.data[bi]
 		bi = bi + 1
-		let inside = opt_in_loop(l, b)
 		let vi: isize = 0
 		while vi < b.values.len:
 			let v = b.values.data[vi]
 			vi = vi + 1
-			if inside:
-				vec_push(&body, &v)
+			vec_push(&body, &v)
 			let a: isize = 0
 			while a < v.args.len:
 				let x = inline ir_arg(v, a)
 				a = a + 1
-				if x.id >= n:
-					continue
-				if !inside:
-					outside.data[x.id] = true
-				elif !iv_affine_op(v) || iv_form(&il, v) == null || (iv_form(&il, v)).iv == null:
-					ends.data[x.id] = true
-		if b.control != null && b.control.id < n:
-			ends.data[b.control.id] = true
-			if !inside:
-				outside.data[b.control.id] = true
-		let r: isize = 0
-		while r < b.rets.len:
-			let rv = b.rets.data[r]
-			r = r + 1
-			if rv.id < n:
-				ends.data[rv.id] = true
-				outside.data[rv.id] = true
+				iv_used_inside(&il, x)
+				if !iv_affine_op(v) || iv_form(&il, v) == null || (iv_form(&il, v)).iv == null:
+					w.ends.data[x.id] = il.turn
+		if b.control != null:
+			iv_used_inside(&il, b.control)
+			w.ends.data[b.control.id] = il.turn
 	# The roots: the largest affine values that are worth a register of their own.
 	let roots: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
 	k = 0
 	while k < body.len && roots.len < 8:
 		let v = body.data[k]
 		k = k + 1
-		if !iv_affine_op(v) || v.id >= n || outside.data[v.id] || !ends.data[v.id]:
+		if !iv_affine_op(v) || w.uses.data[v.id] != w.inside.data[v.id] || w.ends.data[v.id] != il.turn:
 			continue
 		let a = iv_form(&il, v)
 		if a == null || a.iv == null || a.scale == 0 || a.terms.len > 3 || !(a.mul || a.ops >= 3):
@@ -296,6 +348,7 @@ pub F iv_reduce(f: *IrFunc, l: *Loop) -> bool:
 		vec_push(&roots, &v)
 	if roots.len == 0:
 		ret false
+	iv_count_loop(&il, -1)
 	let made: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
 	k = 0
 	while k < roots.len:
@@ -344,7 +397,27 @@ pub F iv_reduce(f: *IrFunc, l: *Loop) -> bool:
 		phi.args.data[il.latch_at] = next
 		opt_copy(v, phi)
 		vec_push(&made, &phi)
+	iv_work_grow(f, w)
+	iv_count_loop(&il, 1)
 	ret true
+
+# iv_used_inside counts a use of x inside the loop.
+pub F iv_used_inside(il: *IvLoop, x: *IrValue):
+	let w = il.work
+	if w.counted.data[x.id] != il.turn:
+		w.counted.data[x.id] = il.turn
+		w.inside.data[x.id] = 0
+	w.inside.data[x.id] = w.inside.data[x.id] + 1
+	ret
+
+# iv_count_loop adds by to the uses the loop and the block before it make: all that iv_reduce changes.
+pub F iv_count_loop(il: *IvLoop, by: isize):
+	iv_count_uses(il.work, il.pre, by)
+	let i: isize = 0
+	while i < il.l.blocks.len:
+		iv_count_uses(il.work, il.l.blocks.data[i], by)
+		i = i + 1
+	ret
 
 pub F iv_same_shape(a: *Form, b: *Form) -> bool:
 	if a.iv != b.iv || a.scale != b.scale || a.terms.len != b.terms.len:

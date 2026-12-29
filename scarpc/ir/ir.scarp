@@ -260,6 +260,7 @@ pub R IrBlock:
 	ctx: isize
 	seen: bool
 	unlikely: bool
+	loop: *Loop
 	rpo: isize
 	idom: *IrBlock
 	kids: Vec[*IrBlock]

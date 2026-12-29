@@ -14,12 +14,15 @@ use super::super::base::Str
 use super::super::base::Table
 use super::super::base::Vec
 use super::super::base::arena_alloc
+use super::super::base::arena_free
+use super::super::base::arena_new
 use super::super::base::clock_ns
 use super::super::base::fatal
 use super::super::base::imax
 use super::super::base::imin
 use super::super::base::mem_give
 use super::super::base::mem_take
+use super::super::base::memset
 use super::super::base::read
 use super::super::base::tab_get_of
 use super::super::base::tab_put_of

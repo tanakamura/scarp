@@ -20,8 +20,13 @@ pub R RaMove:
 	src: isize
 	state: isize
 
+# The registers from which an allocator has an arena of its own, given back after each round: the graph of a large
+# function is large, and each round of spills makes one more.
+pub C RA_OWN: isize = 1000
+
 pub R Allocator:
 	lf: *LFunc
+	arena: *Arena
 	class: isize
 	k: isize
 	colors: Vec[isize]
@@ -43,6 +48,7 @@ pub R Allocator:
 	spilled: Vec[isize]
 	stamp: Vec[isize]
 	gen: isize
+	near: Vec[isize]
 	move_wl: Vec[*RaMove]
 
 pub F ra_at(v: *Vec[isize], i: isize) -> isize attr(inline):
@@ -115,14 +121,14 @@ pub F ra_build(a: *Allocator):
 	let t = clock_ns()
 	lfunc_live(lf)
 	t = span_mark(lf.ir.program, "ra.liveness", t)
-	let live = bits_new(a.lf.arena, lf.nregs)
-	let defs: Vec[isize] = vec_new(a.lf.arena, cvt(isize, sizeof(isize)))
-	let uses: Vec[isize] = vec_new(a.lf.arena, cvt(isize, sizeof(isize)))
-	let cd: Vec[isize] = vec_new(a.lf.arena, cvt(isize, sizeof(isize)))
-	let cu: Vec[isize] = vec_new(a.lf.arena, cvt(isize, sizeof(isize)))
+	let live = bits_new(a.arena, lf.nregs)
+	let defs: Vec[isize] = vec_new(a.arena, cvt(isize, sizeof(isize)))
+	let uses: Vec[isize] = vec_new(a.arena, cvt(isize, sizeof(isize)))
+	let cd: Vec[isize] = vec_new(a.arena, cvt(isize, sizeof(isize)))
+	let cu: Vec[isize] = vec_new(a.arena, cvt(isize, sizeof(isize)))
 	let weights = ra_block_weights(lf)
 	# The registers of the class: only they are live here (the defs and uses below are of the class too).
-	let mask = bits_new(a.lf.arena, lf.nregs)
+	let mask = bits_new(a.arena, lf.nregs)
 	let r0: isize = 0
 	while r0 < lf.nregs:
 		if ra_in_class(a, r0):
@@ -166,7 +172,7 @@ pub F ra_build(a: *Allocator):
 				k = k + 1
 			if inst.move && cd.len == 1 && cu.len == 1 && cd.data[0] != cu.data[0]:
 				inline bits_clear(&live, cu.data[0])
-				let m = ptrcast(*RaMove, arena_alloc(a.lf.arena, sizeof(RaMove)))
+				let m = ptrcast(*RaMove, arena_alloc(a.arena, sizeof(RaMove)))
 				m.dst = cd.data[0]
 				m.src = cu.data[0]
 				vec_push(&a.moves, &m)
@@ -258,6 +264,12 @@ pub F ra_alias(a: *Allocator, n: isize) -> isize:
 	let x = n
 	while inline ra_at(&a.state, x) == RS_COALESCED:
 		x = inline ra_at(&a.alias, x)
+	# What was passed on the way leads there at once from now on.
+	let y = n
+	while y != x:
+		let next = inline ra_at(&a.alias, y)
+		inline ra_set(&a.alias, y, x)
+		y = next
 	ret x
 
 pub F ra_add_work(a: *Allocator, u: isize):
@@ -311,13 +323,14 @@ pub F ra_combine(a: *Allocator, u: isize, v: isize):
 		i = i + 1
 	ra_enable_moves(a, v)
 	a.cost.data[u] = a.cost.data[u] + a.cost.data[v]
-	let adjs: Vec[isize] = vec_new(a.lf.arena, cvt(isize, sizeof(isize)))
+	let adjs = &a.near
+	adjs.len = 0
 	let adj = offset(a.adj_list, v)
 	i = 0
 	while i < adj.len:
 		let x = adj.data[i]
 		if inline ra_active(a, x):
-			inline vec_push_isize(&adjs, x)
+			inline vec_push_isize(adjs, x)
 		i = i + 1
 	i = 0
 	while i < adjs.len:
@@ -330,6 +343,12 @@ pub F ra_combine(a: *Allocator, u: isize, v: isize):
 		inline ra_set(&a.state, u, RS_SPILL)
 		inline vec_push_isize(&a.spill_wl, u)
 	ret
+
+# How much longer the lists of one register are than another's before the other joins it, whichever way the move goes.
+pub C RA_LONG: isize = 256
+
+pub F ra_lists(a: *Allocator, r: isize) -> isize:
+	ret offset(a.adj_list, r).len + offset(a.move_list, r).len
 
 pub F ra_coalesce(a: *Allocator) -> bool:
 	let m: *RaMove = null
@@ -346,6 +365,10 @@ pub F ra_coalesce(a: *Allocator) -> bool:
 	let u = x
 	let v = y
 	if inline ra_pre(y):
+		u = y
+		v = x
+	elif !inline ra_pre(x) && ra_lists(a, y) > ra_lists(a, x) + RA_LONG:
+		# What v has is copied to u: not the long lists of one that joins many others, again for each.
 		u = y
 		v = x
 	if u == v:
@@ -398,27 +421,31 @@ pub F ra_freeze_moves(a: *Allocator, u: isize):
 pub F ra_new(lf: *LFunc, class: isize, colors: Vec[isize]) -> *Allocator:
 	let a = ptrcast(*Allocator, arena_alloc(lf.arena, sizeof(Allocator)))
 	a.lf = lf
+	a.arena = lf.arena
+	if lf.nregs >= RA_OWN:
+		a.arena = arena_new(MEM_TASK)
 	a.class = class
 	a.colors = colors
 	a.k = colors.len
 	a.n = lf.nregs
 	a.adj_bytes = cvt(usize, (a.n * a.n + 63) / 64) * 8
 	a.adj = ptrcast(*u64, mem_take(MEM_TASK, a.adj_bytes))
-	a.adj_list = ptrcast(*Vec[isize], arena_alloc(lf.arena, cvt(usize, a.n) * sizeof(Vec[isize])))
-	a.move_list = ptrcast(*Vec[*RaMove], arena_alloc(lf.arena, cvt(usize, a.n) * sizeof(Vec[*RaMove])))
-	a.degree = vec_new(lf.arena, cvt(isize, sizeof(isize)))
-	a.alias = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	a.adj_list = ptrcast(*Vec[isize], arena_alloc(a.arena, cvt(usize, a.n) * sizeof(Vec[isize])))
+	a.move_list = ptrcast(*Vec[*RaMove], arena_alloc(a.arena, cvt(usize, a.n) * sizeof(Vec[*RaMove])))
+	a.degree = vec_new(a.arena, cvt(isize, sizeof(isize)))
+	a.alias = vec_new(a.arena, cvt(isize, sizeof(isize)))
 	a.color = vec_new(lf.arena, cvt(isize, sizeof(isize)))
-	a.state = vec_new(lf.arena, cvt(isize, sizeof(isize)))
-	a.cost = vec_new(lf.arena, cvt(isize, sizeof(i64)))
-	a.stamp = vec_new(lf.arena, cvt(isize, sizeof(isize)))
-	a.moves = vec_new(lf.arena, cvt(isize, sizeof(*RaMove)))
-	a.move_wl = vec_new(lf.arena, cvt(isize, sizeof(*RaMove)))
-	a.simplify = vec_new(lf.arena, cvt(isize, sizeof(isize)))
-	a.freeze = vec_new(lf.arena, cvt(isize, sizeof(isize)))
-	a.spill_wl = vec_new(lf.arena, cvt(isize, sizeof(isize)))
-	a.select = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	a.state = vec_new(a.arena, cvt(isize, sizeof(isize)))
+	a.cost = vec_new(a.arena, cvt(isize, sizeof(i64)))
+	a.stamp = vec_new(a.arena, cvt(isize, sizeof(isize)))
+	a.moves = vec_new(a.arena, cvt(isize, sizeof(*RaMove)))
+	a.move_wl = vec_new(a.arena, cvt(isize, sizeof(*RaMove)))
+	a.simplify = vec_new(a.arena, cvt(isize, sizeof(isize)))
+	a.freeze = vec_new(a.arena, cvt(isize, sizeof(isize)))
+	a.spill_wl = vec_new(a.arena, cvt(isize, sizeof(isize)))
+	a.select = vec_new(a.arena, cvt(isize, sizeof(isize)))
 	a.spilled = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	a.near = vec_new(a.arena, cvt(isize, sizeof(isize)))
 	vec_reserve(&a.degree, a.n)
 	vec_reserve(&a.alias, a.n)
 	vec_reserve(&a.color, a.n)
@@ -427,8 +454,8 @@ pub F ra_new(lf: *LFunc, class: isize, colors: Vec[isize]) -> *Allocator:
 	vec_reserve(&a.stamp, a.n)
 	let r: isize = 0
 	while r < a.n:
-		*offset(a.adj_list, r) = vec_new(lf.arena, cvt(isize, sizeof(isize)))
-		*offset(a.move_list, r) = vec_new(lf.arena, cvt(isize, sizeof(*RaMove)))
+		*offset(a.adj_list, r) = vec_new(a.arena, cvt(isize, sizeof(isize)))
+		*offset(a.move_list, r) = vec_new(a.arena, cvt(isize, sizeof(*RaMove)))
 		inline vec_push_isize(&a.degree, 0)
 		inline vec_push_isize(&a.alias, 0)
 		let zero_cost: i64 = 0
@@ -934,10 +961,13 @@ pub F ra_apply(lf: *LFunc, color: *Vec[isize]):
 		b.insts = out
 	ret
 
-# ra_free returns the interference matrix, the largest part of an allocator (the colors stay).
+# ra_free returns the interference matrix and, of a large function, the rest of the graph (the colors stay).
 pub F ra_free(a: *Allocator):
 	mem_give(MEM_TASK, ptrcast(*u8, a.adj), a.adj_bytes)
 	a.adj = null
+	if a.arena != a.lf.arena:
+		arena_free(a.arena)
+	a.arena = null
 	ret
 
 # lfunc_allocate gives every virtual register a physical one.

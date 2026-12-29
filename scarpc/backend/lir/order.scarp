@@ -69,6 +69,21 @@ pub F em_sink_exits(lf: *LFunc, order: *Vec[*LBlock]):
 # jump is then left out, and the head's test is the jump back. One branch a turn instead of two, for one jump into
 # the loop; no code is copied.
 pub F em_rotate_loops(lf: *LFunc, order: *Vec[*LBlock]):
+	# Where each block is in order; the blocks that end in a jump of their own to a block, as a list through next.
+	let at: Vec[isize] = vec_make_zero(lf.arena, cvt(isize, sizeof(isize)), lf.blocks.len)
+	let first: Vec[*LBlock] = vec_make_zero(lf.arena, cvt(isize, sizeof(*LBlock)), lf.blocks.len)
+	let next: Vec[*LBlock] = vec_make_zero(lf.arena, cvt(isize, sizeof(*LBlock)), lf.blocks.len)
+	let l: isize = 0
+	while l < order.len:
+		let b = order.data[l]
+		at.data[b.id] = l
+		l = l + 1
+		let m = b.insts.len
+		if (m >= 1 && (b.insts.data[m - 1]).op == lf.machine.jump && (b.insts.data[m - 1]).a.k == LO_BLOCK &&
+				(m < 2 || lir_inverse(lf, (b.insts.data[m - 2]).op) < 0)):
+			let to = em_forward(lf, (b.insts.data[m - 1]).a.blk)
+			next.data[b.id] = first.data[to.id]
+			first.data[to.id] = b
 	let h: isize = 1
 	while h < order.len:
 		let head = order.data[h]
@@ -76,16 +91,11 @@ pub F em_rotate_loops(lf: *LFunc, order: *Vec[*LBlock]):
 		let n = head.insts.len
 		if (n >= 2 && (head.insts.data[n - 1]).op == lf.machine.jump && (head.insts.data[n - 1]).a.k == LO_BLOCK &&
 				lir_inverse(lf, (head.insts.data[n - 2]).op) >= 0 && (head.insts.data[n - 2]).a.k == LO_BLOCK):
-			let l = h + 1
-			while l < order.len:
-				let b = order.data[l]
-				let m = b.insts.len
-				if m >= 1:
-					let last = b.insts.data[m - 1]
-					if (last.op == lf.machine.jump && last.a.k == LO_BLOCK && em_forward(lf, last.a.blk) == head &&
-							(m < 2 || lir_inverse(lf, (b.insts.data[m - 2]).op) < 0)):
-						latch = l
-				l = l + 1
+			let b = first.data[head.id]
+			while b != null:
+				if at.data[b.id] > h && at.data[b.id] > latch:
+					latch = at.data[b.id]
+				b = next.data[b.id]
 		if latch < 0:
 			h = h + 1
 			continue
@@ -93,8 +103,10 @@ pub F em_rotate_loops(lf: *LFunc, order: *Vec[*LBlock]):
 		let k = h
 		while k < latch:
 			order.data[k] = order.data[k + 1]
+			at.data[(order.data[k]).id] = k
 			k = k + 1
 		order.data[latch] = head
+		at.data[head.id] = latch
 	ret
 
 # The most instructions of a test that is copied, its two jumps among them.

@@ -53,6 +53,7 @@ use super::base::itoa
 use super::base::mutex_init_recursive
 use super::base::mutex_lock
 use super::base::mutex_unlock
+use super::base::read
 use super::base::read_file
 use super::base::realpath
 use super::base::slen
@@ -192,6 +193,7 @@ use super::ast::Variant
 use super::ast::ast_type_is_nil
 use super::ast::attr_find
 use super::ast::decl_pub
+use super::ast::decl_token
 use super::ast::element_width
 use super::ast::expr_token
 use super::ast::is_static_if_decl
