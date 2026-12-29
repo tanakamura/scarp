@@ -6,7 +6,7 @@ source parser
 source printer
 
 use super::base::{
-	Arena, Err, MEM_TASK, Str, Vec, arena_alloc, buf_byte, buf_hex, buf_new, buf_str, buf_text, errDiagnostic, err_none,
+	Arena, Err, MEM_TASK, Str, Vec, arena_alloc, buf_byte, buf_hex, buf_new, buf_str, buf_text, err_none,
 	fatal, heap_vec_new, hex, imax, imin, itoa, mem_give, mem_take, read, slen, str_cat, str_cat3, str_count, str_empty,
 	str_eq, str_from, str_has_prefix, str_index, str_index_byte, str_join, str_last_index_byte, str_split, str_sub,
 	str_trim_prefix, str_trim_space, str_trim_suffix, utf8_value, utf8_width, vec_free, vec_new, vec_push,

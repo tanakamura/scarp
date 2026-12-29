@@ -1,9 +1,7 @@
 unit
 
 # Port of bootstrap/go/query/query_debug.go: debug requests of scarpc debug (docs/user_guide/debugging.md).
-# The request generates the program again with its debug view (debug.go) and answers from it. A query
-# error is an opError in Go: here an Err text "\x02CODE\x01message" (qfail), which Run reports as code and
-# message; any other Err text is reported as an ERROR.
+# The request generates the program again with its debug view (debug.go) and answers from it.
 
 # QueryDebug is one generated program with its debug view: its text bytes and the bytes that relocations fill.
 pub R QueryDebug:
@@ -11,9 +9,77 @@ pub R QueryDebug:
 	text: Buf
 	mask: Buf
 
-# qfail makes an opError error.
-pub F qfail(mem: *Arena, code: Str, message: Str) -> Err:
-	ret str_cat3(mem, "\x02", code, str_cat(mem, "\x01", message))
+# QueryFailure is why a question has no answer: NONE that it has one, ERROR an error of another part.
+pub E QueryFailure:
+	NONE
+	ERROR
+	BAD_BINARY
+	BAD_CORE
+	BAD_PROCESS
+	BAD_REQUEST
+	BINARY_MISMATCH
+	AMBIGUOUS_SYMBOL
+	CHECK_FAILED
+	NOT_FOUND
+	NO_CODE
+	NO_FRAME
+	NO_VALUES
+	UNKNOWN_OP
+	UNKNOWN_SYMBOL
+
+# QueryError is the error result of a question (an opError in Go).
+pub R QueryError:
+	kind: QueryFailure
+	message: Str
+
+pub F query_ok() -> QueryError:
+	ret QueryError{kind: QueryFailure::NONE, message: ""}
+
+pub F qfail(kind: QueryFailure, message: Str) -> QueryError:
+	ret QueryError{kind: kind, message: message}
+
+# query_error is the error e of another part as that of a question.
+pub F query_error(e: Err) -> QueryError:
+	if !err_is(e):
+		ret query_ok()
+	ret qfail(QueryFailure::ERROR, err_text(e))
+
+pub F query_failed(e: QueryError) -> bool:
+	ret e.kind != QueryFailure::NONE
+
+# query_code is the name of a failure in a reply.
+pub F query_code(kind: QueryFailure) -> Str:
+	match kind:
+		case QueryFailure::NONE:
+			ret ""
+		case QueryFailure::ERROR:
+			ret "ERROR"
+		case QueryFailure::BAD_BINARY:
+			ret "BAD_BINARY"
+		case QueryFailure::BAD_CORE:
+			ret "BAD_CORE"
+		case QueryFailure::BAD_PROCESS:
+			ret "BAD_PROCESS"
+		case QueryFailure::BAD_REQUEST:
+			ret "BAD_REQUEST"
+		case QueryFailure::BINARY_MISMATCH:
+			ret "BINARY_MISMATCH"
+		case QueryFailure::AMBIGUOUS_SYMBOL:
+			ret "AMBIGUOUS_SYMBOL"
+		case QueryFailure::CHECK_FAILED:
+			ret "CHECK_FAILED"
+		case QueryFailure::NOT_FOUND:
+			ret "NOT_FOUND"
+		case QueryFailure::NO_CODE:
+			ret "NO_CODE"
+		case QueryFailure::NO_FRAME:
+			ret "NO_FRAME"
+		case QueryFailure::NO_VALUES:
+			ret "NO_VALUES"
+		case QueryFailure::UNKNOWN_OP:
+			ret "UNKNOWN_OP"
+		case QueryFailure::UNKNOWN_SYMBOL:
+			ret "UNKNOWN_SYMBOL"
 
 # req_str is str(r[key]) of a request ("" when absent).
 pub F req_str(mem: *Arena, r: *JObj, key: Str) -> Str:
@@ -75,39 +141,39 @@ pub F req_has(r: *JObj, key: Str) -> bool:
 	ret false
 
 # debug_info generates the program with its debug view (debugInfo): the first rootp that has the binary.
-pub F debug_info(s: *Query, r: *JObj, out: **QueryDebug) -> Err:
+pub F debug_info(s: *Query, r: *JObj, out: **QueryDebug) -> QueryError:
 	*out = null
-	let last = str_empty()
+	let last = query_ok()
 	let i: isize = 0
 	while i < s.roots.len:
 		let rootp = s.roots.data[i]
 		i = i + 1
 		let d: *QueryDebug = null
 		let e = debug_for(s, rootp, &d)
-		if err_is(e):
+		if query_failed(e):
 			*out = null
 			ret e
 		if s.roots.len > 1 && slen(req_str(s.arena, r, "binary")) != 0:
 			let base: u64 = 0
 			let eb = text_base(s.arena, d, req_str(s.arena, r, "binary"), &base)
-			if err_is(eb):
+			if query_failed(eb):
 				last = eb
 				continue
 		s.current = d
 		*out = d
-		ret err_none()
+		ret query_ok()
 	ret last
 
 # debug_for generates the program of one rootp with its debug view, once.
-pub F debug_for(s: *Query, rootp: Str, out: **QueryDebug) -> Err:
+pub F debug_for(s: *Query, rootp: Str, out: **QueryDebug) -> QueryError:
 	let cached = table_get_str(&s.debug, rootp)
 	if cached != null:
 		*out = *ptrcast(**QueryDebug, cached)
-		ret err_none()
+		ret query_ok()
 	let a = analyzed(s)
 	if a.diagnostics != 0:
 		*out = null
-		ret qfail(s.arena, "CHECK_FAILED", str_cat(s.arena, itoa(s.arena, a.diagnostics), " diagnostics; debug queries need a program that checks"))
+		ret qfail(QueryFailure::CHECK_FAILED, str_cat(s.arena, itoa(s.arena, a.diagnostics), " diagnostics; debug queries need a program that checks"))
 	let program = *ptrcast(**VProgram, table_get_str(&a.programs, rootp))
 	let info: *DebugInfo = null
 	let obj = buf_new(s.arena)
@@ -115,7 +181,7 @@ pub F debug_for(s: *Query, rootp: Str, out: **QueryDebug) -> Err:
 	s.last = null
 	if err_is(e):
 		*out = null
-		ret e
+		ret query_error(e)
 	let d = ptrcast(*QueryDebug, arena_alloc(s.arena, sizeof(QueryDebug)))
 	d.info = info
 	d.text = x86_of(program).own.text
@@ -140,30 +206,30 @@ pub F debug_for(s: *Query, rootp: Str, out: **QueryDebug) -> Err:
 	let stored = d
 	table_put_str(&s.debug, rootp, ptrcast(*u8, &stored))
 	*out = d
-	ret err_none()
+	ret query_ok()
 
 # text_base finds where the program's .text lies in a binary: at 0 of .text in an object, and wherever
 # its bytes are found, relocation fields aside, in a linked executable.
-pub F text_base(mem: *Arena, d: *QueryDebug, path: Str, out: *u64) -> Err:
+pub F text_base(mem: *Arena, d: *QueryDebug, path: Str, out: *u64) -> QueryError:
 	let f: *ElfFile = null
 	let e = elf_open(mem, path, &f)
 	if err_is(e):
 		*out = 0
-		ret qfail(mem, "BAD_BINARY", str_cat(mem, path, ": cannot open"))
+		ret qfail(QueryFailure::BAD_BINARY, str_cat(mem, path, ": cannot open"))
 	let text_idx = elf_section(f, ".text")
 	if text_idx < 0:
 		*out = 0
-		ret qfail(mem, "BAD_BINARY", str_cat(mem, path, " has no .text"))
+		ret qfail(QueryFailure::BAD_BINARY, str_cat(mem, path, " has no .text"))
 	let sect = f.sects.data[text_idx]
 	let data = elf_read_bytes(mem, f, sect.offset, sect.size)
 	let at: usize = 0
 	while cvt(isize, at) + cvt(isize, d.text.len) <= cvt(isize, data.len):
 		if matches_at(d, data, at):
 			*out = sect.addr + cvt(u64, at)
-			ret err_none()
+			ret query_ok()
 		at = at + 1
 	*out = 0
-	ret qfail(mem, "BINARY_MISMATCH", str_cat(mem, path, " was not built from these files as they are now; build it again"))
+	ret qfail(QueryFailure::BINARY_MISMATCH, str_cat(mem, path, " was not built from these files as they are now; build it again"))
 
 # matches reports whether the text of d appears at data[at:] (relocation fields aside).
 pub F matches_at(d: *QueryDebug, data: Str, at: usize) -> bool:
@@ -177,10 +243,10 @@ pub F matches_at(d: *QueryDebug, data: Str, at: usize) -> bool:
 
 # binary_base is the address of the program's .text in the binary of request r as the running process
 # sees it: its link address moved by the load bias from "core" or "pid", if given.
-pub F binary_base(mem: *Arena, d: *QueryDebug, r: *JObj, out: *u64) -> Err:
+pub F binary_base(mem: *Arena, d: *QueryDebug, r: *JObj, out: *u64) -> QueryError:
 	let base: u64 = 0
 	let e = text_base(mem, d, req_str(mem, r, "binary"), &base)
-	if err_is(e):
+	if query_failed(e):
 		*out = 0
 		ret e
 	let bias: u64 = 0
@@ -190,14 +256,14 @@ pub F binary_base(mem: *Arena, d: *QueryDebug, r: *JObj, out: *u64) -> Err:
 
 # load_bias is how far a process loaded the binary from its link address: the entry point of its
 # auxiliary vector less the binary's.
-pub F load_bias(mem: *Arena, r: *JObj, out: *u64) -> Err:
+pub F load_bias(mem: *Arena, r: *JObj, out: *u64) -> QueryError:
 	*out = 0
 	let auxv = str_empty()
 	if slen(req_str(mem, r, "core")) != 0:
 		let c: *CoreFile = null
 		let e = open_core(mem, req_str(mem, r, "core"), &c)
 		if err_is(e):
-			ret e
+			ret query_error(e)
 		auxv = c.auxv
 	elif req_has(r, "pid"):
 		let pid = req_number(r, "pid", 0)
@@ -206,25 +272,25 @@ pub F load_bias(mem: *Arena, r: *JObj, out: *u64) -> Err:
 		let same = false
 		let e2 = same_file_check(mem, exe_path, req_str(mem, r, "binary"), &same)
 		if err_is(e2) || !same:
-			ret qfail(mem, "BINARY_MISMATCH", str_cat3(mem, "process ", itoa(mem, pid), str_cat(mem, " does not run ", req_str(mem, r, "binary"))))
+			ret qfail(QueryFailure::BINARY_MISMATCH, str_cat3(mem, "process ", itoa(mem, pid), str_cat(mem, " does not run ", req_str(mem, r, "binary"))))
 		let got = str_empty()
 		let e3 = read_file(mem, aux_path, &got)
 		if err_is(e3):
-			ret qfail(mem, "BAD_PROCESS", str_cat3(mem, "process ", itoa(mem, pid), ": cannot read auxv"))
+			ret qfail(QueryFailure::BAD_PROCESS, str_cat3(mem, "process ", itoa(mem, pid), ": cannot read auxv"))
 		auxv = got
 	else:
-		ret err_none()
+		ret query_ok()
 	let f: *ElfFile = null
 	let e4 = elf_open(mem, req_str(mem, r, "binary"), &f)
 	if err_is(e4):
-		ret qfail(mem, "BAD_BINARY", str_cat(mem, req_str(mem, r, "binary"), ": cannot open"))
+		ret qfail(QueryFailure::BAD_BINARY, str_cat(mem, req_str(mem, r, "binary"), ": cannot open"))
 	let at: usize = 0
 	while at + 16 <= auxv.len:
 		if elf_u64(offset(auxv.data, cvt(isize, at))) == 9:
 			*out = elf_u64(offset(auxv.data, cvt(isize, at + 8))) - f.entry
-			ret err_none()
+			ret query_ok()
 		at = at + 16
-	ret qfail(mem, "BAD_CORE", "no entry point in the process's auxiliary vector")
+	ret qfail(QueryFailure::BAD_CORE, "no entry point in the process's auxiliary vector")
 
 # same_file_check reports whether two paths name the same file (os.SameFile: the same device and inode).
 pub F same_file_check(mem: *Arena, a: Str, b: Str, out: *bool) -> Err:
@@ -232,13 +298,13 @@ pub F same_file_check(mem: *Arena, a: Str, b: Str, out: *bool) -> Err:
 	let sb = zero([18]u64)
 	if stat_path(cstr(mem, a), &sa[0]) != 0 || stat_path(cstr(mem, b), &sb[0]) != 0:
 		*out = false
-		ret "stat"
+		ret Err::FAILED("stat")
 	*out = sa[0] == sb[0] && sa[1] == sb[1]
 	ret err_none()
 
 # text_offset resolves the code position of a request: "binary" and "address", "function" and "offset",
 # or "text_offset" of the program's .text.
-pub F text_offset(s: *Query, d: *QueryDebug, r: *JObj, out_offset: *isize, out_base: *u64) -> Err:
+pub F text_offset(s: *Query, d: *QueryDebug, r: *JObj, out_offset: *isize, out_base: *u64) -> QueryError:
 	*out_base = 0
 	if slen(req_str(s.arena, r, "function")) != 0:
 		let i: isize = 0
@@ -248,31 +314,31 @@ pub F text_offset(s: *Query, d: *QueryDebug, r: *JObj, out_offset: *isize, out_b
 			if str_eq(df.function.name, req_str(s.arena, r, "function")):
 				let start = (d.info.lines.data[first_instruction(d, df)]).offset
 				*out_offset = start + req_number(r, "offset", 0)
-				ret err_none()
+				ret query_ok()
 		*out_offset = 0
-		ret qfail(s.arena, "UNKNOWN_SYMBOL", str_cat(s.arena, "no function ", str_cat(s.arena, req_str(s.arena, r, "function"), " with code")))
+		ret qfail(QueryFailure::UNKNOWN_SYMBOL, str_cat(s.arena, "no function ", str_cat(s.arena, req_str(s.arena, r, "function"), " with code")))
 	if req_has(r, "text_offset"):
 		*out_offset = req_number(r, "text_offset", -1)
-		ret err_none()
+		ret query_ok()
 	if slen(req_str(s.arena, r, "binary")) == 0 || !req_has(r, "address"):
 		*out_offset = 0
-		ret qfail(s.arena, "BAD_REQUEST", "give binary and address, function and offset, or text_offset")
+		ret qfail(QueryFailure::BAD_REQUEST, "give binary and address, function and offset, or text_offset")
 	let addr_text = str_trim_prefix(req_str(s.arena, r, "address"), "0x")
 	let address: u64 = 0
 	if !parse_hex_u64(addr_text, &address):
 		*out_offset = 0
-		ret qfail(s.arena, "BAD_REQUEST", str_cat3(s.arena, "address ", req_str(s.arena, r, "address"), " is not hexadecimal"))
+		ret qfail(QueryFailure::BAD_REQUEST, str_cat3(s.arena, "address ", req_str(s.arena, r, "address"), " is not hexadecimal"))
 	let base: u64 = 0
 	let e = binary_base(s.arena, d, r, &base)
-	if err_is(e):
+	if query_failed(e):
 		*out_offset = 0
 		ret e
 	*out_base = base
 	if address < base || address >= base + cvt(u64, d.text.len):
 		*out_offset = 0
-		ret qfail(s.arena, "NO_CODE", str_cat3(s.arena, "address ", utoa(s.arena, address), " is outside the program's code"))
+		ret qfail(QueryFailure::NO_CODE, str_cat3(s.arena, "address ", utoa(s.arena, address), " is outside the program's code"))
 	*out_offset = cvt(isize, address - base)
-	ret err_none()
+	ret query_ok()
 
 # parse_hex_u64 parses hexadecimal digits (strconv.ParseUint base 16).
 pub F parse_hex_u64(s: Str, out: *u64) -> bool:
@@ -387,22 +453,22 @@ pub F in_scope(s: *Query, decl: NodeRef, at: NodeRef) -> bool:
 	ret false
 
 # locate answers which nodes the instruction at a code position was made from, and the frame there (locate).
-pub F query_locate(s: *Query, r: *JObj, out: **JObj) -> Err:
+pub F query_locate(s: *Query, r: *JObj, out: **JObj) -> QueryError:
 	let d: *QueryDebug = null
 	let e = debug_info(s, r, &d)
-	if err_is(e):
+	if query_failed(e):
 		*out = null
 		ret e
 	let offset: isize = 0
 	let base: u64 = 0
 	let e2 = text_offset(s, d, r, &offset, &base)
-	if err_is(e2):
+	if query_failed(e2):
 		*out = null
 		ret e2
 	let index = info_instruction_at(d.info, offset)
 	if index < 0:
 		*out = null
-		ret qfail(s.arena, "NO_CODE", str_cat(s.arena, "no instruction at .text offset ", itoa(s.arena, offset)))
+		ret qfail(QueryFailure::NO_CODE, str_cat(s.arena, "no instruction at .text offset ", itoa(s.arena, offset)))
 	let ins = x86_of(d.info.program).machine.data[index]
 	let line = d.info.lines.data[index]
 	let o = jobj_new(s.arena)
@@ -421,7 +487,7 @@ pub F query_locate(s: *Query, r: *JObj, out: **JObj) -> Err:
 	let df = info_function_at(d.info, index)
 	if df == null:
 		*out = o
-		ret err_none()
+		ret query_ok()
 	let start = (d.info.lines.data[first_instruction(d, df)]).offset
 	jobj_set(o, "function", jstr(df.function.name))
 	jobj_set(o, "function_offset", jint(cvt(i64, line.offset - start)))
@@ -439,25 +505,25 @@ pub F query_locate(s: *Query, r: *JObj, out: **JObj) -> Err:
 		jobj_set(frame, "locals", jarr_val(locals))
 	jobj_set(o, "frame", jobj_val(frame))
 	*out = o
-	ret err_none()
+	ret query_ok()
 
 # instructions lists the instructions made from a node and the nodes inside it, or the fates of those
 # nodes when there are none (instructions).
-pub F query_instructions(s: *Query, r: *JObj, out: **JObj) -> Err:
+pub F query_instructions(s: *Query, r: *JObj, out: **JObj) -> QueryError:
 	let target = NodeRef::NIL
 	let e = query_subject(s, r, &target)
-	if err_is(e):
+	if query_failed(e):
 		*out = null
 		ret e
 	let d: *QueryDebug = null
 	let e2 = debug_info(s, r, &d)
-	if err_is(e2):
+	if query_failed(e2):
 		*out = null
 		ret e2
 	let base: u64 = 0
 	if slen(req_str(s.arena, r, "binary")) != 0:
 		let e3 = binary_base(s.arena, d, r, &base)
-		if err_is(e3):
+		if query_failed(e3):
 			*out = null
 			ret e3
 	let function_name = str_empty()
@@ -539,7 +605,7 @@ pub F query_instructions(s: *Query, r: *JObj, out: **JObj) -> Err:
 			ri = ri + 1
 		jobj_set(reply, "fates", jarr_val(fates_arr))
 	*out = reply
-	ret err_none()
+	ret query_ok()
 
 # sort_strings sorts strings in byte order (sort.Strings).
 pub F sort_strings(list: *Vec[Str]):

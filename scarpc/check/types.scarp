@@ -2,7 +2,7 @@ unit
 
 # Port of bootstrap/go/check/types.go: resolution, equality, assignability, layout, literals
 # and node construction. Go (T, error) results are `out: **T` parameters plus an Err result;
-# an Err is nil when empty (see common.scarp).
+# see common.scarp for Err.
 
 pub F vlocal_new(mem: *Arena, name: Str, ty: *Type, token: *Token, slot: isize) -> *VLocal:
 	let local = ptrcast(*VLocal, arena_alloc(mem, sizeof(VLocal)))
@@ -1541,7 +1541,7 @@ pub F vd_resolve_function_inner(context: *VProgram, function: *VFunction, i: isi
 pub F vd_resolve_type_decl(context: *VProgram, declared: *Type) -> Err:
 	let e = vd_resolve_type_decl_inner(context, declared)
 	if err_is(e):
-		if !str_eq(e, errDiagnostic()):
+		if !is_diag(e):
 			ret e
 		declared.kind = TYPE_NAT
 		declared.canonical = declared
@@ -1552,7 +1552,7 @@ pub F vd_resolve_type_decl(context: *VProgram, declared: *Type) -> Err:
 pub F vd_resolve_function(context: *VProgram, function: *VFunction, i: isize) -> Err:
 	let e = vd_resolve_function_inner(context, function, i)
 	if err_is(e):
-		if !str_eq(e, errDiagnostic()):
+		if !is_diag(e):
 			ret e
 		let t = vtype_new(context.lasting, TYPE_NAT, "NaT", function.owner, function.token)
 		function.signature = t
@@ -1562,7 +1562,7 @@ pub F vd_resolve_function(context: *VProgram, function: *VFunction, i: isize) ->
 pub F vd_resolve_constant(context: *VProgram, item: *VConstant) -> Err:
 	let e = vconstant(context, item)
 	if err_is(e):
-		if !str_eq(e, errDiagnostic()):
+		if !is_diag(e):
 			ret e
 		item.typ = vtype_new(context.lasting, TYPE_NAT, "NaT", item.owner, item.token)
 		item.state = 2
@@ -1571,7 +1571,7 @@ pub F vd_resolve_constant(context: *VProgram, item: *VConstant) -> Err:
 pub F vd_resolve_external(context: *VProgram, item: *VExternalData) -> Err:
 	let e = vexternal_resolve(context, item)
 	if err_is(e):
-		if !str_eq(e, errDiagnostic()):
+		if !is_diag(e):
 			ret e
 		item.typ = vtype_new(context.lasting, TYPE_NAT, "NaT", item.owner, item.token)
 	ret err_none()

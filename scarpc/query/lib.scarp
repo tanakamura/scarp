@@ -8,12 +8,12 @@ source query_debug
 
 use super::base::{
 	Arena, Buf, Err, Nat, Str, Table, Vec, arena_alloc, buf_byte, buf_hex, buf_int, buf_new, buf_str, buf_text,
-	buf_uint, cstr, err_is, err_none, from_cstr, hex, imax, imin, is_directory, is_space, itoa, nat_copy, nat_from_u64,
-	nat_is_zero, nat_mul, nat_mul_small, nat_shl, nat_trim, read, read_file, realpath, slen, stat_path, str_cat,
-	str_cat3, str_cmp, str_count, str_dup, str_empty, str_eq, str_from, str_has_prefix, str_has_suffix, str_index,
-	str_index_byte, str_join, str_last_index_byte, str_split, str_sub, str_trim_prefix, str_trim_right, str_trim_space,
-	tab_get_of, tab_key_at, tab_put_of, tab_val_at, table_get_str, table_new, table_put_str, utoa, utf8_value,
-	utf8_width, vec_new, vec_push, vec_push_isize, vf_float32_bits, vf_float_bits
+	buf_uint, cstr, err_is, err_none, err_text, from_cstr, hex, imax, imin, is_diag, is_directory, is_space, itoa,
+	nat_copy, nat_from_u64, nat_is_zero, nat_mul, nat_mul_small, nat_shl, nat_trim, read, read_file, realpath, slen,
+	stat_path, str_cat, str_cat3, str_cmp, str_count, str_dup, str_empty, str_eq, str_from, str_has_prefix,
+	str_has_suffix, str_index, str_index_byte, str_join, str_last_index_byte, str_split, str_sub, str_trim_prefix,
+	str_trim_right, str_trim_space, tab_get_of, tab_key_at, tab_put_of, tab_val_at, table_get_str, table_new,
+	table_put_str, utf8_value, utf8_width, utoa, vec_new, vec_push, vec_push_isize, vf_float32_bits, vf_float_bits
 }
 use super::target::{target_default, target_find}
 use super::ast::{
@@ -23,7 +23,7 @@ use super::ast::{
 }
 use super::syntax::vparse
 use super::check::{
-	Loader, Node, Type, VFunction, VModule, VProgram, is_diag, path_dir, path_join, str_last_index, str_list_has,
+	Loader, Node, Type, VFunction, VModule, VProgram, path_dir, path_join, str_last_index, str_list_has,
 	type_node_ptr, unqualified, vaggregate, vcheck_program, vcontext, vd_type_name, vload_program, vmodule_path,
 	vprogram_resolve
 }

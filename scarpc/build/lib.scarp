@@ -9,8 +9,8 @@ source frontend
 use super::base::{
 	Arena, Buf, Cond, Err, Fp, MEM_PROGRAM, MEM_SHARED, MEM_TASK, Mutex, Str, Table, Vec, arena_adopt, arena_alloc,
 	arena_free, arena_new, buf_byte, buf_bytes_of, buf_new, buf_reserve, buf_str, buf_text, buf_uint, clock_ns, cstr,
-	errDiagnostic, err_is, err_none, fatal, file_size, fp_eq, fp_hex, fp_of, fp_parse, heap_buf_new, heap_table_new,
-	hex16, imin, itoa, mutex_init, mutex_lock, mutex_unlock, pthread_cond_broadcast, pthread_cond_init,
+	err_is, err_none, fatal, file_size, fp_eq, fp_hex, fp_of, fp_parse, heap_buf_new, heap_table_new, hex16, imin,
+	is_diag, itoa, mutex_init, mutex_lock, mutex_unlock, pthread_cond_broadcast, pthread_cond_init,
 	pthread_cond_signal, pthread_cond_wait, pthread_create, pthread_join, read_file, realpath, slen, str_cat, str_cat3,
 	str_empty, str_eq, str_has_prefix, str_split, str_sub, tab_get_of, tab_put_of, table_free, table_get_str,
 	table_merge, table_new, table_put_str, vec_new, vec_push, vec_push_isize, vec_reserve, write_file_atomic
@@ -22,7 +22,7 @@ use super::ast::{
 use super::syntax::{body_extent, printer_source}
 use super::check::{
 	Loader, Pair, TaskSpan, VDeclaration, VFunction, VModule, VProgram, flag_get_of, flag_set_of, fp_type, function_key,
-	function_text, is_diag, load_file, lookup_fp, note_read, path_dir, path_join, span_mark, vd_check_function,
+	function_text, load_file, lookup_fp, note_read, path_dir, path_join, span_mark, vd_check_function,
 	vhere_find, vload_program, vmodule_path, vprogram_index_names, vprogram_resolve_declarations,
 	vprogram_resolve_linkage, vresolve_functions, vsource_tree
 }

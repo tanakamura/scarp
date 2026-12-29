@@ -60,10 +60,10 @@ pub F report_add(r: *Report, token: *Token, code: isize, message: Str):
 	r.actual = str_empty()
 	ret
 
-# report_fail records a diagnostic and aborts the phase: the result is the errDiagnostic sentinel.
+# report_fail records a diagnostic and aborts the phase: the result is Err::REPORTED.
 pub F report_fail(r: *Report, token: *Token, code: isize, message: Str) -> Err:
 	report_add(r, token, code, message)
-	ret errDiagnostic()
+	ret Err::REPORTED
 
 # report_broken marks the name of a declaration that was dropped for a syntax error: its error is
 # already reported, so its uses fail without another diagnostic.

@@ -222,15 +222,15 @@ pub F elf_open(mem: *Arena, path: Str, out: **ElfFile) -> Err:
 	let data = str_empty()
 	let e = read_file(mem, path, &data)
 	if err_is(e):
-		ret "NOT_FOUND"
+		ret Err::FAILED("NOT_FOUND")
 	if data.len < 64 || !str_has_prefix(data, "\x7fELF"):
-		ret "not an ELF file"
+		ret Err::FAILED("not an ELF file")
 	let f = ptrcast(*ElfFile, arena_alloc(mem, sizeof(ElfFile)))
 	f.bytes = buf_new(mem)
 	buf_str(&f.bytes, data)
 	let p = f.bytes.data
 	if *offset(p, 4) != 2 || *offset(p, 5) != 1:
-		ret "not a 64-bit little-endian ELF file"
+		ret Err::FAILED("not a 64-bit little-endian ELF file")
 	f.kind = elf_u16(offset(p, 16))
 	f.machine = elf_u16(offset(p, 18))
 	f.entry = elf_u64(offset(p, 24))
@@ -328,9 +328,9 @@ pub F open_core(mem: *Arena, path: Str, out: **CoreFile) -> Err:
 	let f: *ElfFile = null
 	let e = elf_open(mem, path, &f)
 	if err_is(e):
-		ret "BAD_CORE"
+		ret Err::FAILED("BAD_CORE")
 	if f.kind != ET_CORE || f.machine != EM_X86_64:
-		ret "BAD_CORE"
+		ret Err::FAILED("BAD_CORE")
 	let c = ptrcast(*CoreFile, arena_alloc(mem, sizeof(CoreFile)))
 	c.elf = f
 	let got_registers = false
@@ -371,7 +371,7 @@ pub F open_core(mem: *Arena, path: Str, out: **CoreFile) -> Err:
 				c.auxv = elf_read_bytes_at(mem, desc, size)
 			pos = cvt(usize, desc_at + ((size + 3) & 18446744073709551612))
 	if !got_registers:
-		ret "BAD_CORE"
+		ret Err::FAILED("BAD_CORE")
 	*out = c
 	ret err_none()
 
@@ -766,29 +766,29 @@ pub F frame_rule_at(df: *DebugFunction, index: isize) -> FrameRule:
 	ret *ptrcast(*FrameRule, p)
 
 # core_stack opens the core of a request and walks its frames (coreStack).
-pub F core_stack(s: *Query, r: *JObj, limit: isize, out_d: **QueryDebug, out_c: **CoreFile, out_base: *u64, out_st: *Stack) -> Err:
+pub F core_stack(s: *Query, r: *JObj, limit: isize, out_d: **QueryDebug, out_c: **CoreFile, out_base: *u64, out_st: *Stack) -> QueryError:
 	*out_d = null
 	*out_c = null
 	*out_base = 0
 	if slen(req_str(s.arena, r, "binary")) == 0 || slen(req_str(s.arena, r, "core")) == 0:
-		ret qfail(s.arena, "BAD_REQUEST", "give binary and core")
+		ret qfail(QueryFailure::BAD_REQUEST, "give binary and core")
 	let d: *QueryDebug = null
 	let e = debug_info(s, r, &d)
-	if err_is(e):
+	if query_failed(e):
 		ret e
 	let base: u64 = 0
 	let e2 = binary_base(s.arena, d, r, &base)
-	if err_is(e2):
+	if query_failed(e2):
 		ret e2
 	let c: *CoreFile = null
 	let e3 = open_core(s.arena, req_str(s.arena, r, "core"), &c)
 	if err_is(e3):
-		ret e3
+		ret query_error(e3)
 	*out_d = d
 	*out_c = c
 	*out_base = base
 	*out_st = core_walk(s.arena, d, c, base, limit)
-	ret err_none()
+	ret query_ok()
 
 # frame_entry describes a frame for a reply: its instruction and the nodes it was made from (frameEntry).
 pub F frame_entry(s: *Query, d: *QueryDebug, base: u64, f: StackFrame) -> *JObj:
@@ -848,13 +848,13 @@ pub F inline_frames(s: *Query, d: *QueryDebug, base: u64, f: StackFrame, out: *J
 	*machine_origins = level
 
 # backtrace lists the frames of a core file of the binary (backtrace).
-pub F query_backtrace(s: *Query, r: *JObj, out: **JObj) -> Err:
+pub F query_backtrace(s: *Query, r: *JObj, out: **JObj) -> QueryError:
 	let d: *QueryDebug = null
 	let c: *CoreFile = null
 	let base: u64 = 0
 	let st = zero(Stack)
 	let e = core_stack(s, r, cvt(isize, req_number(r, "limit", 64)), &d, &c, &base, &st)
-	if err_is(e):
+	if query_failed(e):
 		*out = null
 		ret e
 	let frames = jarr_new(s.arena)
@@ -880,7 +880,7 @@ pub F query_backtrace(s: *Query, r: *JObj, out: **JObj) -> Err:
 			jobj_set(reply, st.end.keys.data[k], st.end.vals.data[k])
 			k = k + 1
 	*out = reply
-	ret err_none()
+	ret query_ok()
 
 pub F jobj_val_of(o: *JObj) -> JVal:
 	ret JVal::OBJ(o)
@@ -937,30 +937,30 @@ pub F statement_of(s: *Query, node: NodeRef) -> NodeRef:
 	ret NodeRef::NIL
 
 # values reads the results of the expressions evaluated so far in a frame of a core file (values).
-pub F query_values(s: *Query, r: *JObj, out: **JObj) -> Err:
+pub F query_values(s: *Query, r: *JObj, out: **JObj) -> QueryError:
 	let which = req_number(r, "frame", 0)
 	let d: *QueryDebug = null
 	let c: *CoreFile = null
 	let base: u64 = 0
 	let st = zero(Stack)
 	let e = core_stack(s, r, which + 1, &d, &c, &base, &st)
-	if err_is(e):
+	if query_failed(e):
 		*out = null
 		ret e
 	if which >= st.frames.len || (st.frames.data[which]).cfa == 0:
 		*out = null
-		ret qfail(s.arena, "NO_FRAME", str_cat3(s.arena, "the core has ", itoa(s.arena, st.frames.len), " frames of the program"))
+		ret qfail(QueryFailure::NO_FRAME, str_cat3(s.arena, "the core has ", itoa(s.arena, st.frames.len), " frames of the program"))
 	let f = st.frames.data[which]
 	let at = x86_of(d.info.program).machine.data[f.index]
 	let in_body = rule_eq_body(f.rule) || (f.function.frameless && frame_rule_eq(f.rule, entry_frame()))
 	if !in_body || (at.origins.len > 0 && (at.origins.data[0]).role == ORIGIN_PROLOGUE):
 		*out = null
-		ret qfail(s.arena, "NO_VALUES", "the frame is in its prologue")
+		ret qfail(QueryFailure::NO_VALUES, "the frame is in its prologue")
 	let scope = NodeRef::NIL
 	if req_has(r, "subject"):
 		let sc = NodeRef::NIL
 		let es = query_subject(s, r, &sc)
-		if err_is(es):
+		if query_failed(es):
 			*out = null
 			ret es
 		scope = sc
@@ -973,7 +973,7 @@ pub F query_values(s: *Query, r: *JObj, out: **JObj) -> Err:
 			scope = stmt
 	if is_nil_node(scope):
 		*out = null
-		ret qfail(s.arena, "NO_VALUES", "the frame's instruction belongs to no statement; give a subject")
+		ret qfail(QueryFailure::NO_VALUES, "the frame's instruction belongs to no statement; give a subject")
 	let flow = new_value_flow(s.arena, f.function, &x86_of(d.info.program).machine)
 	let held = value_flow_before(s.arena, flow, f.index)
 	# the order of the nodes of the function (map of node to its index)
@@ -1019,7 +1019,7 @@ pub F query_values(s: *Query, r: *JObj, out: **JObj) -> Err:
 	jobj_set(out_obj, "scope", jstr(query_where(s.arena, scope)))
 	jobj_set(out_obj, "values", jarr_val(values_arr))
 	*out = out_obj
-	ret err_none()
+	ret query_ok()
 
 # ValueFound is one result a frame holds: its node, the node's order in the function and the location.
 pub R ValueFound:

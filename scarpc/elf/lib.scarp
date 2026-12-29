@@ -15,10 +15,10 @@ source executable
 
 use super::base::{
 	Arena, Buf, Err, Str, Table, Vec, access_c, arena_alloc, buf_byte, buf_bytes_of, buf_hex, buf_new, buf_reserve,
-	buf_str, buf_text, cstr, err_is, err_none, flag_get_str, flag_set_str, from_cstr, hex16, imax, is_directory, itoa,
-	memcpy, mmap, slen, str_cat, str_cat3, str_empty, str_eq, str_from, str_has_prefix, str_index, str_index_byte,
-	str_last_index_byte, str_sub, str_trim_right, str_trim_suffix, table_get_str, table_has, table_has_str, table_new,
-	table_put, table_put_str, table_reserve, vec_new, vec_push, vec_push_isize, write
+	buf_str, buf_text, cstr, err_is, err_none, err_text, flag_get_str, flag_set_str, from_cstr, hex16, imax,
+	is_directory, itoa, memcpy, mmap, slen, str_cat, str_cat3, str_empty, str_eq, str_from, str_has_prefix, str_index,
+	str_index_byte, str_last_index_byte, str_sub, str_trim_right, str_trim_suffix, table_get_str, table_has,
+	table_has_str, table_new, table_put, table_put_str, table_reserve, vec_new, vec_push, vec_push_isize, write
 }
 use super::target::ARCH_AARCH64
 use super::link::{

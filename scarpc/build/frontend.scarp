@@ -4,7 +4,7 @@ unit
 
 # frontend_error_diagnostic is the recorded-diagnostic sentinel (ErrDiagnostic).
 pub F frontend_error_diagnostic() -> Err:
-	ret errDiagnostic()
+	ret Err::REPORTED
 
 # frontend_emit_assembly writes the assembly text of the generated program (vamerge_program).
 # With verify_debug it first checks the debug information of what was generated (backend_verify_debug); the

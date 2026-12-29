@@ -9,7 +9,7 @@ source report
 source tree
 
 use super::base::{
-	Arena, Err, Str, Table, Vec, arena_alloc, errDiagnostic, flag_set_str, slen, str_empty, str_eq, str_from,
+	Arena, Err, Str, Table, Vec, arena_alloc, flag_set_str, slen, str_empty, str_eq, str_from,
 	str_index_byte, str_sub, table_new, vec_new, vec_push
 }
 use super::target::{Target, insn_number}

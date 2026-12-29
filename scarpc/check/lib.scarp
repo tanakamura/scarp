@@ -16,8 +16,8 @@ source driver
 
 use super::base::{
 	Arena, Buf, Err, Fp, MEM_SHARED, Mutex, Str, Table, Vec, alignTo, alpha, arena_alloc, arena_free, arena_new,
-	buf_byte, buf_hex, buf_int, buf_new, buf_str, buf_text, buf_uint, clock_ns, decimal_into, errDiagnostic, err_is,
-	err_none, exit, fatal, fatal4, file_size, flag_get_str, fp_hex, fp_of, host_digit, imax, itoa, mutex_init_recursive,
+	buf_byte, buf_hex, buf_int, buf_new, buf_str, buf_text, buf_uint, clock_ns, decimal_into, err_is, err_none, exit,
+	fatal, fatal4, file_size, flag_get_str, fp_hex, fp_of, host_digit, imax, is_diag, itoa, mutex_init_recursive,
 	mutex_lock, mutex_unlock, read, read_file, realpath, slen, str_cat, str_cat3, str_empty, str_eq, str_from,
 	str_has_prefix, str_index, str_last_index_byte, str_split, str_sub, str_trim_prefix, str_trim_right, tab_get_of,
 	tab_put_of, table_get_str, table_has_str, table_new, table_put_str, vb, vec_new, vec_push, vec_push_isize,

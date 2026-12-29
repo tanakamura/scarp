@@ -30,7 +30,7 @@ F write_fd(fd: i32, s: Str) -> Err:
 	while done < s.len:
 		let n = write(fd, offset(s.data, cvt(isize, done)), s.len - done)
 		if n <= 0:
-			ret "FileWrite"
+			ret Err::FAILED("FileWrite")
 		done = done + cvt(usize, n)
 	ret err_none()
 
@@ -62,7 +62,7 @@ F write_output(mem: *Arena, path: Str, bytes: Str, runs: bool) -> Err:
 	let tcopy = cstr(mem, template)
 	let fd = mkstemp(tcopy)
 	if fd < 0:
-		ret "FileOpen"
+		ret Err::FAILED("FileOpen")
 	let e = write_fd(fd, bytes)
 	if runs:
 		let mask = umask(0)
@@ -74,10 +74,10 @@ F write_output(mem: *Arena, path: Str, bytes: Str, runs: bool) -> Err:
 		ret e
 	if close(fd) != 0:
 		unlink(tcopy)
-		ret "FileWrite"
+		ret Err::FAILED("FileWrite")
 	if rename_c(tcopy, cstr(mem, path)) != 0:
 		unlink(tcopy)
-		ret "FileWrite"
+		ret Err::FAILED("FileWrite")
 	ret err_none()
 
 # path_base is filepath.Base.
@@ -108,7 +108,7 @@ F ensure_not_input_alias(program: *VProgram, output: Str) -> Err:
 		let source = program.sources.data[i]
 		i = i + 1
 		if str_eq(canonical, source.canonical):
-			ret "OutputAliasesInput"
+			ret Err::FAILED("OutputAliasesInput")
 	ret err_none()
 
 # verify_source_snapshot checks that every source is still the text the program was built from, unless the
@@ -116,7 +116,7 @@ F ensure_not_input_alias(program: *VProgram, output: Str) -> Err:
 F verify_source_snapshot(program: *VProgram, build: *BuildJob) -> Err:
 	if frontend_sources_checked(build) || vsources_unchanged(program.lasting, program):
 		ret err_none()
-	ret "SourceChanged"
+	ret Err::FAILED("SourceChanged")
 
 # source_position is the diagnostic position: LF ends a line, the column counts bytes from the line start.
 # Both numbers are 1-based.
@@ -372,18 +372,18 @@ F parse_u16(text: Str, out: *u64) -> Err:
 	if str_has_prefix(digits, "+"):
 		digits = str_from(digits, 1)
 	if slen(digits) == 0:
-		ret "InvalidCharacter"
+		ret Err::FAILED("InvalidCharacter")
 	let i: usize = 0
 	while i < digits.len:
 		if digits[i] < 48 || digits[i] > 57:
-			ret "InvalidCharacter"
+			ret Err::FAILED("InvalidCharacter")
 		i = i + 1
 	let value: u64 = 0
 	i = 0
 	while i < digits.len:
 		value = value * 10 + cvt(u64, digits[i] - 48)
 		if value > 65535:
-			ret "Overflow"
+			ret Err::FAILED("Overflow")
 		i = i + 1
 	*out = value
 	ret err_none()
@@ -480,7 +480,7 @@ F env_verify_debug() -> bool:
 F option_value(args: *Vec[Str], i: *isize, out: *Str) -> Err:
 	*i = *i + 1
 	if *i >= args.len:
-		ret "MissingValue"
+		ret Err::FAILED("MissingValue")
 	*out = args.data[*i]
 	ret err_none()
 
@@ -534,7 +534,7 @@ F parse_options(mem: *Arena, args: *Vec[Str], opt: *Options) -> Err:
 			if !err_is(e):
 				e = parse_u16(value, &jobs)
 			if !err_is(e) && (jobs < 1 || jobs > 256):
-				e = "InvalidJobs"
+				e = Err::FAILED("InvalidJobs")
 			opt.jobs = cvt(isize, jobs)
 		elif str_eq(arg, "--schedule-seed"):
 			e = option_value(args, &i, &value)
@@ -577,7 +577,7 @@ F parse_options(mem: *Arena, args: *Vec[Str], opt: *Options) -> Err:
 				mark.kind = INPUT_GROUP_END
 			vec_push(&opt.link.inputs, &mark)
 		else:
-			ret "UnknownOption"
+			ret Err::FAILED("UnknownOption")
 		if err_is(e):
 			ret e
 		i = i + 1
@@ -605,7 +605,7 @@ F split_option(args: *Vec[Str], i: isize) -> Str:
 F settle_inputs(mem: *Arena, opt: *Options) -> Err:
 	let links = !str_eq(opt.emit, "obj")
 	if links && !str_eq(opt.emit, "exe") && !str_eq(opt.emit, "static-exe"):
-		ret str_cat3(mem, "UnknownOutput: --emit=", opt.emit, " is none of obj, exe, static-exe")
+		ret Err::FAILED(str_cat3(mem, "UnknownOutput: --emit=", opt.emit, " is none of obj, exe, static-exe"))
 	let i: isize = 0
 	while i < opt.link.inputs.len:
 		let input = &opt.link.inputs.data[i]
@@ -618,34 +618,34 @@ F settle_inputs(mem: *Arena, opt: *Options) -> Err:
 			let e = map_file(mem, input.path, &data)
 			let binary = file_is_elf(data) || file_is_archive(data)
 			if binary && !links:
-				ret str_cat3(mem, "NothingToLink: ", input.path, " is linked only with --emit=exe or --emit=static-exe")
+				ret Err::FAILED(str_cat3(mem, "NothingToLink: ", input.path, " is linked only with --emit=exe or --emit=static-exe"))
 			if links && err_is(e):
 				ret e
 			if links && !binary:
-				ret str_cat(mem, input.path, ": UnknownInput: neither a .scarp file, an ELF file nor an archive")
+				ret Err::FAILED(str_cat(mem, input.path, ": UnknownInput: neither a .scarp file, an ELF file nor an archive"))
 			source = !binary
 		if !source:
 			continue
 		if slen(opt.entry) != 0:
 			# One entry file names the program (SPEC-module-composition).
-			ret "UnexpectedArgument"
+			ret Err::FAILED("UnexpectedArgument")
 		opt.entry = input.path
 		input.kind = INPUT_PROGRAM
 	if !links:
 		if slen(opt.entry) == 0:
-			ret "MissingEntry"
+			ret Err::FAILED("MissingEntry")
 		if opt.builtin_start || opt.link.export_all || slen(opt.link.interp) + slen(opt.link.runpath) + slen(opt.link_map) != 0:
-			ret "NothingToLink: the options of a link go with --emit=exe or --emit=static-exe"
+			ret Err::FAILED("NothingToLink: the options of a link go with --emit=exe or --emit=static-exe")
 		ret err_none()
 	if opt.check_only || opt.assembly_only:
-		ret str_cat3(mem, "ConflictingOptions: check and -S do not go with --emit=", opt.emit, "")
+		ret Err::FAILED(str_cat3(mem, "ConflictingOptions: check and -S do not go with --emit=", opt.emit, ""))
 	opt.link.pie = str_eq(opt.emit, "exe")
 	if opt.link.inputs.len == 0:
-		ret "MissingEntry"
+		ret Err::FAILED("MissingEntry")
 	if opt.link.pie && slen(opt.link.interp) == 0:
-		ret "MissingInterpreter: --emit=exe needs --interp PATH, the dynamic linker (scarp-driver gives it)"
+		ret Err::FAILED("MissingInterpreter: --emit=exe needs --interp PATH, the dynamic linker (scarp-driver gives it)")
 	if !opt.link.pie && slen(opt.link.interp) + slen(opt.link.runpath) != 0:
-		ret "ConflictingOptions: --interp and --rpath do not go with --emit=static-exe"
+		ret Err::FAILED("ConflictingOptions: --interp and --rpath do not go with --emit=static-exe")
 	opt.link.program = opt.entry
 	opt.link.map = slen(opt.link_map) > 0
 	ret err_none()
@@ -667,18 +667,18 @@ F run(mem: *Arena, args: Vec[Str], out_code: *isize) -> Err:
 	let start = now_ns()
 	let target = target_find(mem, opt.target)
 	if target == null:
-		ret str_cat(mem, str_cat3(mem, "UnknownTarget: ", opt.target, " is none of "), target_names())
+		ret Err::FAILED(str_cat(mem, str_cat3(mem, "UnknownTarget: ", opt.target, " is none of "), target_names()))
 	if opt.builtin_start && (target.arch == ARCH_WASM || str_eq(target.name, "x86_64-freebsd")):
-		ret str_cat3(mem, "ConflictingOptions: --builtin-start is for Linux, not ", target.name, "")
+		ret Err::FAILED(str_cat3(mem, "ConflictingOptions: --builtin-start is for Linux, not ", target.name, ""))
 	target_set_features(mem, target, opt.features)
 	target.fill_uninit = opt.fill_uninit
 	if opt.verify_debug && !target.debug_view:
-		ret str_cat3(mem, "NoDebugInformation: --verify-debug does not go with --target ", target.name, "")
+		ret Err::FAILED(str_cat3(mem, "NoDebugInformation: --verify-debug does not go with --target ", target.name, ""))
 	if env_verify_debug() && target.debug_view:
 		opt.verify_debug = true
 	let links = !str_eq(opt.emit, "obj")
 	if links && !target.links:
-		ret str_cat3(mem, "NoExecutable: --emit=exe does not go with --target ", target.name, ", whose objects another linker takes")
+		ret Err::FAILED(str_cat3(mem, "NoExecutable: --emit=exe does not go with --target ", target.name, ", whose objects another linker takes"))
 	let object = heap_buf_new()
 	if slen(opt.entry) == 0:
 		let el = link_output(mem, target, null, &opt, &object)
@@ -737,7 +737,7 @@ F run_program(mem: *Arena, program: *VProgram, options: *Options, start: u64, bu
 			write_stats(mem, start)
 		ret err_none()
 	if slen(opt.output) == 0:
-		ret "MissingOutput"
+		ret Err::FAILED("MissingOutput")
 	let ef = ensure_not_input_alias(program, opt.output)
 	if err_is(ef):
 		ret ef
@@ -775,7 +775,7 @@ F side_output(mem: *Arena, opt: *Options, path: Str, other: Str) -> Err:
 		if err_is(e):
 			ret e
 	if same:
-		ret "OutputPathCollision"
+		ret Err::FAILED("OutputPathCollision")
 	let i: isize = 0
 	while i < opt.link.inputs.len:
 		let input = &opt.link.inputs.data[i]
@@ -783,13 +783,13 @@ F side_output(mem: *Arena, opt: *Options, path: Str, other: Str) -> Err:
 		if input.kind == INPUT_FILE:
 			same_path(mem, input.path, path, &same)
 		if same:
-			ret "OutputAliasesInput"
+			ret Err::FAILED("OutputAliasesInput")
 	ret err_none()
 
 # link_output links the program (null: none) and the files into the executable and writes it.
 F link_output(mem: *Arena, target: *Target, program: *VProgram, opt: *Options, out: *Buf) -> Err:
 	if slen(opt.output) == 0:
-		ret "MissingOutput"
+		ret Err::FAILED("MissingOutput")
 	let e0 = side_output(mem, opt, opt.output, str_empty())
 	if !err_is(e0) && opt.link.map:
 		if program != null:
@@ -837,6 +837,6 @@ F main_entry(mem: *Arena, args: Vec[Str]) -> isize:
 	let code: isize = 0
 	let e = run(mem, args, &code)
 	if err_is(e):
-		write_all(2, str_cat3(mem, "scarpc: ", e, "\n"))
+		write_all(2, str_cat3(mem, "scarpc: ", err_text(e), "\n"))
 		ret 2
 	ret code

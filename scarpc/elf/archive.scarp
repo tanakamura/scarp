@@ -141,7 +141,7 @@ pub F archive_take(l: *Linker, a: *Archive, at: u64):
 			path = str_cat(l.mem, str_sub(a.path, 0, str_last_index_byte(a.path, 47) + 1), name)
 		let e = map_file(l.mem, path, &data)
 		if err_is(e):
-			link_error(l, a.path, e, "")
+			link_error(l, a.path, err_text(e), "")
 			ret
 	else:
 		data = str_sub(data, 0, cvt(isize, m.size))

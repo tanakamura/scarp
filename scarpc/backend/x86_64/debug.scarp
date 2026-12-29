@@ -233,7 +233,7 @@ pub F vdebug(p: *VProgram, lines: Vec[TextLine], out: **DebugInfo) -> Err:
 			q = q + 1
 		if problems.len > 10:
 			buf_str(&b, str_cat(p.lasting, "\n  ... ", str_cat(p.lasting, itoa(p.lasting, problems.len - 10), " more")))
-		ret errorf_text(buf_text(&b))
+		ret Err::FAILED(buf_text(&b))
 	ret err_none()
 
 # vec_list_of returns the instruction list of a node in the Table of node lists, creating it.
@@ -244,10 +244,6 @@ pub F vec_list_of(mem: *Arena, t: *Table, n: *Node) -> *Vec[isize]:
 	let empty: Vec[isize] = vec_new(mem, cvt(isize, sizeof(isize)))
 	let stored = tab_put_of(t, &n, ptrcast(*u8, &empty))
 	ret ptrcast(*Vec[isize], stored)
-
-# errorf_text makes an error carrying text (fmt.Errorf).
-pub F errorf_text(text: Str) -> Err:
-	ret text
 
 # frame_state is one entry of the walk: an instruction index and the rule before it.
 pub R FrameState:

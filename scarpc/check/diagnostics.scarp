@@ -155,7 +155,7 @@ pub F vf_fail(context: *VProgram, token: *Token, code: isize, message: Str) -> E
 
 # vd_abort aborts without adding a diagnostic.
 pub F vd_abort(context: *VProgram) -> Err:
-	ret errDiagnostic()
+	ret Err::REPORTED
 
 # Fates of checked nodes that lead to no instruction of their own.
 pub F fate_folded() -> Str:

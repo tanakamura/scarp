@@ -73,7 +73,7 @@ F question_command(mem: *Arena, command: Str, args: Vec[Str], out_code: *isize) 
 		elif str_has_prefix(arg, "--"):
 			if i + 1 >= args.len:
 				*out_code = 2
-				ret str_cat(mem, "usage: ", usage_text)
+				ret Err::FAILED(str_cat(mem, "usage: ", usage_text))
 			let name = str_from(arg, 2)
 			let value = args.data[i + 1]
 			jobj_set(&options, name, jstr(value))
@@ -88,7 +88,7 @@ F question_command(mem: *Arena, command: Str, args: Vec[Str], out_code: *isize) 
 	let known = question_settings(mem, op, &allowed)
 	if positional.len != 2 || !known:
 		*out_code = 2
-		ret str_cat(mem, "usage: ", usage_text)
+		ret Err::FAILED(str_cat(mem, "usage: ", usage_text))
 	let request = JObj{keys: vec_new(mem, cvt(isize, sizeof(Str))), vals: vec_new(mem, cvt(isize, sizeof(JVal)))}
 	jobj_set(&request, "op", jstr(op))
 	if !str_eq(command, "debug"):
@@ -106,7 +106,7 @@ F question_command(mem: *Arena, command: Str, args: Vec[Str], out_code: *isize) 
 			ai = ai + 1
 		if !found:
 			*out_code = 2
-			ret str_cat3(mem, op, " takes no --", str_cat3(mem, name, "; usage: ", usage_text))
+			ret Err::FAILED(str_cat3(mem, op, " takes no --", str_cat3(mem, name, "; usage: ", usage_text)))
 		let key = replace_dashes(mem, name)
 		if str_eq(name, "at"):
 			key = "subject"
@@ -115,7 +115,7 @@ F question_command(mem: *Arena, command: Str, args: Vec[Str], out_code: *isize) 
 	let response = Response{results: vec_new(mem, cvt(isize, sizeof(*JObj))), error: str_empty()}
 	let q = query_new(mem, cwd)
 	let e = query_add(q, positional_at(&positional, 0))
-	if err_is(e):
+	if query_failed(e):
 		response.error = error_text(mem, e)
 	else:
 		let result = query_answer(q, &request)
@@ -156,11 +156,10 @@ F replace_dashes(mem: *Arena, name: Str) -> Str:
 	ret buf_text(&b)
 
 # error_text is err.Error() of a query error: "CODE: message" for an opError, else the text.
-F error_text(mem: *Arena, e: Err) -> Str:
-	if slen(e) > 0 && e[0] == 2:
-		let split = str_index_byte(e, 1)
-		ret str_cat3(mem, str_sub(e, 1, split), ": ", str_from(e, split + 1))
-	ret e
+F error_text(mem: *Arena, e: QueryError) -> Str:
+	if e.kind == QueryFailure::ERROR:
+		ret e.message
+	ret str_cat3(mem, query_code(e.kind), ": ", e.message)
 
 # response_object is the response as the JSON of Response: results, and error when there is one.
 F response_object(mem: *Arena, r: *Response) -> JObj:

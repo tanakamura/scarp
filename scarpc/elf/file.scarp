@@ -10,14 +10,14 @@ F lseek_c(fd: i32, at: i64, whence: i32) -> i64 extern "lseek"
 pub F map_file(mem: *Arena, path: Str, out: *Str) -> Err:
 	*out = str_empty()
 	if access_c(cstr(mem, path), 0) != 0:
-		ret str_cat3(mem, "FileOpen: ", path, ": no such file")
+		ret Err::FAILED(str_cat3(mem, "FileOpen: ", path, ": no such file"))
 	let fd = open_c(cstr(mem, path), 0, 0)
 	if fd < 0:
-		ret str_cat3(mem, "FileOpen: ", path, ": cannot be read")
+		ret Err::FAILED(str_cat3(mem, "FileOpen: ", path, ": cannot be read"))
 	let end = lseek_c(fd, 0, 2)
 	if end < 0 || is_directory(mem, path):
 		close_c(fd)
-		ret str_cat3(mem, "FileOpen: ", path, ": not a regular file")
+		ret Err::FAILED(str_cat3(mem, "FileOpen: ", path, ": not a regular file"))
 	let size = cvt(usize, end)
 	if size == 0:
 		close_c(fd)
@@ -25,7 +25,7 @@ pub F map_file(mem: *Arena, path: Str, out: *Str) -> Err:
 	let p = mmap(null, size, 1, 2, fd, 0)
 	close_c(fd)
 	if cvt(isize, cvt(usize, p)) == -1:
-		ret str_cat3(mem, "FileOpen: ", path, ": cannot be read")
+		ret Err::FAILED(str_cat3(mem, "FileOpen: ", path, ": cannot be read"))
 	*out = []const char{len: size, data: ptrcast(*const char, p)}
 	ret err_none()
 

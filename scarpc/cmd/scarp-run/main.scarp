@@ -4,7 +4,6 @@ unit main
 # standard library: strings (Str), growable vectors (Vec), byte builders (Buf), output, files.
 
 pub T Str = []const char
-pub T Err = []const char
 pub T BytePtr = *u8
 
 pub F malloc(bytes: usize) -> *void extern "malloc"
@@ -25,16 +24,6 @@ pub F getenv_c(name: *const u8) -> *u8 extern "getenv"
 pub F strlen_c(s: *const u8) -> usize extern "strlen"
 pub F fseek_c(file: *void, offset: i64, whence: i32) -> i32 extern "fseek"
 pub F ftell_c(file: *void) -> i64 extern "ftell"
-
-# The error of a Go function: an empty Err is nil; a non-empty one is the named error.
-pub C ERR_DIAGNOSTIC_NAME: usize = 10
-
-pub F err_none() -> Err:
-	let e = zero(Err)
-	ret e
-
-pub F err_is(e: Err) -> bool:
-	ret e.len != 0
 
 pub F str_eq(a: Str, b: Str) -> bool:
 	if a.len != b.len:
@@ -491,9 +480,6 @@ pub F tab_get_of[K](t: *Table, key: *K) -> *u8:
 
 pub F tab_put_of[K](t: *Table, key: *K, value: *u8) -> *u8:
 	ret table_put(t, ptrcast(*u8, key), value)
-
-pub F errDiagnostic() -> Err:
-	ret "Diagnostic"
 
 pub F table_put_str(t: *Table, key: Str, value: *u8) -> *u8:
 	let k = key

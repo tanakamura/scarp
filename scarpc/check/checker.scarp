@@ -5,10 +5,6 @@ unit
 # per statement and per function. Go's (node, error) results are an out parameter plus an Err result;
 # the Go defer blocks become a wrapper that restores the state after its inner function returns.
 
-# is_diag reports whether an error is the recorded-diagnostic sentinel.
-pub F is_diag(e: Err) -> bool:
-	ret err_is(e) && str_eq(e, errDiagnostic())
-
 # token_named copies at with the data replaced by data (the Go named closure).
 pub F token_named(mem: *Arena, at: *Token, data: Str) -> *Token:
 	let copied = ptrcast(*Token, arena_alloc(mem, sizeof(Token)))

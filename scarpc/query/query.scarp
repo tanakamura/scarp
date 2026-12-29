@@ -1163,10 +1163,10 @@ pub F parse_text(mem: *Arena, path: Str, text: Str, out_unit: **CompilationUnit,
 
 # query_load returns the source of a file, reading and converting it on first use (loader of the
 # query): the source the program reads, with the query's tree of the file.
-pub F query_load(s: *Query, path: Str, source_out: **VSource, tree_out: **CompilationUnit) -> Err:
+pub F query_load(s: *Query, path: Str, source_out: **VSource, tree_out: **CompilationUnit) -> QueryError:
 	let src: *QuerySource = null
 	let e = load_source(s, path, &src)
-	if err_is(e):
+	if query_failed(e):
 		*source_out = null
 		*tree_out = null
 		ret e
@@ -1177,61 +1177,66 @@ pub F query_load(s: *Query, path: Str, source_out: **VSource, tree_out: **Compil
 	*vs = VSource{path: src.path, canonical: src.canonical, data: src.text, lazy: false}
 	*source_out = vs
 	*tree_out = src.tree
-	ret err_none()
+	ret query_ok()
 
 # load_source returns the source of a file, reading and converting it on first use (load).
-pub F load_source(s: *Query, path: Str, out: **QuerySource) -> Err:
+pub F load_source(s: *Query, path: Str, out: **QuerySource) -> QueryError:
 	let canonical = str_empty()
 	let e = realpath(s.arena, path, &canonical)
 	if err_is(e):
 		*out = null
-		ret qfail(s.arena, "NOT_FOUND", str_cat(s.arena, "cannot read ", display_path(s, path)))
+		ret qfail(QueryFailure::NOT_FOUND, str_cat(s.arena, "cannot read ", display_path(s, path)))
 	let i: isize = 0
 	while i < s.sources.len:
 		let src = s.sources.data[i]
 		i = i + 1
 		if str_eq(src.canonical, canonical):
 			*out = src
-			ret err_none()
+			ret query_ok()
 	let data = str_empty()
 	let e2 = read_file(s.arena, canonical, &data)
 	if err_is(e2):
 		*out = null
-		ret qfail(s.arena, "NOT_FOUND", str_cat(s.arena, "cannot read ", display_path(s, path)))
+		ret qfail(QueryFailure::NOT_FOUND, str_cat(s.arena, "cannot read ", display_path(s, path)))
 	let shown = display_path(s, path)
 	let unit: *CompilationUnit = null
 	let read: *VProgram = null
 	let e3 = parse_text(s.arena, shown, data, &unit, &read)
 	if err_is(e3):
 		*out = null
-		ret e3
+		ret query_error(e3)
 	let src2 = ptrcast(*QuerySource, arena_alloc(s.arena, sizeof(QuerySource)))
 	*src2 = QuerySource{path: shown, canonical: canonical, tree: unit, text: data, read: read}
 	vec_push(&s.sources, &src2)
 	query_index(s)
 	*out = src2
-	ret err_none()
+	ret query_ok()
 
 # discover reads every file the roots' modules name, as a compile would.
-pub F discover(s: *Query) -> Err:
+pub F discover(s: *Query) -> QueryError:
 	s.reached = table_new(s.arena, 1, 16, 1)
 	s.has_reached = true
 	let i: isize = 0
 	while i < s.roots.len:
 		let rootp = s.roots.data[i]
 		i = i + 1
+		# Read here for what the failure is: to the loader it is any error. The rest finds the file read.
+		let entry: *QuerySource = null
+		let unread = load_source(s, rootp, &entry)
+		if query_failed(unread):
+			ret unread
 		let program: *VProgram = null
 		let e = vcontext(s.arena, target_find(s.arena, target_default()), &program)
 		if err_is(e):
-			ret e
+			ret query_error(e)
 		let loader = Loader{context: program, load: &query_loader, data: ptrcast(*u8, s)}
 		let e2 = vload_program(program, rootp, &loader)
 		if err_is(e2) && !is_diag(e2):
-			ret e2
-	ret err_none()
+			ret query_error(e2)
+	ret query_ok()
 
 # add reads the program of an entry file and the files its directives name (Query.add).
-pub F query_add(s: *Query, path: Str) -> Err:
+pub F query_add(s: *Query, path: Str) -> QueryError:
 	let abs = resolve_path(s, path, str_empty())
 	let info_is_dir = false
 	if is_directory(s.arena, abs):
@@ -1244,7 +1249,7 @@ pub F query_add(s: *Query, path: Str) -> Err:
 	let canonical = str_empty()
 	let e = realpath(s.arena, abs, &canonical)
 	if err_is(e):
-		ret qfail(s.arena, "NOT_FOUND", str_cat(s.arena, "cannot read ", path))
+		ret qfail(QueryFailure::NOT_FOUND, str_cat(s.arena, "cannot read ", path))
 	vec_push(&s.roots, &canonical)
 	ret discover(s)
 
@@ -1402,7 +1407,7 @@ pub F place_of(s: *Query, node: NodeRef) -> PlaceRes:
 # ---------------------------------------------------------------- names, paths and requests
 
 # symbol finds the declaration named name (a path may name a module's): symbol.
-pub F query_symbol(s: *Query, name: Str, out: *NodeRef) -> Err:
+pub F query_symbol(s: *Query, name: Str, out: *NodeRef) -> QueryError:
 	let last = name
 	let module = str_empty()
 	let cut = str_last_index(name, "::")
@@ -1437,7 +1442,7 @@ pub F query_symbol(s: *Query, name: Str, out: *NodeRef) -> Err:
 				vec_push(&matching, &dnode)
 		if matching.len == 1:
 			*out = matching.data[0]
-			ret err_none()
+			ret query_ok()
 		if matching.len > 1:
 			*out = NodeRef::NIL
 			let plist = buf_new(s.arena)
@@ -1447,13 +1452,13 @@ pub F query_symbol(s: *Query, name: Str, out: *NodeRef) -> Err:
 					buf_str(&plist, ", ")
 				buf_str(&plist, paths.data[pj])
 				pj = pj + 1
-			ret qfail(s.arena, "AMBIGUOUS_SYMBOL", str_cat3(s.arena, str_cat3(s.arena, name, " names ", itoa(s.arena, matching.len)), " declarations: ", str_cat3(s.arena, buf_text(&plist), "; name one by its module, as math::", str_cat(s.arena, last, ", or by its file:line:col"))))
+			ret qfail(QueryFailure::AMBIGUOUS_SYMBOL, str_cat3(s.arena, str_cat3(s.arena, name, " names ", itoa(s.arena, matching.len)), " declarations: ", str_cat3(s.arena, buf_text(&plist), "; name one by its module, as math::", str_cat(s.arena, last, ", or by its file:line:col"))))
 		found.len = 0
 	if found.len == 1:
 		*out = found.data[0]
-		ret err_none()
+		ret query_ok()
 	*out = NodeRef::NIL
-	ret qfail(s.arena, "UNKNOWN_SYMBOL", str_cat(s.arena, "no declaration named ", name))
+	ret qfail(QueryFailure::UNKNOWN_SYMBOL, str_cat(s.arena, "no declaration named ", name))
 
 # decls_named adds the declarations named name among decls, and among those of the static_if branches the
 # check chose (SPEC-static-if).
@@ -1480,10 +1485,10 @@ pub F node_token_of_decl(n: NodeRef) -> *Token:
 
 # query_named finds the node a name names: a declaration, or else the one parameter, let or storage of that
 # name (named).
-pub F query_named(s: *Query, name: Str, out: *NodeRef) -> Err:
+pub F query_named(s: *Query, name: Str, out: *NodeRef) -> QueryError:
 	let decl = NodeRef::NIL
 	let e = query_symbol(s, name, &decl)
-	if !err_is(e) || !str_has_prefix(e, "\x02UNKNOWN_SYMBOL") || str_index(name, "::") >= 0:
+	if e.kind != QueryFailure::UNKNOWN_SYMBOL || str_index(name, "::") >= 0:
 		*out = decl
 		ret e
 	let found: Vec[NodeRef] = vec_new(s.arena, cvt(isize, sizeof(NodeRef)))
@@ -1501,7 +1506,7 @@ pub F query_named(s: *Query, name: Str, out: *NodeRef) -> Err:
 		ret e
 	if found.len == 1:
 		*out = found.data[0]
-		ret err_none()
+		ret query_ok()
 	*out = NodeRef::NIL
 	let clist = buf_new(s.arena)
 	let ci2: isize = 0
@@ -1512,7 +1517,7 @@ pub F query_named(s: *Query, name: Str, out: *NodeRef) -> Err:
 		let pl = place_of(s, found.data[ci2])
 		buf_str(&clist, str_cat3(s.arena, where_text, " in ", pl.decl))
 		ci2 = ci2 + 1
-	ret qfail(s.arena, "AMBIGUOUS_SYMBOL", str_cat3(s.arena, str_cat3(s.arena, name, " names ", itoa(s.arena, found.len)), " parameters, fields and locals: ", str_cat(s.arena, buf_text(&clist), "; name one by its file:line:col")))
+	ret qfail(QueryFailure::AMBIGUOUS_SYMBOL, str_cat3(s.arena, str_cat3(s.arena, name, " names ", itoa(s.arena, found.len)), " parameters, fields and locals: ", str_cat(s.arena, buf_text(&clist), "; name one by its file:line:col")))
 
 # collect_named adds the parameters, lets and variants named name below node (the walk of named).
 pub F collect_named(mem: *Arena, found: *Vec[NodeRef], node: NodeRef, name: Str):
@@ -1546,11 +1551,11 @@ pub F collect_named(mem: *Arena, found: *Vec[NodeRef], node: NodeRef, name: Str)
 	ret
 
 # query_subject is the one node a request names: "file:line[:col]", or a name or module path (subject).
-pub F query_subject(s: *Query, r: *JObj, out: *NodeRef) -> Err:
+pub F query_subject(s: *Query, r: *JObj, out: *NodeRef) -> QueryError:
 	let spec = req_str(s.arena, r, "subject")
 	if slen(spec) == 0:
 		*out = NodeRef::NIL
-		ret qfail(s.arena, "BAD_REQUEST", str_cat3(s.arena, req_str(s.arena, r, "op"), " needs a subject: a name or file:line[:col]", ""))
+		ret qfail(QueryFailure::BAD_REQUEST, str_cat3(s.arena, req_str(s.arena, r, "op"), " needs a subject: a name or file:line[:col]", ""))
 	s.named = spec
 	s.pointed = -1
 	let i = str_last_index_byte(spec, 58)
@@ -1559,7 +1564,7 @@ pub F query_subject(s: *Query, r: *JObj, out: *NodeRef) -> Err:
 	ret query_named(s, spec, out)
 
 # query_at finds the node at "path:line" or "path:line:column" of a file as it was read (at).
-pub F query_at(s: *Query, spec: Str, out: *NodeRef) -> Err:
+pub F query_at(s: *Query, spec: Str, out: *NodeRef) -> QueryError:
 	let parts = str_split(s.arena, spec, ":")
 	let numbers: Vec[isize] = vec_new(s.arena, cvt(isize, sizeof(isize)))
 	while parts.len > 1 && numbers.len < 2:
@@ -1576,7 +1581,7 @@ pub F query_at(s: *Query, spec: Str, out: *NodeRef) -> Err:
 		parts.len = parts.len - 1
 	if numbers.len == 0:
 		*out = NodeRef::NIL
-		ret qfail(s.arena, "BAD_REQUEST", str_cat3(s.arena, "at is path:line or path:line:column, got ", spec, ""))
+		ret qfail(QueryFailure::BAD_REQUEST, str_cat3(s.arena, "at is path:line or path:line:column, got ", spec, ""))
 	let path = str_join(s.arena, &parts, ":")
 	let src: *QuerySource = null
 	let canonical = str_empty()
@@ -1589,14 +1594,14 @@ pub F query_at(s: *Query, spec: Str, out: *NodeRef) -> Err:
 			src = candidate
 	if src == null:
 		*out = NodeRef::NIL
-		ret qfail(s.arena, "NOT_FOUND", str_cat(s.arena, path, " is not a registered source"))
+		ret qfail(QueryFailure::NOT_FOUND, str_cat(s.arena, path, " is not a registered source"))
 	let offset: isize = 0
 	let line: isize = 1
 	while line < numbers.data[0]:
 		let next = str_index_byte(str_from(src.text, offset), 10)
 		if next < 0:
 			*out = NodeRef::NIL
-			ret qfail(s.arena, "NOT_FOUND", str_cat3(s.arena, path, " has ", str_cat(s.arena, itoa(s.arena, line), " lines")))
+			ret qfail(QueryFailure::NOT_FOUND, str_cat3(s.arena, path, " has ", str_cat(s.arena, itoa(s.arena, line), " lines")))
 		offset = offset + next + 1
 		line = line + 1
 	if numbers.len == 2:
@@ -1620,7 +1625,7 @@ pub F query_at(s: *Query, spec: Str, out: *NodeRef) -> Err:
 			size = span
 	if is_nil_node(best):
 		*out = NodeRef::NIL
-		ret qfail(s.arena, "NOT_FOUND", str_cat(s.arena, str_cat3(s.arena, "no node read from ", path, " is at "), spec))
+		ret qfail(QueryFailure::NOT_FOUND, str_cat(s.arena, str_cat3(s.arena, "no node read from ", path, " is at "), spec))
 	# A node written as the same text as its parent (a while and its body) is the parent.
 	while true:
 		let lk = Link{parent: NodeRef::NIL, field: 0, index: 0}
@@ -1646,26 +1651,26 @@ pub F query_at(s: *Query, spec: Str, out: *NodeRef) -> Err:
 				break
 			best = lk2.parent
 	*out = best
-	ret err_none()
+	ret query_ok()
 
 # query_declaration resolves the subject of refs to the node that declares a name, and its name token
 # (declaration).
-pub F query_declaration(s: *Query, node: NodeRef, out_decl: *NodeRef, out_name: **Token) -> Err:
+pub F query_declaration(s: *Query, node: NodeRef, out_decl: *NodeRef, out_name: **Token) -> QueryError:
 	match node:
 		case NodeRef::DECL(d):
 			let nm = node_name(node)
 			if nm != null:
 				*out_decl = node
 				*out_name = nm
-				ret err_none()
+				ret query_ok()
 		case NodeRef::PARAM(x):
 			*out_decl = node
 			*out_name = x.name
-			ret err_none()
+			ret query_ok()
 		case NodeRef::VARIANT(x):
 			*out_decl = node
 			*out_name = x.name
-			ret err_none()
+			ret query_ok()
 		case NodeRef::STMT(s2):
 			match s2:
 				case AstStmt::LET(x):
@@ -1677,7 +1682,7 @@ pub F query_declaration(s: *Query, node: NodeRef, out_decl: *NodeRef, out_name: 
 						if n == 0 || str_eq(name.data, s.named) || (name.offset <= s.pointed && s.pointed < name.end):
 							*out_name = name
 						n = n + 1
-					ret err_none()
+					ret query_ok()
 				else:
 					# Nothing to do.
 		else:
@@ -1696,19 +1701,19 @@ pub F query_declaration(s: *Query, node: NodeRef, out_decl: *NodeRef, out_name: 
 	if target == null:
 		*out_decl = NodeRef::NIL
 		*out_name = null
-		ret qfail(s.arena, "UNKNOWN_SYMBOL", str_cat(s.arena, kind_name(node), " at ... is not a name the check resolved"))
+		ret qfail(QueryFailure::UNKNOWN_SYMBOL, str_cat(s.arena, kind_name(node), " at ... is not a name the check resolved"))
 	let decl = query_owner_of_entry(s, target)
 	if is_nil_node(decl):
 		*out_decl = NodeRef::NIL
 		*out_name = null
-		ret qfail(s.arena, "UNKNOWN_SYMBOL", str_cat(s.arena, kind_name(node), " resolves to nothing in the sources"))
+		ret qfail(QueryFailure::UNKNOWN_SYMBOL, str_cat(s.arena, kind_name(node), " resolves to nothing in the sources"))
 	let nm2 = node_name(decl)
 	*out_decl = decl
 	if nm2 != null && !str_eq(nm2.data, "$tuple"):
 		*out_name = nm2
 	else:
 		*out_name = target
-	ret err_none()
+	ret query_ok()
 
 # query_owner_of_entry is s.owners[target] (the node that holds a token), or NIL.
 pub F query_owner_of_entry(s: *Query, t: *Token) -> NodeRef:
@@ -1776,17 +1781,17 @@ pub F token_before(a: *Token, b: *Token) -> bool:
 	ret a.offset < b.offset
 
 # query_refs_of lists the uses of a name by the check's resolution (refsOf).
-pub F query_refs_of(s: *Query, r: *JObj, out: **JObj) -> Err:
+pub F query_refs_of(s: *Query, r: *JObj, out: **JObj) -> QueryError:
 	analyzed(s)
 	let node = NodeRef::NIL
 	let e = query_subject(s, r, &node)
-	if err_is(e):
+	if query_failed(e):
 		*out = null
 		ret e
 	let decl = NodeRef::NIL
 	let name: *Token = null
 	let e2 = query_declaration(s, node, &decl, &name)
-	if err_is(e2):
+	if query_failed(e2):
 		*out = null
 		ret e2
 	let limit = req_number(r, "limit", 50)
@@ -1814,13 +1819,13 @@ pub F query_refs_of(s: *Query, r: *JObj, out: **JObj) -> Err:
 	if total + 1 > found.items.len:
 		jobj_set(result, "total", jint(cvt(i64, total + 1)))
 	*out = result
-	ret err_none()
+	ret query_ok()
 
 # query_stmt shows the statement that holds a node, marked, with the statements around it (queryStmt).
-pub F query_stmt(s: *Query, r: *JObj, out: **JObj) -> Err:
+pub F query_stmt(s: *Query, r: *JObj, out: **JObj) -> QueryError:
 	let node = NodeRef::NIL
 	let e = query_subject(s, r, &node)
-	if err_is(e):
+	if query_failed(e):
 		*out = null
 		ret e
 	let stmt = node
@@ -1829,7 +1834,7 @@ pub F query_stmt(s: *Query, r: *JObj, out: **JObj) -> Err:
 		let lk = Link{parent: NodeRef::NIL, field: 0, index: 0}
 		if !parent_link(s, stmt, &lk):
 			*out = null
-			ret qfail(s.arena, "BAD_REQUEST", str_cat3(s.arena, kind_name(node), " at ", str_cat(s.arena, query_where(s.arena, node), " is not inside a statement or declaration")))
+			ret qfail(QueryFailure::BAD_REQUEST, str_cat3(s.arena, kind_name(node), " at ", str_cat(s.arena, query_where(s.arena, node), " is not inside a statement or declaration")))
 		let is_block = false
 		match lk.parent:
 			case NodeRef::BLOCK(b):
@@ -1886,10 +1891,10 @@ pub F query_stmt(s: *Query, r: *JObj, out: **JObj) -> Err:
 			qi = qi + 1
 		jobj_set(result, "text", jstr(buf_text(&joined)))
 	*out = result
-	ret err_none()
+	ret query_ok()
 
 # query_request_dispatch runs one request (run).
-pub F query_run(s: *Query, r: *JObj, cwd: Str, out: **JObj) -> Err:
+pub F query_run(s: *Query, r: *JObj, cwd: Str, out: **JObj) -> QueryError:
 	let op = req_str(s.arena, r, "op")
 	if str_eq(op, "stmt"):
 		ret query_stmt(s, r, out)
@@ -1912,11 +1917,14 @@ pub F query_run(s: *Query, r: *JObj, cwd: Str, out: **JObj) -> Err:
 			ret query_values(s, r, out)
 		ret query_instructions(s, r, out)
 	*out = null
-	ret qfail(s.arena, "UNKNOWN_OP", str_cat3(s.arena, "unknown op \"", op, "\""))
+	ret qfail(QueryFailure::UNKNOWN_OP, str_cat3(s.arena, "unknown op \"", op, "\""))
 
 # query_loader gives the trees of the question's files (query_load): the Loader of its programs.
 pub F query_loader(loader: *Loader, path: Str, source_out: **VSource, tree_out: **CompilationUnit) -> Err:
-	ret query_load(ptrcast(*Query, loader.data), path, source_out, tree_out)
+	let e = query_load(ptrcast(*Query, loader.data), path, source_out, tree_out)
+	if query_failed(e):
+		ret Err::FAILED(e.message)
+	ret err_none()
 
 # query_answer answers one request: its result, or ok false with the code and the message of its failure
 # (Query.Run).
@@ -1926,15 +1934,10 @@ pub F query_answer(s: *Query, r: *JObj) -> *JObj:
 	if result == null:
 		result = jobj_new(s.arena)
 	jobj_set(result, "op", jstr(req_str(s.arena, r, "op")))
-	jobj_set(result, "ok", jbool(!err_is(e)))
-	if err_is(e):
-		if slen(e) > 0 && e[0] == 2:
-			let split = str_index_byte(e, 1)
-			jobj_set(result, "code", jstr(str_sub(e, 1, split)))
-			jobj_set(result, "message", jstr(str_from(e, split + 1)))
-		else:
-			jobj_set(result, "code", jstr("ERROR"))
-			jobj_set(result, "message", jstr(e))
+	jobj_set(result, "ok", jbool(!query_failed(e)))
+	if query_failed(e):
+		jobj_set(result, "code", jstr(query_code(e.kind)))
+		jobj_set(result, "message", jstr(e.message))
 	ret result
 
 # query_new makes an empty query whose relative paths resolve against root (NewQuery without the entry).

@@ -881,7 +881,7 @@ pub F vparse(mem: *Arena, target: *Target, report: *Report, source: *VSource, ou
 	vec_free(&pp.toks)
 	*out = unit
 	if report.diagnostics.len > count:
-		ret errDiagnostic()
+		ret Err::REPORTED
 	ret err_none()
 
 # parse_header reads the unit line: unit name for a module entry, unit for a source fragment.

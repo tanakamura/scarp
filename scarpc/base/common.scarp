@@ -4,7 +4,14 @@ unit
 # standard library: strings (Str), growable vectors (Vec), byte builders (Buf), output, files.
 
 pub T Str = []const char
-pub T Err = []const char
+
+# Err is the error result of a function: none, one that is in the program's diagnostics already, or a failure by its
+# name or message, which no diagnostic tells.
+pub E Err:
+	NONE
+	REPORTED
+	FAILED(Str)
+
 pub T BytePtr = *u8
 
 pub F malloc(bytes: usize) -> *void extern "malloc"
@@ -43,15 +50,35 @@ pub F strlen_c(s: *const u8) -> usize extern "strlen"
 pub F fseek_c(file: *void, offset: i64, whence: i32) -> i32 extern "fseek"
 pub F ftell_c(file: *void) -> i64 extern "ftell"
 
-# The error of a Go function: an empty Err is nil; a non-empty one is the named error.
-pub C ERR_DIAGNOSTIC_NAME: usize = 10
-
 pub F err_none() -> Err:
-	let e = zero(Err)
-	ret e
+	ret Err::NONE
 
 pub F err_is(e: Err) -> bool:
-	ret e.len != 0
+	match e:
+		case Err::NONE:
+			ret false
+		else:
+			ret true
+	ret true
+
+# is_diag reports whether an error is in the program's diagnostics.
+pub F is_diag(e: Err) -> bool:
+	match e:
+		case Err::REPORTED:
+			ret true
+		else:
+			ret false
+	ret false
+
+# err_text is the text of an error for the user, empty for none.
+pub F err_text(e: Err) -> Str:
+	match e:
+		case Err::NONE:
+			ret ""
+		case Err::REPORTED:
+			ret "Diagnostic"
+		case Err::FAILED(text):
+			ret text
 
 pub F str_eq(a: Str, b: Str) -> bool:
 	if a.len != b.len:
@@ -1039,9 +1066,6 @@ pub F tab_get_of[K](t: *Table, key: *K) -> *u8:
 pub F tab_put_of[K](t: *Table, key: *K, value: *u8) -> *u8:
 	ret table_put(t, ptrcast(*u8, key), value)
 
-pub F errDiagnostic() -> Err:
-	ret "Diagnostic"
-
 pub F table_put_str(t: *Table, key: Str, value: *u8) -> *u8:
 	let k = key
 	ret table_put(t, ptrcast(*u8, &k), value)
@@ -1459,28 +1483,28 @@ pub F read_file(arena: *Arena, path: Str, out: *Str) -> Err:
 	let fp = fopen(name, "rb\0".data)
 	if fp == null:
 		if access_c(name, 0) != 0:
-			ret "FileNotFound"
-		ret "ReadFailed"
+			ret Err::FAILED("FileNotFound")
+		ret Err::FAILED("ReadFailed")
 	let end: i64 = -1
 	if fseek_c(fp, 0, 2) == 0:
 		end = ftell_c(fp)
 	fseek_c(fp, 0, 0)
 	if is_directory(arena, path):
 		fclose(fp)
-		ret "FileNotFound"
+		ret Err::FAILED("FileNotFound")
 	if end < 0:
 		fclose(fp)
-		ret "ReadFailed"
+		ret Err::FAILED("ReadFailed")
 	let size = cvt(u64, end)
 	if size > 67108864:
 		fclose(fp)
-		ret "SourceTooLarge"
+		ret Err::FAILED("SourceTooLarge")
 	# One byte more, zero: the text ends with a NUL for the C calls that read it.
 	let data = arena_alloc(arena, size + 1)
 	let got = fread(data, 1, size, fp)
 	fclose(fp)
 	if cvt(u64, got) != size:
-		ret "ReadFailed"
+		ret Err::FAILED("ReadFailed")
 	*out = []const char{len: size, data: ptrcast(*const char, data)}
 	ret err_none()
 
@@ -1520,7 +1544,7 @@ pub F realpath(arena: *Arena, path: Str, out: *Str) -> Err:
 	*out = str_empty()
 	let resolved = realpath_c(cstr(arena, path), null)
 	if resolved == null:
-		ret "FileNotFound"
+		ret Err::FAILED("FileNotFound")
 	*out = str_dup(arena, from_cstr(resolved))
 	free(ptrcast(*void, resolved))
 	ret err_none()

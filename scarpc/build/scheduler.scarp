@@ -916,7 +916,7 @@ pub F body_task(w: *Worker, job: *BodyJob):
 		if build.cache != null:
 			let bytes = cache_encode(w.lasting, offset(build.fragments, job.index))
 			if job.cached && !str_eq(bytes, job.cached_bytes):
-				job.error = str_cat3(w.lasting, "the cache record of ", function_key(w.lasting, function), " misses a dependency: its saved fragment differs (--verify-cache)")
+				job.error = Err::FAILED(str_cat3(w.lasting, "the cache record of ", function_key(w.lasting, function), " misses a dependency: its saved fragment differs (--verify-cache)"))
 			job.blob = cache_put_blob(w.lasting, build.cache.dir, bytes, w.id)
 	p.reads = null
 	job.diagnostics = p.report.diagnostics
@@ -1142,7 +1142,7 @@ pub F frontend_build(p: *VProgram, entry: Str, jobs: isize, seed: u64, check_onl
 	*out_object = job.object
 	*out_assembly = job.assembly
 	if job.sources_changed:
-		ret "SourceChanged"
+		ret Err::FAILED("SourceChanged")
 	ret job.error
 
 # frontend_free gives back what a build (frontend_build) holds beyond its program's own arena: the arenas of its

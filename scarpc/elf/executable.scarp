@@ -87,7 +87,7 @@ pub F link_executable(mem: *Arena, own: *OwnCode, o: *LinkOptions, out: *Buf, ma
 pub F link_failure(l: *Linker) -> Err:
 	if l.failures > 50:
 		buf_str(&l.errors, str_cat3(l.mem, "\n  and ", itoa(l.mem, l.failures - 50), " more"))
-	ret str_cat(l.mem, "LinkFailed:", buf_text(&l.errors))
+	ret Err::FAILED(str_cat(l.mem, "LinkFailed:", buf_text(&l.errors)))
 
 # link_read reads the inputs in order. An archive gives what is missing when its turn comes; a group is searched again
 # and again until it gives nothing more.
@@ -103,13 +103,13 @@ pub F link_read(l: *Linker, own: *OwnCode, o: *LinkOptions) -> Err:
 			continue
 		if input.kind == INPUT_GROUP:
 			if in_group:
-				ret "GroupInGroup"
+				ret Err::FAILED("GroupInGroup")
 			in_group = true
 			group.len = 0
 			continue
 		if input.kind == INPUT_GROUP_END:
 			if !in_group:
-				ret "GroupEndWithoutGroup"
+				ret Err::FAILED("GroupEndWithoutGroup")
 			in_group = false
 			let again = true
 			while again && l.failures == 0:
@@ -140,7 +140,7 @@ pub F link_read(l: *Linker, own: *OwnCode, o: *LinkOptions) -> Err:
 		else:
 			read_object(l, input.path, data)
 	if in_group:
-		ret "GroupWithoutEnd"
+		ret Err::FAILED("GroupWithoutEnd")
 	if l.files.len == 0:
 		file_new(l, "the link")
 	ret err_none()

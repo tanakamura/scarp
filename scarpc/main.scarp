@@ -17,15 +17,15 @@ mod query
 # USES-BEGIN
 use base::{
 	Arena, Buf, Err, MEM_PROGRAM, Str, Vec, arena_alloc, arena_free, arena_new, buf_byte, buf_bytes_of, buf_free,
-	buf_hex, buf_int, buf_new, buf_str, buf_text, buf_uint, cstr, err_is, err_none, getwd, heap_buf_new, imax, imin,
-	itoa, mem_gives_back, mem_held, mem_report, mem_set_counting, mem_set_give_back, mem_set_poison, mem_stats_json,
-	read_file, realpath, slen, str_cat, str_cat3, str_count, str_empty, str_eq, str_from, str_has_prefix,
-	str_has_suffix, str_index_byte, str_last_index_byte, str_split, str_sub, str_trim_right, utf8_value, utf8_width,
-	vec_new, vec_push
+	buf_hex, buf_int, buf_new, buf_str, buf_text, buf_uint, cstr, err_is, err_none, err_text, getwd, heap_buf_new,
+	imax, imin, is_diag, itoa, mem_gives_back, mem_held, mem_report, mem_set_counting, mem_set_give_back,
+	mem_set_poison, mem_stats_json, read_file, realpath, slen, str_cat, str_cat3, str_count, str_empty, str_eq,
+	str_from, str_has_prefix, str_has_suffix, str_index_byte, str_last_index_byte, str_split, str_sub, str_trim_right,
+	utf8_value, utf8_width, vec_new, vec_push
 }
 use target::{ARCH_WASM, Target, target_default, target_find, target_names, target_set_features}
 use ast::{Diagnostic, VSource}
-use check::{VProgram, is_diag, path_clean, path_dir, type_arena_free, vcontext}
+use check::{VProgram, path_clean, path_dir, type_arena_free, vcontext}
 use elf::{
 	INPUT_FILE, INPUT_GROUP, INPUT_GROUP_END, INPUT_PROGRAM, LinkInput, LinkOptions, file_is_archive, file_is_elf,
 	map_file
@@ -36,8 +36,8 @@ use build::{
 	vsources_unchanged
 }
 use query::{
-	JArr, JObj, JVal, jarr_new, jarr_val, jobj_get, jobj_new, jobj_set, jobj_val, json_marshal, jstr, query_add,
-	query_answer, query_new, req_number, req_str, utoa_hex
+	JArr, JObj, JVal, QueryError, QueryFailure, jarr_new, jarr_val, jobj_get, jobj_new, jobj_set, jobj_val,
+	json_marshal, jstr, query_add, query_answer, query_code, query_failed, query_new, req_number, req_str, utoa_hex
 }
 # USES-END
 
