@@ -46,6 +46,7 @@ use super::base::str_empty
 use super::base::str_eq
 use super::base::str_from
 use super::base::str_has_prefix
+use super::base::str_index
 use super::base::str_index_byte
 use super::base::str_last_index_byte
 use super::base::str_sub
@@ -64,6 +65,7 @@ use super::base::vec_push_isize
 use super::base::write
 use super::link::AddressPair
 use super::link::File
+use super::link::Fix
 use super::link::LinkPiece
 use super::link::Linker
 use super::link::OWN_TEXT
@@ -74,6 +76,7 @@ use super::link::RANK_NONE
 use super::link::RELOC_GOTPCRELX
 use super::link::RELOC_PLT32
 use super::link::R_X86_64_IRELATIVE
+use super::link::R_X86_64_JUMP_SLOT
 use super::link::R_X86_64_PC32
 use super::link::R_X86_64_PLT32
 use super::link::R_X86_64_RELATIVE

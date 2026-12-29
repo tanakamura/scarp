@@ -110,6 +110,7 @@ pub R Linker:
 	pie: bool
 	bare: bool
 	export_all: bool
+	calls_ctors: bool
 	own: *OwnCode
 	own_file: *File
 	files: Vec[*File]

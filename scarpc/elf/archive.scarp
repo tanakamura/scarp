@@ -102,6 +102,10 @@ pub F archive_index(a: *Archive, m: *Member, wide: u64) -> bool:
 			ret false
 		let name = from_cstr(ptrcast(*u8, offset(start, cvt(isize, text))))
 		text = text + name.len + 1
+		# name@@VERSION is the default version of name, which is what asks for it.
+		let mark = str_index(name, "@@")
+		if mark > 0:
+			name = str_sub(name, 0, mark)
 		# The first member that defines a name has it.
 		if !table_has_str(&a.names, name):
 			table_put_str(&a.names, name, ptrcast(*u8, &place))

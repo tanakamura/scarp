@@ -4,10 +4,10 @@
 out/scarp-driver main.scarp -o prog                  # C library を使う program
 out/scarp-driver main.scarp foo.o -L lib -lfoo -lm -o prog
 out/scarp-driver -static main.scarp -o prog          # C library も中に入れた、1 file で動く program
-out/scarp-driver --no-libc main.scarp -o prog        # C library を使わない program
+out/scarp-driver --libc=none main.scarp -o prog      # C library を使わない program
 ```
 
-`make` が `out/scarpc` と `out/scarp-driver` を並べて作る。x86-64 Linux だけ。`cc prog.o -o prog` で link してもよい。
+`make` が `out/scarpc` と `out/scarp-driver` を並べて作る。動くのは x86-64 Linux の上だけで、x86-64 の FreeBSD の program も作れる。`cc prog.o -o prog` で link してもよい。
 
 仕事は 2 つの command に分かれている。
 
@@ -26,10 +26,11 @@ driver は scarpc に置き換わる（`exec`）ので、診断と終了状態�
 | `-L DIR`、`-l NAME`、`-l:FILE` | `DIR` と system の directory から `libNAME.so`、なければ `libNAME.a`、または `FILE` そのものを探す |
 | `-Bstatic`、`-Bdynamic` | 以後の `-l` で `.a` だけを使う、元に戻す |
 | `-static` | C library も `.a` から link した静的な実行ファイル（[下](#静的-link)） |
-| `--no-libc` | C library なしの静的な実行ファイル（[下](#c-library-なし)） |
-| `--sysroot DIR` | system の directory を `DIR` の下で探す |
-| `--crt-dir DIR` | `Scrt1.o`・`crti.o`・`crtn.o` のある directory。library もここから先に探す |
-| `--dynamic-linker PATH` | 起動するときの動的リンカ。既定は `/lib64/ld-linux-x86-64.so.2` |
+| `--arch ARCH`、`--libc LIBC` | 作る program の machine（`x86_64`、`aarch64`）と C library（`glibc`、`musl`、`freebsd`）（[下](#ほかの-machine-と-c-library)）。`--libc=none` は C library なし（[下](#c-library-なし)） |
+| `--target TRIPLE` | 上の 2 つをまとめた書き方 |
+| `--sysroot DIR` | 作る program の system の `/` に当たる directory。`-L=DIR` はその中の `DIR` |
+| `--gcc-dir DIR` | `crtbeginS.o` と `libgcc.a` のある directory |
+| `--dynamic-linker PATH` | 起動するときの動的リンカ。既定は machine と C library で決まる（`/lib64/ld-linux-x86-64.so.2` など） |
 | `--scarpc PATH` | 使う scarpc。既定は driver の隣 |
 | `-v`、`--dry-run` | 起動する command を出す、出すだけで起動しない |
 
@@ -43,8 +44,36 @@ Scrt1.o crti.o crtbeginS.o  <入力>  libgcc.a libgcc_s libc libgcc.a  crtendS.o
 
 - `Scrt1.o` などがなければ誤り（C library の開発用 package が要る）。GCC の file は、あれば一番新しい版を使い、なければ並べない（`-v` で、見つからなかったことを表示する）。
 - `libc.so` のような linker script は、書かれた file に開いて渡す。読むのは `INPUT`・`GROUP`・`AS_NEEDED` だけ。
-- musl を使うには `--crt-dir /usr/lib/musl/lib --dynamic-linker /lib/ld-musl-x86_64.so.1`。
 - `.scarp` は 1 つ。ほかの SCARP の program は、先に `scarpc -o` で object にして渡す。C++ の object には `-lstdc++ -lm` を付ける。
+
+## ほかの machine と C library
+
+作る program は、machine（`--arch`）と C library（`--libc`）で決まる。書かなければ、この system と同じもの。`--sysroot` を書けば、その中にあるもの。
+`--target=aarch64-linux-musl` や `--target=x86_64-unknown-freebsd15.2` は、2 つをまとめた別の書き方。
+
+```sh
+scarp-driver --libc=musl main.scarp -o prog                               # musl
+scarp-driver --sysroot=/srv/freebsd main.scarp -o prog                    # 別の system の / を写した directory
+scarp-driver --arch=aarch64 --libc=musl --dry-run main.scarp -o prog      # aarch64（並べるところまで）
+```
+
+| | x86_64 | aarch64 |
+|---|---|---|
+| glibc、musl | 作れる | file を並べるところまで |
+| freebsd | 作れる | file を並べるところまで |
+
+aarch64 は、scarpc にコード生成と link がまだないので `UnknownTarget` で止まる。`--dry-run` で並びを見られる。
+
+- `--sysroot` を書かないと、`/`（`/usr/lib/aarch64-linux-gnu` など）、`/usr/aarch64-linux-gnu` のような cross compiler の package の directory の順に探す。
+  Arch、Debian、Fedora、openSUSE の package がそのまま見つかる。C library 以外の library も使うときや、ほかの場所にあるときは `--sysroot` を書く。
+- GCC の file（`crtbeginS.o`、`libgcc.a`）は sysroot の中、なければこの system の GCC のもの。別の場所なら `--gcc-dir`。
+- 違う machine の library は飛ばして次の directory を探す（`-v` で表示する）。C library が見つからないときは止まり、この system のもので代えない。
+- sysroot の中の linker script と symbolic link の絶対 path は、sysroot の下の path として読む。
+- `--sysroot=ssh://…` はまだ使えない。
+
+FreeBSD の sysroot は、配布物の `base.txz` を展開したものでよい。
+
+探す順と理由は [driver の仕様](../implementation_note/driver.md)。
 
 ## scarpc の link
 
@@ -63,14 +92,14 @@ Scrt1.o crti.o crtbeginS.o  <入力>  libgcc.a libgcc_s libc libgcc.a  crtendS.o
 | `--rpath DIR` | 起動するときに library を探す directory（`DT_RUNPATH`） |
 | `--needed-name NAME` | 次の `.so` が自分の名前（soname）を持たないとき、`NEEDED` に書く名前。既定は渡された path |
 | `--export-dynamic` | 実行ファイルの記号を、`dlopen` した library からも見えるようにする |
-| `--builtin-start` | C library なしの `_start` と `scarp_syscall` を入れる。thread-local のデータと ifunc は使えない |
+| `--builtin-start` | C library なしの `_start` と `scarp_syscall` を入れる。thread-local のデータと ifunc は使えない。Linux だけ |
 | `--link-map FILE` | section と入力の配置、使った library、記号の出どころを書く |
 
 - 入力は `.scarp`（0 個か 1 個）、`.o`、`.a`、`.so`。種類は中身で見分ける。順番に意味がある（archive は、それまでに足りない記号だけを補う）。
 - 値を取る option は `--name value` と `--name=value` のどちらでも書ける。
 - 足りない記号と、2 度定義された記号は、参照した file の名前とともに 50 件まで出す。link に失敗すると出力は残らない。
 - 記号は起動時にすべて解決し、書けて実行できる memory は作らない（`BIND_NOW`、`GNU_RELRO`）。
-- link できないもの：shared library を作ること、`-flto` の object、32 bit の object、`.ctors` を使う古い object。
+- link できないもの：shared library を作ること、`-flto` の object、32 bit の object、`.ctors` を使う古い object（FreeBSD のように、start file が `.ctors` を実行するものは link する）。
   未使用の section の削除と、文字列の統合はしない。zlib 以外で圧縮した debug 情報は、警告して除く。
 
 ## 静的 link
@@ -82,14 +111,14 @@ crt1.o crti.o crtbeginT.o  <入力>  --start-group libgcc.a libgcc_eh.a libc.a -
 ```
 
 - `-l` は `.a` だけを探す。`.a` のない library は使えない。
-- musl なら `-static --crt-dir /usr/lib/musl/lib`。
+- musl なら `-static --libc=musl`。
 - glibc では、`dlopen`・`getaddrinfo`・`getpwnam`・`iconv` などが、静的 link しても起動した機械の shared library を要る
   （glibc の制約）。GNU ld はこれらを使うと警告するが、scarpc はしない。配る program には musl が向く。
 - static PIE は作らない。
 
 ## C library なし
 
-`--no-libc` では `_start` が `main(argc, argv, envp)` を呼び、結果を終了状態にする。system call は `scarp_syscall` で呼ぶ。
+`--libc=none` では `_start` が `main(argc, argv, envp)` を呼び、結果を終了状態にする。system call は `scarp_syscall` で呼ぶ。
 結果は kernel の返す値そのまま（誤りは負の errno）。
 
 ```scarp

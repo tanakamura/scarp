@@ -1,8 +1,9 @@
 unit main
 
-# scarp-driver: the command that makes a program. It finds the C library's start files and libraries, puts them around
+# scarp-driver: the command that makes a program, for this machine or another. It finds the C library's start files and libraries, puts them around
 # the inputs in the order a link wants, and becomes scarpc with them. It knows paths and nothing of what is in the files
-# but whether one begins as an ELF file, an archive or text (a linker script, which stands for other files).
+# but what they begin with: an ELF file and the machine it is for, an archive or text (a linker script, which stands for
+# other files). docs/implementation_note/driver.md says what is looked for where.
 
 mod base
 
@@ -28,6 +29,8 @@ use base::slen
 use base::stat_path
 use base::str_cat
 use base::str_cat3
+use base::str_cmp
+use base::str_contains
 use base::str_empty
 use base::str_eq
 use base::str_from
@@ -44,24 +47,92 @@ use base::write
 F execv(path: *const u8, argv: **u8) -> i32 extern "execv"
 F readlink(path: *const u8, buf: *u8, size: usize) -> i64 extern "readlink"
 F open3(path: *const u8, flags: i32, mode: u32) -> i32 extern "open"
-F read(fd: i32, data: *u8, n: usize) -> i64 extern "read"
+F pread(fd: i32, data: *u8, n: usize, at: i64) -> i64 extern "pread"
 F close(fd: i32) -> i32 extern "close"
 F opendir(path: *const u8) -> *void extern "opendir"
 F readdir(dir: *void) -> *u8 extern "readdir"
 F closedir(dir: *void) -> i32 extern "closedir"
 
-# Driver is what the command line asks for and the command being made. dirs are where -l looks: the -L of the user,
-# then the compiler's and the system's own. as_needed
-# and in_group are the state the command is in so far (put).
+# The C libraries. ANY is none in particular; NONE is a program without one.
+C LIBC_ANY: isize = 0
+C LIBC_GLIBC: isize = 1
+C LIBC_MUSL: isize = 2
+C LIBC_FREEBSD: isize = 3
+C LIBC_LAST: isize = 3
+C LIBC_NONE: isize = 4
+
+# host is the machine the driver itself is for.
+F host() -> Str:
+	ret "x86_64"
+
+F arch_count() -> isize:
+	ret 2
+
+F arch_name(i: isize) -> Str:
+	if i == 0:
+		ret "x86_64"
+	ret "aarch64"
+
+# elf_machine is the e_machine of the files of an arch; all are of 64 bits.
+F elf_machine(arch: Str) -> isize:
+	if str_eq(arch, "aarch64"):
+		ret 183
+	ret 62
+
+F libc_name(libc: isize) -> Str:
+	if libc == LIBC_GLIBC:
+		ret "glibc"
+	if libc == LIBC_MUSL:
+		ret "musl"
+	if libc == LIBC_FREEBSD:
+		ret "freebsd"
+	ret "none"
+
+# libc_system is the system a C library is of. The name is scarpc's, and in the names of the directories of a machine.
+F libc_system(libc: isize) -> Str:
+	if libc == LIBC_FREEBSD:
+		ret "freebsd"
+	ret "linux"
+
+F dynamic_linker(d: *Driver) -> Str:
+	if d.libc == LIBC_FREEBSD:
+		ret "/libexec/ld-elf.so.1"
+	if d.libc == LIBC_MUSL:
+		ret str_cat3(d.mem, "/lib/ld-musl-", d.arch, ".so.1")
+	if str_eq(d.arch, "aarch64"):
+		ret "/lib/ld-linux-aarch64.so.1"
+	ret "/lib64/ld-linux-x86-64.so.2"
+
+# Listing is what machines_in found in a directory: that of a system is long, and looked through more than once.
+R Listing:
+	dir: Str
+	arch: Str
+	names: Vec[Str]
+
+# Driver is what the command line asks for and the command being made. arch and libc are the target: what the options
+# say, then what is found. sysroot is the directory that is / to the target, without its last slash (so empty for / itself),
+# and given tells that the user named it. crt_dir is where the start files are, and the C library itself. gcc is the
+# directory of GCC's own files, gcc_fits whether that GCC is for the same C library. user are the directories of -L, own
+# those where the driver looks for what it adds, dirs where -l looks. passed are the files of other machines that a
+# search went past, listings the directories read. as_needed and in_group are the state the command is in so far (put).
 R Driver:
 	mem: *Arena
 	out: Vec[Str]
+	user: Vec[Str]
+	own: Vec[Str]
 	dirs: Vec[Str]
+	passed: Vec[Str]
+	listings: Vec[Listing]
+	arch: Str
+	libc: isize
 	sysroot: Str
+	given: bool
 	crt_dir: Str
+	gcc_option: Str
+	gcc: Str
+	gcc_fits: bool
 	interp: Str
 	scarpc: Str
-	no_libc: bool
 	static_libc: bool
 	as_needed: bool
 	in_group: bool
@@ -80,8 +151,11 @@ F main(argc: i32, argv: **u8) -> i32 export "main":
 	let d = zero(Driver)
 	d.mem = mem
 	d.out = vec_new(mem, cvt(isize, sizeof(Str)))
+	d.user = vec_new(mem, cvt(isize, sizeof(Str)))
+	d.own = vec_new(mem, cvt(isize, sizeof(Str)))
 	d.dirs = vec_new(mem, cvt(isize, sizeof(Str)))
-	d.interp = "/lib64/ld-linux-x86-64.so.2"
+	d.passed = vec_new(mem, cvt(isize, sizeof(Str)))
+	d.listings = vec_new(mem, cvt(isize, sizeof(Listing)))
 	let rest: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
 	if args.len == 0:
 		stop(mem, "usage: scarp-driver main.scarp [files] [-L DIR] [-l NAME] -o PROGRAM")
@@ -121,15 +195,13 @@ F value_of(d: *Driver, args: *Vec[Str], i: *isize, name: Str, out: *Str) -> bool
 		ret true
 	ret false
 
-# take_options takes the options that say where things are; what is left is in the order of the link.
+# take_options takes the options that say what the target is and where things are; what is left is in the order of the link.
 F take_options(d: *Driver, args: *Vec[Str], rest: *Vec[Str]):
 	let i: isize = 0
 	while i < args.len:
 		let arg = args.data[i]
 		let value = str_empty()
-		if str_eq(arg, "--no-libc"):
-			d.no_libc = true
-		elif str_eq(arg, "-static") || str_eq(arg, "--static"):
+		if str_eq(arg, "-static") || str_eq(arg, "--static"):
 			d.static_libc = true
 		elif str_eq(arg, "-v"):
 			d.verbose = true
@@ -137,10 +209,10 @@ F take_options(d: *Driver, args: *Vec[Str], rest: *Vec[Str]):
 			d.dry_run = true
 		elif str_eq(arg, "-L"):
 			value_of(d, args, &i, "-L", &value)
-			vec_push(&d.dirs, &value)
+			vec_push(&d.user, &value)
 		elif str_has_prefix(arg, "-L"):
 			value = str_from(arg, 2)
-			vec_push(&d.dirs, &value)
+			vec_push(&d.user, &value)
 		elif str_eq(arg, "-l"):
 			value_of(d, args, &i, "-l", &value)
 			value = str_cat(d.mem, "-l", value)
@@ -151,10 +223,83 @@ F take_options(d: *Driver, args: *Vec[Str], rest: *Vec[Str]):
 			vec_push(rest, &arg)
 			value = str_cat(d.mem, "=", value)
 			vec_push(rest, &value)
-		elif !value_of(d, args, &i, "--sysroot", &d.sysroot) && !value_of(d, args, &i, "--crt-dir", &d.crt_dir) && !value_of(d, args, &i, "--dynamic-linker", &d.interp) && !value_of(d, args, &i, "--scarpc", &d.scarpc):
+		elif value_of(d, args, &i, "--arch", &value):
+			set_arch(d, value, value)
+		elif value_of(d, args, &i, "--libc", &value):
+			let libc = LIBC_GLIBC
+			while libc < LIBC_NONE && !str_eq(value, libc_name(libc)):
+				libc = libc + 1
+			if !str_eq(value, libc_name(libc)):
+				stop(d.mem, str_cat(d.mem, value, ": no C library of a program; there are glibc, musl, freebsd and none"))
+			set_libc(d, libc, value)
+		elif value_of(d, args, &i, "--target", &value):
+			take_target(d, value)
+		elif value_of(d, args, &i, "--sysroot", &value):
+			if str_has_prefix(value, "ssh://"):
+				stop(d.mem, str_cat(d.mem, value, ": a sysroot on another machine cannot be read yet"))
+			while str_has_suffix(value, "/"):
+				value = str_sub(value, 0, slen(value) - 1)
+			d.sysroot = value
+			d.given = true
+		elif !value_of(d, args, &i, "--gcc-dir", &d.gcc_option) && !value_of(d, args, &i, "--dynamic-linker", &d.interp) && !value_of(d, args, &i, "--scarpc", &d.scarpc):
 			vec_push(rest, &arg)
 		i = i + 1
+	if slen(d.interp) > 0 && (d.static_libc || d.libc == LIBC_NONE):
+		stop(d.mem, "--dynamic-linker is for a program that is linked when it starts, not a static one")
+	if slen(d.gcc_option) > 0 && d.libc == LIBC_NONE:
+		stop(d.mem, "--gcc-dir is for a program with a C library")
 	ret
+
+# set_arch and set_libc take what an option, whose value is said, asks for: each of the two may be said twice, but not
+# as two things.
+F set_arch(d: *Driver, arch: Str, said: Str):
+	let i: isize = 0
+	while i < arch_count() && !str_eq(arch, arch_name(i)):
+		i = i + 1
+	if i == arch_count():
+		stop(d.mem, str_cat(d.mem, said, ": no machine of a program; there are x86_64 and aarch64 (scarpc makes objects for others)"))
+	if slen(d.arch) > 0 && !str_eq(d.arch, arch):
+		stop(d.mem, str_cat(d.mem, said, str_cat(d.mem, ": the machine is already ", d.arch)))
+	d.arch = arch
+	ret
+
+F set_libc(d: *Driver, libc: isize, said: Str):
+	if d.libc != LIBC_ANY && d.libc != libc:
+		stop(d.mem, str_cat(d.mem, said, str_cat(d.mem, ": the C library is already ", libc_name(d.libc))))
+	d.libc = libc
+	ret
+
+# take_target reads the other way to say the two: <arch>-linux or <arch>-freebsd, with a vendor between them; after linux
+# -gnu, -musl or nothing, after freebsd its version or nothing.
+F take_target(d: *Driver, target: Str):
+	let at = str_index(target, "-")
+	let linux = str_index(target, "-linux")
+	let freebsd = str_index(target, "-freebsd")
+	if at > 0 && linux >= at:
+		let libc = str_from(target, linux + 6)
+		if slen(libc) == 0 || str_eq(libc, "-gnu") || str_eq(libc, "-musl"):
+			set_arch(d, str_sub(target, 0, at), target)
+			if str_eq(libc, "-gnu"):
+				set_libc(d, LIBC_GLIBC, target)
+			elif str_eq(libc, "-musl"):
+				set_libc(d, LIBC_MUSL, target)
+			ret
+	elif at > 0 && freebsd >= at:
+		let version = str_from(target, freebsd + 8)
+		if slen(version) == 0 || (version[0] >= 48 && version[0] <= 57):
+			set_arch(d, str_sub(target, 0, at), target)
+			set_libc(d, LIBC_FREEBSD, target)
+			ret
+	stop(d.mem, str_cat(d.mem, target, ": no target of a program; there are <arch>-linux, with -gnu or -musl, and <arch>-freebsd (scarpc makes objects for others)"))
+	ret
+
+# is_machine tells whether name, of a directory, is that of a machine of the arch: <arch>-...linux... and the like.
+F is_machine(d: *Driver, name: Str) -> bool:
+	ret str_has_prefix(name, str_cat(d.mem, d.arch, "-")) && (str_contains(name, "linux") || str_contains(name, "freebsd"))
+
+# is_machine_of asks for the C library of the target too.
+F is_machine_of(d: *Driver, name: Str) -> bool:
+	ret is_machine(d, name) && str_contains(name, libc_system(d.libc)) && str_contains(name, "musl") == (d.libc == LIBC_MUSL)
 
 F exists(d: *Driver, path: Str) -> bool:
 	let info = zero([18]u64)
@@ -163,23 +308,405 @@ F exists(d: *Driver, path: Str) -> bool:
 F join(d: *Driver, dir: Str, name: Str) -> Str:
 	ret str_cat3(d.mem, dir, "/", name)
 
+# in_sysroot tells whether a path is of the sysroot, when that is not the root of this system.
+F in_sysroot(d: *Driver, path: Str) -> bool:
+	ret slen(d.sysroot) > 0 && str_has_prefix(path, str_cat(d.mem, d.sysroot, "/"))
+
+# locate is the path by which to open what path means, or nothing when there is no such file. In the sysroot a symbolic
+# link to an absolute path means one of the sysroot, as on the system itself; opened as it stands, it would be the file
+# of this system.
+F locate(d: *Driver, path: Str) -> Str:
+	if !in_sysroot(d, path):
+		if exists(d, path):
+			ret path
+		ret str_empty()
+	let at = str_empty()
+	let rest = str_from(path, slen(d.sysroot))
+	let moved = false
+	let links: isize = 0
+	while slen(rest) > 0:
+		let end = str_index_byte(rest, 47)
+		if end < 0:
+			end = slen(rest)
+		let name = str_sub(rest, 0, end)
+		if end < slen(rest):
+			end = end + 1
+		rest = str_from(rest, end)
+		if slen(name) == 0 || str_eq(name, "."):
+			continue
+		if str_eq(name, ".."):
+			# There is nothing above the root.
+			if slen(at) == 0:
+				moved = true
+			else:
+				at = str_sub(at, 0, str_last_index_byte(at, 47))
+			continue
+		let next = join(d, at, name)
+		let link = read_link(d, str_cat(d.mem, d.sysroot, next))
+		if slen(link) == 0:
+			at = next
+			continue
+		links = links + 1
+		if links > 40:
+			ret str_empty()
+		if link[0] == 47:
+			moved = true
+			at = str_empty()
+			link = of_sysroot(d, link)
+		rest = join(d, link, rest)
+	if moved:
+		path = str_cat(d.mem, d.sysroot, at)
+	if exists(d, path):
+		ret path
+	ret str_empty()
+
+# of_sysroot is an absolute path in a file of the sysroot, as one below it. A cross compiler's C library may be of this
+# system instead, and its files name each other with the directory it is in (Debian).
+F of_sysroot(d: *Driver, path: Str) -> Str:
+	if in_sysroot(d, path) && !exists(d, str_cat(d.mem, d.sysroot, path)):
+		ret str_from(path, slen(d.sysroot))
+	ret path
+
+F read_link(d: *Driver, path: Str) -> Str:
+	let text = zero([4096]u8)
+	let n = readlink(cstr(d.mem, path), &text[0], 4096)
+	if n <= 0:
+		ret str_empty()
+	ret str_cat(d.mem, []const char{len: cvt(usize, n), data: ptrcast(*const char, &text[0])}, "")
+
+# The kinds of files, by what they begin with.
+C KIND_NONE: isize = 0
+C KIND_ELF: isize = 1
+C KIND_ARCHIVE: isize = 2
+C KIND_TEXT: isize = 3
+
+# Head is the beginning of a file: its kind and, of an ELF file, its class (1 for 32 bits, 2 for 64), system (EI_OSABI)
+# and machine.
+R Head:
+	kind: isize
+	class: isize
+	system: isize
+	machine: isize
+
+F head_of(d: *Driver, path: Str) -> Head:
+	let h = zero(Head)
+	let fd = open3(cstr(d.mem, path), 0, 0)
+	if fd < 0:
+		ret h
+	h = head_at(fd, 0)
+	if h.kind == KIND_ARCHIVE:
+		member_head(fd, &h)
+	close(fd)
+	ret h
+
+F head_at(fd: i32, at: i64) -> Head:
+	let h = zero(Head)
+	let b = zero([20]u8)
+	let n = pread(fd, &b[0], 20, at)
+	if n < 0:
+		ret h
+	h.kind = KIND_TEXT
+	if n >= 4 && b[0] == 127 && b[1] == 69 && b[2] == 76 && b[3] == 70:
+		h.kind = KIND_ELF
+		h.class = cvt(isize, b[4])
+		h.system = cvt(isize, b[7])
+		h.machine = cvt(isize, b[18]) + cvt(isize, b[19]) * 256
+	elif n >= 8 && b[0] == 33 && b[1] == 60 && b[7] == 10:
+		h.kind = KIND_ARCHIVE
+	ret h
+
+# member_head gives h the class, system and machine of the first ELF file in an archive. An archive without one, or one
+# that only names its members (a thin archive), leaves them 0.
+F member_head(fd: i32, h: *Head):
+	let at: i64 = 8
+	let m = zero([60]u8)
+	while pread(fd, &m[0], 60, at) == 60:
+		let size = decimal(&m[48], 10)
+		let name: i64 = 0
+		if m[0] == 35 && m[1] == 49 && m[2] == 47:
+			# The BSD way: the name is the first bytes of the member.
+			name = decimal(&m[3], 13)
+		let member = head_at(fd, at + 60 + name)
+		if member.kind == KIND_ELF:
+			member.kind = KIND_ARCHIVE
+			*h = member
+			ret
+		at = at + 60 + size + size % 2
+	ret
+
+F decimal(p: *u8, n: isize) -> i64:
+	let value: i64 = 0
+	let i: isize = 0
+	while i < n && *offset(p, i) >= 48 && *offset(p, i) <= 57:
+		value = value * 10 + cvt(i64, *offset(p, i)) - 48
+		i = i + 1
+	ret value
+
+# head_fits tells whether a file that begins so is for the target. A file that does not say is. The marks of a system
+# (3 is GNU's, 9 is FreeBSD's) are on few files, so that only that of another one means anything.
+F head_fits(d: *Driver, h: Head) -> bool:
+	if h.class == 0 && h.kind != KIND_ELF:
+		ret true
+	let other: isize = 9
+	if d.libc == LIBC_FREEBSD:
+		other = 3
+	ret h.class == 2 && h.machine == elf_machine(d.arch) && (h.system != other || d.libc == LIBC_ANY)
+
+# fits tells whether the file at path is for the target: a linker script is what the first file it names is.
+F fits(d: *Driver, path: Str, depth: isize) -> bool:
+	let h = head_of(d, path)
+	if h.kind == KIND_NONE:
+		ret false
+	if h.kind != KIND_TEXT || depth > 8:
+		ret head_fits(d, h)
+	let text = str_empty()
+	if err_is(read_file(d.mem, path, &text)):
+		ret true
+	let at: usize = 0
+	let inside = false
+	while true:
+		let word = script_word(d, path, text, &at)
+		if slen(word) == 0:
+			ret true
+		if str_eq(word, "GROUP") || str_eq(word, "INPUT") || str_eq(word, "AS_NEEDED"):
+			inside = true
+		elif inside && !str_eq(word, "(") && !str_eq(word, ")") && !str_has_prefix(word, "-l"):
+			let file = beside(d, path, word)
+			ret slen(file) == 0 || fits(d, file, depth + 1)
+
+# beside is the file a linker script means by a path, or by a name when it is in the directory of the script itself.
+F beside(d: *Driver, script: Str, word: Str) -> Str:
+	if word[0] == 47:
+		if in_sysroot(d, script):
+			ret locate(d, str_cat(d.mem, d.sysroot, of_sysroot(d, word)))
+		ret locate(d, word)
+	if str_index_byte(script, 47) < 0:
+		ret locate(d, word)
+	ret locate(d, join(d, str_sub(script, 0, str_last_index_byte(script, 47)), word))
+
+# take_file is the file of dir with a name, or nothing when there is none for the target.
+F take_file(d: *Driver, dir: Str, name: Str) -> Str:
+	let file = locate(d, join(d, dir, name))
+	if slen(file) == 0 || fits(d, file, 0):
+		ret file
+	vec_push(&d.passed, &file)
+	if d.verbose:
+		say(d.mem, str_cat(d.mem, file, ": passed over, it is for another machine"))
+	ret str_empty()
+
+# libc_of tells whose C library a directory has. FreeBSD marks its files; the libc.so of glibc is a linker script and
+# that of musl is the library.
+F libc_of(d: *Driver, dir: Str) -> isize:
+	let file = locate(d, join(d, dir, "crt1.o"))
+	if slen(file) > 0 && head_of(d, file).system == 9:
+		ret LIBC_FREEBSD
+	file = locate(d, join(d, dir, "libc.so"))
+	if slen(file) > 0:
+		let h = head_of(d, file)
+		if h.kind == KIND_TEXT:
+			ret LIBC_GLIBC
+		if h.system == 9:
+			ret LIBC_FREEBSD
+		ret LIBC_MUSL
+	if slen(locate(d, join(d, dir, "libc.so.6"))) > 0:
+		ret LIBC_GLIBC
+	if slen(locate(d, join(d, dir, "libc.so.7"))) > 0:
+		ret LIBC_FREEBSD
+	ret LIBC_ANY
+
+# find_target settles the machine, the C library and the sysroot: the first place that has the start files of what is asked for.
+F find_target(d: *Driver):
+	let explicit = d.libc != LIBC_ANY
+	if slen(d.arch) == 0:
+		d.arch = host()
+		if d.given:
+			d.arch = arch_in_sysroot(d)
+	let places: Vec[Str] = vec_new(d.mem, cvt(isize, sizeof(Str)))
+	vec_push(&places, &d.sysroot)
+	if !d.given:
+		cross_places(d, &places)
+	let first = d.libc
+	if !explicit:
+		first = LIBC_GLIBC
+		if !d.given:
+			first = host_libc(d)
+	# The one asked for, or that of this system and then the others, each looked for everywhere before the next: another
+	# package on this system is not to change which it is.
+	let k: isize = 0
+	while k <= LIBC_LAST:
+		let libc = k
+		if k == 0:
+			libc = first
+		k = k + 1
+		let i: isize = 0
+		while i < places.len:
+			d.sysroot = places.data[i]
+			i = i + 1
+			d.crt_dir = crt_dir_of(d, libc, explicit)
+			if slen(d.crt_dir) > 0:
+				d.libc = libc
+				ret
+		if explicit:
+			break
+	let what = d.arch
+	if explicit:
+		what = str_cat3(d.mem, d.arch, " with ", libc_name(d.libc))
+	let text = str_cat3(d.mem, "no start files (crt1.o) of a C library for ", what, " in")
+	let i: isize = 0
+	while i < places.len:
+		let place = places.data[i]
+		if slen(place) == 0:
+			place = "/"
+		text = str_cat3(d.mem, text, " ", place)
+		i = i + 1
+	stop(d.mem, str_cat(d.mem, text, ": the development files of the C library are needed (--sysroot DIR says where the system is that has them, --libc which C library; --libc=none does without)"))
+	ret
+
+# crt_dir_of is the first directory of the sysroot with the start files of a C library. unsure takes the user's word for one that does not show which it is.
+F crt_dir_of(d: *Driver, libc: isize, unsure: bool) -> Str:
+	let dirs = system_dirs(d)
+	let i: isize = 0
+	while i < dirs.len:
+		let dir = dirs.data[i]
+		i = i + 1
+		let file = locate(d, join(d, dir, "crt1.o"))
+		if slen(file) == 0 || !fits(d, file, 0):
+			continue
+		let found = libc_of(d, dir)
+		if libc == LIBC_ANY || found == libc || (unsure && found == LIBC_ANY):
+			ret dir
+	ret str_empty()
+
+# arch_in_sysroot is the machine whose start files the sysroot has.
+F arch_in_sysroot(d: *Driver) -> Str:
+	let found = str_empty()
+	let libc = d.libc
+	d.libc = LIBC_ANY
+	let i: isize = 0
+	while i < arch_count():
+		d.arch = arch_name(i)
+		i = i + 1
+		if slen(crt_dir_of(d, LIBC_ANY, true)) == 0:
+			continue
+		if slen(found) > 0:
+			stop(d.mem, str_cat(d.mem, str_cat3(d.mem, "the sysroot is for ", found, " and for "), str_cat(d.mem, d.arch, ": --arch says which is meant")))
+		found = d.arch
+	if slen(found) == 0:
+		stop(d.mem, str_cat3(d.mem, "no start files (crt1.o) of a C library in ", d.sysroot, ": the development files of the C library are needed there"))
+	d.libc = libc
+	ret found
+
+# host_libc is the C library of this system, whatever the target is.
+F host_libc(d: *Driver) -> isize:
+	let arch = d.arch
+	d.arch = host()
+	let libc = LIBC_GLIBC
+	while libc < LIBC_LAST && slen(crt_dir_of(d, libc, false)) == 0:
+		libc = libc + 1
+	if slen(crt_dir_of(d, libc, false)) == 0:
+		libc = LIBC_GLIBC
+	d.arch = arch
+	ret libc
+
+# cross_places adds the directories where the packages of cross compilers have the C library of a machine.
+F cross_places(d: *Driver, places: *Vec[Str]):
+	let names = machines_in(d, "/usr")
+	let i: isize = 0
+	while i < names.len:
+		let top = join(d, "/usr", names.data[i])
+		i = i + 1
+		add_dir(d, places, join(d, top, "sys-root"))
+		let versions = list_dir(d, join(d, top, "sys-root"), "")
+		sort(&versions, true)
+		let k: isize = 0
+		while k < versions.len:
+			add_dir(d, places, str_cat3(d.mem, top, "/sys-root/", versions.data[k]))
+			k = k + 1
+		add_dir(d, places, join(d, top, "sysroot"))
+		add_dir(d, places, join(d, top, "libc"))
+		add_dir(d, places, top)
+	ret
+
+# machines_in lists the directories of top that have the name of a machine of the arch, in the order of the names.
+F machines_in(d: *Driver, top: Str) -> Vec[Str]:
+	let known: isize = 0
+	while known < d.listings.len:
+		let l = &d.listings.data[known]
+		if same_file(d, l.dir, top) && str_eq(l.arch, d.arch):
+			ret l.names
+		known = known + 1
+	let found: Vec[Str] = vec_new(d.mem, cvt(isize, sizeof(Str)))
+	let names = list_dir(d, top, str_cat(d.mem, d.arch, "-"))
+	let i: isize = 0
+	while i < names.len:
+		if is_machine(d, names.data[i]):
+			vec_push(&found, &names.data[i])
+		i = i + 1
+	sort(&found, false)
+	let listing = Listing{dir: top, arch: d.arch, names: found}
+	vec_push(&d.listings, &listing)
+	ret found
+
+# same_file tells whether two paths are of one file: /lib is often a link to /usr/lib.
+F same_file(d: *Driver, a: Str, b: Str) -> bool:
+	let x = zero([18]u64)
+	let y = zero([18]u64)
+	ret stat_path(cstr(d.mem, a), &x[0]) == 0 && stat_path(cstr(d.mem, b), &y[0]) == 0 && x[0] == y[0] && x[1] == y[1]
+
+# sort puts names in their order, or versions from the newest.
+F sort(v: *Vec[Str], versions: bool):
+	let i: isize = 1
+	while i < v.len:
+		let name = v.data[i]
+		let k = i
+		while k > 0:
+			let before = v.data[k - 1]
+			let swap = str_cmp(name, before) < 0
+			if versions && (newer(name, before) || newer(before, name)):
+				swap = newer(name, before)
+			if !swap:
+				break
+			v.data[k] = before
+			k = k - 1
+		v.data[k] = name
+		i = i + 1
+	ret
+
 # make_command puts the start files and the C library around the inputs, as cc does.
 F make_command(d: *Driver, rest: *Vec[Str]):
-	let own = d.dirs.len
-	let gcc = gcc_dir(d)
-	if slen(d.crt_dir) > 0:
-		vec_push(&d.dirs, &d.crt_dir)
-	if slen(gcc) > 0:
-		vec_push(&d.dirs, &gcc)
-	system_dirs(d)
-	if d.verbose && slen(gcc) == 0 && !d.no_libc:
-		say(d.mem, str_cat3(d.mem, "no GCC under ", d.sysroot, "/usr/lib/gcc or /usr/lib64/gcc: its start files and libgcc are left out, which C and C++ objects may need"))
-	if d.no_libc:
+	if d.libc == LIBC_NONE:
+		if slen(d.arch) == 0:
+			d.arch = host()
+		user_dirs(d)
+		put_target(d)
 		d.static_only = true
 		put(d, "--emit=static-exe")
 		put(d, "--builtin-start")
 		put_inputs(d, rest)
 		ret
+	find_target(d)
+	find_gcc(d)
+	user_dirs(d)
+	# GCC's directory has libraries for programs too (libstdc++). Those of this system are not for a sysroot that the
+	# user names.
+	let gcc_is_here = d.given && slen(d.gcc_option) == 0 && slen(d.sysroot) > 0 && !in_sysroot(d, d.gcc)
+	if slen(d.gcc) > 0 && !gcc_is_here:
+		vec_push(&d.dirs, &d.gcc)
+		vec_push(&d.own, &d.gcc)
+	let system = system_dirs(d)
+	let k: isize = 0
+	while k < system.len:
+		let libc = libc_of(d, system.data[k])
+		if libc == LIBC_ANY || libc == d.libc || str_eq(system.data[k], d.crt_dir):
+			vec_push(&d.dirs, &system.data[k])
+			vec_push(&d.own, &system.data[k])
+		k = k + 1
+	if d.verbose:
+		let gcc = d.gcc
+		if slen(gcc) == 0:
+			gcc = "none: its start files and libgcc are left out, which C and C++ objects may need"
+		say(d.mem, str_cat(d.mem, str_cat3(d.mem, d.arch, ", ", libc_name(d.libc)), str_cat(d.mem, str_cat3(d.mem, "; sysroot ", d.sysroot, "/; start files "), str_cat3(d.mem, d.crt_dir, "; GCC ", gcc))))
+	put_target(d)
 	let first = "Scrt1.o"
 	let begin = "crtbeginS.o"
 	let end = "crtendS.o"
@@ -188,23 +715,17 @@ F make_command(d: *Driver, rest: *Vec[Str]):
 		first = "crt1.o"
 		begin = "crtbeginT.o"
 		end = "crtend.o"
-	if slen(d.crt_dir) == 0:
-		let i = own
-		while i < d.dirs.len && slen(d.crt_dir) == 0:
-			if exists(d, join(d, d.dirs.data[i], first)):
-				d.crt_dir = d.dirs.data[i]
-			i = i + 1
-	if slen(d.crt_dir) == 0 || !exists(d, join(d, d.crt_dir, first)):
-		stop(d.mem, str_cat3(d.mem, "no ", first, ": the development files of the C library are needed (--crt-dir DIR says where they are; --no-libc does without them)"))
 	if d.static_libc:
 		put(d, "--emit=static-exe")
 	else:
 		put(d, "--emit=exe")
+		if slen(d.interp) == 0:
+			d.interp = dynamic_linker(d)
 		put(d, str_cat(d.mem, "--interp=", d.interp))
-	put(d, join(d, d.crt_dir, first))
-	put(d, join(d, d.crt_dir, "crti.o"))
-	if slen(gcc) > 0:
-		put(d, join(d, gcc, begin))
+	put_own(d, d.crt_dir, first)
+	put_own(d, d.crt_dir, "crti.o")
+	if slen(d.gcc) > 0:
+		put_own(d, d.gcc, begin)
 	let modes = put_inputs(d, rest)
 	d.static_only = d.static_libc
 	if modes:
@@ -213,26 +734,74 @@ F make_command(d: *Driver, rest: *Vec[Str]):
 	if d.static_libc:
 		# These need each other.
 		put(d, "--start-group")
-		if slen(gcc) > 0:
-			put(d, join(d, gcc, "libgcc.a"))
-			if exists(d, join(d, gcc, "libgcc_eh.a")):
-				put(d, join(d, gcc, "libgcc_eh.a"))
-		put_library(d, "c")
+		if slen(d.gcc) > 0:
+			put_own(d, d.gcc, "libgcc.a")
+			put_gcc_eh(d)
+		put_libc(d)
 		put(d, "--end-group")
-	elif slen(gcc) > 0:
-		put(d, join(d, gcc, "libgcc.a"))
-		let shared = find_library(d, "gcc_s")
-		if slen(shared) > 0:
-			put(d, "--as-needed")
-			put_file(d, shared, 0)
-			put(d, "--no-as-needed")
-	if !d.static_libc:
-		put_library(d, "c")
-		if slen(gcc) > 0:
-			put(d, join(d, gcc, "libgcc.a"))
-	if slen(gcc) > 0:
-		put(d, join(d, gcc, end))
-	put(d, join(d, d.crt_dir, "crtn.o"))
+	else:
+		if slen(d.gcc) > 0:
+			put_own(d, d.gcc, "libgcc.a")
+			# The libgcc_s of a GCC for another C library is not for this one; musl-gcc takes the static part too.
+			let shared = str_empty()
+			if d.gcc_fits:
+				shared = find_library(d, &d.own, "gcc_s")
+				if slen(shared) == 0:
+					shared = find_library(d, &d.own, ":libgcc_s.so.1")
+			if slen(shared) > 0:
+				put(d, "--as-needed")
+				put_file(d, shared, 0)
+				put(d, "--no-as-needed")
+			else:
+				put_gcc_eh(d)
+		put_libc(d)
+		if slen(d.gcc) > 0:
+			put_own(d, d.gcc, "libgcc.a")
+	if slen(d.gcc) > 0:
+		put_own(d, d.gcc, end)
+	put_own(d, d.crt_dir, "crtn.o")
+	ret
+
+# put_target says the target to scarpc, when it is not the one it takes itself.
+F put_target(d: *Driver):
+	let target = str_cat3(d.mem, d.arch, "-", libc_system(d.libc))
+	if !str_eq(target, "x86_64-linux"):
+		put(d, str_cat(d.mem, "--target=", target))
+	ret
+
+# put_own puts a file the program cannot be without.
+F put_own(d: *Driver, dir: Str, name: Str):
+	let file = take_file(d, dir, name)
+	if slen(file) == 0:
+		stop(d.mem, str_cat(d.mem, str_cat3(d.mem, "no ", name, " for the target in "), dir))
+	put(d, file)
+	ret
+
+F put_gcc_eh(d: *Driver):
+	let file = take_file(d, d.gcc, "libgcc_eh.a")
+	if slen(file) > 0:
+		put(d, file)
+	ret
+
+# put_libc puts the C library that is with the start files, whatever -L has.
+F put_libc(d: *Driver):
+	let one: Vec[Str] = vec_new(d.mem, cvt(isize, sizeof(Str)))
+	vec_push(&one, &d.crt_dir)
+	put_library(d, &one, "c")
+	ret
+
+# user_dirs adds the directories of -L; -L=DIR is one of the sysroot.
+F user_dirs(d: *Driver):
+	let i: isize = 0
+	while i < d.user.len:
+		let dir = d.user.data[i]
+		i = i + 1
+		if str_has_prefix(dir, "="):
+			dir = str_from(dir, 1)
+			if !str_has_prefix(dir, "/"):
+				dir = str_cat(d.mem, "/", dir)
+			dir = str_cat(d.mem, d.sysroot, dir)
+		vec_push(&d.dirs, &dir)
 	ret
 
 # put_inputs puts what the user gave, each -l as the file it is; it tells whether an option that lasts was among them.
@@ -249,9 +818,9 @@ F put_inputs(d: *Driver, rest: *Vec[Str]) -> bool:
 		elif str_eq(arg, "-Bstatic"):
 			d.static_only = true
 		elif str_eq(arg, "-Bdynamic"):
-			d.static_only = d.no_libc || d.static_libc
+			d.static_only = d.static_libc || d.libc == LIBC_NONE
 		elif str_has_prefix(arg, "-l"):
-			put_library(d, str_from(arg, 2))
+			put_library(d, &d.dirs, str_from(arg, 2))
 		elif str_has_prefix(arg, "-") || !str_has_suffix(arg, ".so"):
 			modes = modes || str_eq(arg, "--as-needed") || str_eq(arg, "--whole-archive")
 			put(d, arg)
@@ -259,73 +828,82 @@ F put_inputs(d: *Driver, rest: *Vec[Str]) -> bool:
 			put_file(d, arg, 0)
 	ret modes
 
-# system_dirs adds the directories where systems keep the 64-bit libraries.
-F system_dirs(d: *Driver):
+# system_dirs lists the directories of the sysroot where systems keep libraries: those with the name of a machine first.
+F system_dirs(d: *Driver) -> Vec[Str]:
+	let found: Vec[Str] = vec_new(d.mem, cvt(isize, sizeof(Str)))
+	machine_dirs(d, &found, str_cat(d.mem, d.sysroot, "/usr/lib"))
+	machine_dirs(d, &found, str_cat(d.mem, d.sysroot, "/lib"))
+	add_dir(d, &found, str_cat(d.mem, d.sysroot, "/usr/lib64"))
+	add_dir(d, &found, str_cat(d.mem, d.sysroot, "/lib64"))
+	add_dir(d, &found, str_cat(d.mem, d.sysroot, "/usr/lib"))
+	add_dir(d, &found, str_cat(d.mem, d.sysroot, "/lib"))
+	add_dir(d, &found, str_cat(d.mem, d.sysroot, "/usr/lib/musl/lib"))
+	ret found
+
+F machine_dirs(d: *Driver, dirs: *Vec[Str], top: Str):
+	let real = locate(d, top)
+	if slen(real) == 0:
+		ret
+	let names = machines_in(d, real)
 	let i: isize = 0
-	while i < 6:
-		let dir = "/usr/lib/x86_64-linux-gnu"
-		if i == 1:
-			dir = "/lib/x86_64-linux-gnu"
-		elif i == 2:
-			dir = "/usr/lib64"
-		elif i == 3:
-			dir = "/lib64"
-		elif i == 4:
-			dir = "/usr/lib"
-		elif i == 5:
-			dir = "/lib"
-		let path = str_cat(d.mem, d.sysroot, dir)
-		if exists(d, path):
-			vec_push(&d.dirs, &path)
+	while i < names.len:
+		add_dir(d, dirs, join(d, top, names.data[i]))
 		i = i + 1
 	ret
 
+F add_dir(d: *Driver, dirs: *Vec[Str], path: Str):
+	if slen(locate(d, path)) > 0:
+		vec_push(dirs, &path)
+	ret
+
 # find_library is the file -l name means, or nothing: lib<name>.so before lib<name>.a in each directory, or the very
-# file of -l:file.
-F find_library(d: *Driver, name: Str) -> Str:
+# file of -l:file. Files for other machines are passed over. libgcc is always that of the GCC whose start files are used.
+F find_library(d: *Driver, dirs: *Vec[Str], name: Str) -> Str:
+	if slen(d.gcc) > 0 && (str_eq(name, "gcc") || str_eq(name, "gcc_eh")):
+		ret take_file(d, d.gcc, str_cat3(d.mem, "lib", name, ".a"))
 	let i: isize = 0
-	while i < d.dirs.len:
-		let dir = d.dirs.data[i]
+	while i < dirs.len:
+		let dir = dirs.data[i]
 		i = i + 1
+		let file = str_empty()
 		if slen(name) > 0 && name[0] == 58:
-			let file = join(d, dir, str_from(name, 1))
-			if exists(d, file):
-				ret file
-			continue
-		let base = str_cat3(d.mem, dir, "/lib", name)
-		if !d.static_only && exists(d, str_cat(d.mem, base, ".so")):
-			ret str_cat(d.mem, base, ".so")
-		if exists(d, str_cat(d.mem, base, ".a")):
-			ret str_cat(d.mem, base, ".a")
+			file = take_file(d, dir, str_from(name, 1))
+		else:
+			if !d.static_only:
+				file = take_file(d, dir, str_cat3(d.mem, "lib", name, ".so"))
+			if slen(file) == 0:
+				file = take_file(d, dir, str_cat3(d.mem, "lib", name, ".a"))
+		if slen(file) > 0:
+			ret file
 	ret str_empty()
 
 # put_library puts the file of -l name. The program asks at run time for the name the library says it has, or, when it
 # says none (musl's libc.so), for its file name without the directory it was found in.
-F put_library(d: *Driver, name: Str):
-	let file = find_library(d, name)
+F put_library(d: *Driver, dirs: *Vec[Str], name: Str):
+	d.passed.len = 0
+	let file = find_library(d, dirs, name)
 	if slen(file) == 0:
-		stop(d.mem, str_cat3(d.mem, "no library for -l", name, " in the directories of -L and of the system"))
-	if str_has_suffix(file, ".so") && !is_text(d, file):
-		put(d, str_cat(d.mem, "--needed-name=", str_from(file, str_last_index_byte(file, 47) + 1)))
+		let text = str_cat3(d.mem, "no library for -l", name, " in")
+		let i: isize = 0
+		while i < dirs.len:
+			text = str_cat3(d.mem, text, " ", dirs.data[i])
+			i = i + 1
+		i = 0
+		while i < d.passed.len:
+			text = str_cat3(d.mem, text, "\n  for another machine: ", d.passed.data[i])
+			i = i + 1
+		stop(d.mem, text)
+	if head_of(d, file).kind == KIND_ELF:
+		let own = file
+		if slen(name) > 0 && name[0] != 58:
+			own = str_cat3(d.mem, "/lib", name, ".so")
+		put(d, str_cat(d.mem, "--needed-name=", str_from(own, str_last_index_byte(own, 47) + 1)))
 	put_file(d, file, 0)
 	ret
 
-# is_text tells whether a file that should be a library is a linker script.
-F is_text(d: *Driver, path: Str) -> bool:
-	let fd = open3(cstr(d.mem, path), 0, 0)
-	if fd < 0:
-		ret false
-	let head = zero([4]u8)
-	let n = read(fd, &head[0], 4)
-	close(fd)
-	if n < 4:
-		ret n > 0
-	let elf = head[0] == 127 && head[1] == 69 && head[2] == 76 && head[3] == 70
-	ret !elf && !(head[0] == 33 && head[1] == 60)
-
 # put_file puts a file, or the files a linker script stands for. depth keeps scripts from naming each other forever.
 F put_file(d: *Driver, path: Str, depth: isize):
-	if !is_text(d, path):
+	if head_of(d, path).kind != KIND_TEXT:
 		put(d, path)
 		ret
 	if depth > 8:
@@ -404,51 +982,91 @@ F script_files(d: *Driver, path: Str, text: Str, at: *usize, depth: isize):
 			if !before:
 				put(d, "--no-as-needed")
 			continue
-		let file = word
+		let file = str_empty()
 		if str_has_prefix(word, "-l"):
-			file = find_library(d, str_from(word, 2))
-		elif word[0] == 47:
-			file = str_cat(d.mem, d.sysroot, word)
-			if !exists(d, file):
-				file = word
+			file = find_library(d, &d.dirs, str_from(word, 2))
 		else:
-			file = join(d, str_sub(path, 0, str_last_index_byte(path, 47)), word)
-			if str_index_byte(path, 47) < 0 || !exists(d, file):
-				file = find_library(d, str_cat(d.mem, ":", word))
+			file = beside(d, path, word)
+			if slen(file) == 0 && word[0] != 47:
+				file = find_library(d, &d.dirs, str_cat(d.mem, ":", word))
 		if slen(file) == 0:
 			stop(d.mem, str_cat(d.mem, path, str_cat(d.mem, ": no file for ", word)))
 		put_file(d, file, depth + 1)
 	ret
 
-# gcc_dir is the directory of the newest GCC for this machine that has its start files, or nothing.
-F gcc_dir(d: *Driver) -> Str:
-	let best = str_empty()
+# find_gcc looks for the newest GCC for the target that has its start files: the one of the option, the one whose files
+# are with those of the C library (FreeBSD), that of the sysroot, that of this system (a cross compiler is a program of it).
+F find_gcc(d: *Driver):
+	if slen(d.gcc_option) > 0:
+		d.gcc = d.gcc_option
+		while str_has_suffix(d.gcc, "/"):
+			d.gcc = str_sub(d.gcc, 0, slen(d.gcc) - 1)
+		if !has_gcc(d, d.gcc):
+			stop(d.mem, str_cat(d.mem, d.gcc, ": no GCC for the target there (crtbeginS.o and libgcc.a)"))
+		# lib/gcc/<machine>/<version> tells whose C library it is for; another directory is taken to be for the target's.
+		let above = str_sub(d.gcc, 0, max(0, str_last_index_byte(d.gcc, 47)))
+		let machine = str_from(above, str_last_index_byte(above, 47) + 1)
+		d.gcc_fits = !is_machine(d, machine) || is_machine_of(d, machine)
+		ret
+	d.gcc_fits = true
+	if has_gcc(d, d.crt_dir):
+		d.gcc = d.crt_dir
+		ret
+	gcc_under(d, str_cat(d.mem, d.sysroot, "/usr"))
+	if slen(d.gcc) == 0 && slen(d.sysroot) > 0:
+		gcc_under(d, "/usr")
+	ret
+
+F max(a: isize, b: isize) -> isize:
+	if a > b:
+		ret a
+	ret b
+
+F has_gcc(d: *Driver, dir: Str) -> bool:
+	let begin = locate(d, join(d, dir, "crtbeginS.o"))
+	let library = locate(d, join(d, dir, "libgcc.a"))
+	ret slen(begin) > 0 && slen(library) > 0 && fits(d, begin, 0) && fits(d, library, 0)
+
+# gcc_under looks under top, first for a GCC of the target's C library, then for one of the same system.
+F gcc_under(d: *Driver, top: Str):
 	let newest = str_empty()
-	newest_gcc(d, str_cat(d.mem, d.sysroot, "/usr/lib/gcc"), &best, &newest)
-	newest_gcc(d, str_cat(d.mem, d.sysroot, "/usr/lib64/gcc"), &best, &newest)
-	ret best
+	d.gcc_fits = true
+	newest_gcc(d, join(d, top, "lib/gcc"), &newest)
+	newest_gcc(d, join(d, top, "lib64/gcc"), &newest)
+	newest_gcc(d, join(d, top, "lib/gcc-cross"), &newest)
+	if slen(d.gcc) == 0:
+		d.gcc_fits = false
+		newest_gcc(d, join(d, top, "lib/gcc"), &newest)
+		newest_gcc(d, join(d, top, "lib64/gcc"), &newest)
+		newest_gcc(d, join(d, top, "lib/gcc-cross"), &newest)
+	ret
 
 # newest_gcc looks for a GCC newer than newest in top/<machine>/<version>.
-F newest_gcc(d: *Driver, top: Str, best: *Str, newest: *Str):
-	let machines = list_dir(d, top)
+F newest_gcc(d: *Driver, top: Str, newest: *Str):
+	let real = locate(d, top)
+	if slen(real) == 0:
+		ret
+	let machines = machines_in(d, real)
 	let i: isize = 0
 	while i < machines.len:
 		let machine = machines.data[i]
 		i = i + 1
-		if !str_has_prefix(machine, "x86_64-") || str_index(machine, "linux") < 0:
+		if !str_contains(machine, libc_system(d.libc)) || (d.gcc_fits && !is_machine_of(d, machine)):
 			continue
-		let versions = list_dir(d, join(d, top, machine))
+		let versions = list_dir(d, locate(d, join(d, top, machine)), "")
+		sort(&versions, true)
 		let k: isize = 0
 		while k < versions.len:
 			let version = versions.data[k]
 			k = k + 1
 			let dir = join(d, join(d, top, machine), version)
-			if exists(d, join(d, dir, "crtbeginS.o")) && exists(d, join(d, dir, "libgcc.a")) && newer(version, *newest):
+			if (slen(d.gcc) == 0 || newer(version, *newest)) && has_gcc(d, dir):
 				*newest = version
-				*best = dir
+				d.gcc = dir
 	ret
 
-F list_dir(d: *Driver, path: Str) -> Vec[Str]:
+# list_dir lists the names in a directory that begin with prefix.
+F list_dir(d: *Driver, path: Str, prefix: Str) -> Vec[Str]:
 	let names: Vec[Str] = vec_new(d.mem, cvt(isize, sizeof(Str)))
 	let dir = opendir(cstr(d.mem, path))
 	if dir == null:
@@ -458,16 +1076,15 @@ F list_dir(d: *Driver, path: Str) -> Vec[Str]:
 		if entry == null:
 			break
 		# struct dirent keeps the name after its 19 bytes of numbers.
-		let name = str_cat(d.mem, from_cstr(offset(entry, 19)), "")
-		if name[0] != 46:
+		let name = from_cstr(offset(entry, 19))
+		if name[0] != 46 && str_has_prefix(name, prefix):
+			name = str_cat(d.mem, name, "")
 			vec_push(&names, &name)
 	closedir(dir)
 	ret names
 
-# newer compares versions number by number.
+# newer compares versions number by number, past what is before the first (fc45).
 F newer(a: Str, b: Str) -> bool:
-	if slen(b) == 0:
-		ret true
 	let i: usize = 0
 	let k: usize = 0
 	while i < a.len || k < b.len:
@@ -480,10 +1097,12 @@ F newer(a: Str, b: Str) -> bool:
 F next_number(s: Str, at: *usize) -> isize:
 	let value: isize = 0
 	let i = *at
+	while i < s.len && (s[i] < 48 || s[i] > 57):
+		i = i + 1
 	while i < s.len && s[i] >= 48 && s[i] <= 57:
 		value = value * 10 + cvt(isize, s[i]) - 48
 		i = i + 1
-	*at = i + 1
+	*at = i
 	ret value
 
 # run becomes scarpc with the command, or shows it.

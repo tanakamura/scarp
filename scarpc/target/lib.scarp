@@ -69,8 +69,9 @@ pub F target_default() -> Str:
 # target_find is the target named name, or null when there is none.
 pub F target_find(mem: *Arena, name: Str) -> *Target:
 	let t = ptrcast(*Target, arena_alloc(mem, sizeof(Target)))
-	if str_eq(name, "x86_64-linux"):
-		*t = Target{name: "x86_64-linux", arch: ARCH_X86_64, pointer_size: 8, max_object: 9223372036854775807,
+	if str_eq(name, "x86_64-linux") || str_eq(name, "x86_64-freebsd"):
+		# One ABI, the System V one, and one object format: only --builtin-start is of Linux alone.
+		*t = Target{name: name, arch: ARCH_X86_64, pointer_size: 8, max_object: 9223372036854775807,
 			mul_high: true, induction: true, wide_images: true, leaf_copies: false, float_modes: true, returns_twice: true, debug_view: true, links: true, insns: true, features: ","}
 		ret t
 	if str_eq(name, "wasm32"):
@@ -85,7 +86,7 @@ pub F target_find(mem: *Arena, name: Str) -> *Target:
 
 # target_names lists the names target_find knows, for the message about one it does not.
 pub F target_names() -> Str:
-	ret "x86_64-linux, wasm32, wasm64"
+	ret "x86_64-linux, x86_64-freebsd, wasm32, wasm64"
 
 # target_set_features gives t the features of --features: names between commas. x86-64-v2 and x86-64-v3 stand for
 # those of the levels of the System V ABI.

@@ -22,6 +22,7 @@ pub R Dynamic:
 	version_piece: *LinkPiece
 	need_piece: *LinkPiece
 	rela_piece: *LinkPiece
+	call_piece: *LinkPiece
 	table_piece: *LinkPiece
 
 # dynamic_string is the place of s in .dynstr.
@@ -148,10 +149,19 @@ pub F dynamic_plan(l: *Linker, interp: Str, runpath: Str) -> *Dynamic:
 	memcpy(d.string_piece.made, d.strings.data, cvt(usize, d.strings.len))
 	d.hash_piece = piece_made(l, ".gnu.hash", 1879048182, SHF_ALLOC, 8, 16 + dynamic_bloom(d) * 8 + d.buckets * 4 + cvt(u64, inside.len) * 4)
 	dynamic_header(d.hash_piece, ".dynsym", 0, 0)
-	if l.fixes.len > 0:
-		d.rela_piece = piece_made(l, ".rela.dyn", 4, SHF_ALLOC, 8, cvt(u64, l.fixes.len) * 24)
+	let calls: isize = 0
+	i = 0
+	while i < l.fixes.len:
+		if fix_group(&l.fixes.data[i]) >= 2:
+			calls = calls + 1
+		i = i + 1
+	if l.fixes.len > calls:
+		d.rela_piece = piece_made(l, ".rela.dyn", 4, SHF_ALLOC, 8, cvt(u64, l.fixes.len - calls) * 24)
 		dynamic_header(d.rela_piece, ".dynsym", 0, 24)
-	d.table_piece = piece_made(l, ".dynamic", 6, SHF_ALLOC | SHF_WRITE, 8, cvt(u64, d.needed.len + 26) * 16)
+	if calls > 0:
+		d.call_piece = piece_made(l, ".rela.plt", 4, SHF_ALLOC, 8, cvt(u64, calls) * 24)
+		dynamic_header(d.call_piece, ".dynsym", 0, 24)
+	d.table_piece = piece_made(l, ".dynamic", 6, SHF_ALLOC | SHF_WRITE, 8, cvt(u64, d.needed.len + 30) * 16)
 	dynamic_header(d.table_piece, ".dynstr", 0, 16)
 	ret d
 
@@ -292,23 +302,34 @@ pub F dynamic_write_hash(d: *Dynamic):
 		i = i + 1
 	ret
 
-# dynamic_write_fixes writes the relocations: the relative ones first, whose number it returns, and last the ones that
-# call a function of the program, which may use what the others fill.
+# fix_group orders the relocations: the relative ones, the others, those of the functions that are called, and last the
+# ones that call a function of the program, which may use what the others fill. The last two are a table of their own
+# (.rela.plt), the only one where every dynamic linker takes them: FreeBSD's refuses them in the other.
+pub F fix_group(fix: *Fix) -> isize:
+	if fix.kind == R_X86_64_RELATIVE:
+		ret 0
+	if fix.kind == R_X86_64_JUMP_SLOT:
+		ret 2
+	if fix.kind == R_X86_64_IRELATIVE:
+		ret 3
+	ret 1
+
+# dynamic_write_fixes writes the relocations in the order of their groups and returns the number of the relative ones.
 pub F dynamic_write_fixes(l: *Linker, d: *Dynamic) -> u64:
 	let at: isize = 0
 	let relative: u64 = 0
 	let turn: isize = 0
-	while turn < 3:
+	while turn < 4:
 		let i: isize = 0
+		let table = d.rela_piece
+		if turn >= 2:
+			table = d.call_piece
+		if turn == 2:
+			at = 0
 		while i < l.fixes.len:
 			let fix = &l.fixes.data[i]
 			i = i + 1
-			let group: isize = 1
-			if fix.kind == R_X86_64_RELATIVE:
-				group = 0
-			elif fix.kind == R_X86_64_IRELATIVE:
-				group = 2
-			if group != turn:
+			if fix_group(fix) != turn:
 				continue
 			let symbol: u64 = 0
 			let addend = cvt(u64, fix.addend)
@@ -320,12 +341,12 @@ pub F dynamic_write_fixes(l: *Linker, d: *Dynamic) -> u64:
 				addend = addend + sym_address(l, fix.target)
 				if fix.kind == R_X86_64_TLSDESC:
 					addend = addend - l.tls_start
-			let to = offset(d.rela_piece.made, at)
+			let to = offset(table.made, at)
 			at = at + 24
 			put_u64(to, piece_address(fix.piece) + fix.at)
 			put_u64(offset(to, 8), symbol << 32 | cvt(u64, fix.kind))
 			put_u64(offset(to, 16), addend)
-			if group == 0:
+			if turn == 0:
 				relative = relative + 1
 		turn = turn + 1
 	ret relative
@@ -377,6 +398,10 @@ pub F dynamic_write_table(l: *Linker, d: *Dynamic, relative: u64):
 		dynamic_entry(d, &at, DT_RELAENT, 24)
 		if relative > 0:
 			dynamic_entry(d, &at, DT_RELACOUNT, relative)
+	if d.call_piece != null:
+		dynamic_entry(d, &at, DT_JMPREL, piece_address(d.call_piece))
+		dynamic_entry(d, &at, DT_PLTRELSZ, d.call_piece.size)
+		dynamic_entry(d, &at, DT_PLTREL, DT_RELA)
 	# BIND_NOW, and NOW with PIE.
 	dynamic_entry(d, &at, DT_FLAGS, 8)
 	dynamic_entry(d, &at, DT_FLAGS_1, 134217729)

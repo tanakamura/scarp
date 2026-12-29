@@ -143,7 +143,7 @@ pub F read_sections(r: *Reader) -> Str:
 		if content && !section_ignored(h):
 			if (h.flags & SHF_COMPRESSED) != 0 && !read_compressed(r, h):
 				link_warning(l, r.file.name, str_cat3(mem, h.name, " is left out: it is not compressed as zlib does, or broken", ""))
-			elif str_has_prefix(h.name, ".ctors") || str_has_prefix(h.name, ".dtors"):
+			elif (str_has_prefix(h.name, ".ctors") || str_has_prefix(h.name, ".dtors")) && !calls_ctors(r, h):
 				link_error(l, r.file.name, "constructors in a section that is not linked: ", h.name)
 			elif h.kind != cvt(u64, SHT_PROGBITS) && h.kind != cvt(u64, SHT_NOBITS) && h.kind != SHT_NOTE && h.kind != SHT_INIT_ARRAY && h.kind != SHT_FINI_ARRAY && h.kind != SHT_PREINIT_ARRAY && h.kind != SHT_X86_64_UNWIND:
 				link_error(l, r.file.name, "a section of a type that is not linked: ", h.name)
@@ -174,6 +174,16 @@ pub F read_sections(r: *Reader) -> Str:
 			if slen(why) != 0:
 				ret why
 	ret str_empty()
+
+# calls_ctors tells whether the constructors in a .ctors or .dtors are called. The start files do it, not the system,
+# and GCC's have not for long; those of FreeBSD do. They are the first object with the sections, and begin each with -1,
+# which nothing else has. One with a priority would need its place among the others.
+pub F calls_ctors(r: *Reader, h: *Header) -> bool:
+	if !str_eq(h.name, ".ctors") && !str_eq(h.name, ".dtors"):
+		ret false
+	if !r.l.calls_ctors && h.size == 8 && h.kind == cvt(u64, SHT_PROGBITS):
+		r.l.calls_ctors = elf_u64(bytes_at(r.data, h.at)) + 1 == 0
+	ret r.l.calls_ctors
 
 # read_compressed makes the header h that of the bytes before they were compressed (h.whole).
 pub F read_compressed(r: *Reader, h: *Header) -> bool:

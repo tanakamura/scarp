@@ -90,7 +90,7 @@ pub F section_rank(l: *Linker, s: *OutSection) -> isize:
 			ret RANK_READ + 5
 		if str_eq(name, ".gnu.version_r"):
 			ret RANK_READ + 6
-		if str_eq(name, ".rela.dyn") || str_eq(name, ".rela.iplt"):
+		if str_eq(name, ".rela.dyn") || str_eq(name, ".rela.plt") || str_eq(name, ".rela.iplt"):
 			ret RANK_READ + 7
 		if str_eq(name, ".eh_frame_hdr"):
 			ret RANK_READ + 10

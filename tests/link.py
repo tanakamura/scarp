@@ -110,6 +110,9 @@ def well_formed(t, path):
         assert not (w and x), 'a segment that is written and run'
         assert (int(at, 16)-int(address, 16)) % int(align, 16) == 0
     assert re.search(r'GNU_STACK.*RW ', text), 'the stack can be run'
+    # FreeBSD's dynamic linker takes the relocations of calls only in the table of their own.
+    for name, table in re.findall(r"^Relocation section '(\S+)'(.*?)(?:\n\n|\Z)", text, re.M | re.S):
+        assert name != '.rela.dyn' or not re.search('JUMP_SLO|IRELATIV', table), 'calls in .rela.dyn'
     return text
 
 
@@ -345,15 +348,15 @@ def musl(t):
     if not (lib/'Scrt1.o').is_file():
         raise Skip('musl')
     main = t.scarp('main.scarp', text='unit main\n\nF puts(s: *const u8) -> i32 extern "puts"\n\nF main() -> i32 export "main":\n\tputs("musl\\0".data)\n\tret 3\n')
-    t.driver(main, '--crt-dir', lib, '--dynamic-linker', '/lib/ld-musl-x86_64.so.1', '-o', t.work/'program')
+    t.driver(main, '--libc=musl', '-o', t.work/'program')
     assert result(t, t.work/'program') == (3, b'musl\n', b'')
     assert re.findall(r'\(NEEDED\).*\[(.*)\]', well_formed(t, t.work/'program')) == ['libc.so']
-    t.driver('-static', main, '--crt-dir', lib, '-o', 'program')
+    t.driver('-static', main, '--libc=musl', '-o', 'program')
     assert result(t, t.work/'program') == (3, b'musl\n', b'') and 'NEEDED' not in well_formed(t, t.work/'program')
     need('musl-gcc')
     for flags in ([], ['-fPIC', '-mtls-dialect=gnu2'], ['-fPIC', '-mtls-dialect=gnu']):
         t.run('musl-gcc', '-O2', *flags, '-c', HERE/'tls_alignment.c', '-o', 'tls.o')
-        t.driver('-static', 'tls.o', '--crt-dir', lib, '-o', 'mine')
+        t.driver('-static', 'tls.o', '--libc=musl', '-o', 'mine')
         t.run('musl-gcc', '-static', 'tls.o', '-o', 'other')
         assert result(t, t.work/'mine') == result(t, t.work/'other')
 
@@ -363,7 +366,7 @@ def musl(t):
 @case
 def no_libc(t):
     out = t.work/'program'
-    t.driver('--no-libc', HERE/'nolibc.scarp', '-o', out)
+    t.driver('--libc=none', HERE/'nolibc.scarp', '-o', out)
     assert t.run(out, 'a', 'bcd', status=42, env={'X': '1'}).stdout == b'hello\na\nbcd\n'
     text = well_formed(t, out)
     assert 'NEEDED' not in text and 'INTERP' not in text and 'EXEC (' in text, text
@@ -372,9 +375,9 @@ def no_libc(t):
     t.run('ar', 'rcs', 'libextra.a', c)
     main = 'unit main\n\nF twice(x: i32) -> i32 extern "twice"\n\nF main() -> i32 export "main":\n\tret twice(5)\n'
     (t.work/'main.scarp').write_text(main)
-    t.driver('--no-libc', t.work/'main.scarp', '-L.', '-lextra', '-o', out)
+    t.driver('--libc=none', t.work/'main.scarp', '-L.', '-lextra', '-o', out)
     t.run(out, status=14)
-    t.fails('needs a C library', args=['--no-libc', t.cc('tls.c', text='__thread int k; int main(void){ return k; }')])
+    t.fails('needs a C library', args=['--libc=none', t.cc('tls.c', text='__thread int k; int main(void){ return k; }')])
     t.run(t.scarpc, '--emit=static-exe', '--builtin-start', c, '-o', 'never', status=2)
 
 
@@ -388,9 +391,9 @@ def order_of_cc(t):
     start_files(t, '-static')
 
 
-def start_files(t, *mode):
+def start_files(t, *mode, cc='cc', target=()):
     main = t.cc('main.c', text='int main(void){return 0;}')
-    text = t.run('cc', *mode, '-###', main, '-lm', '-o', 'x', env={**os.environ, 'LC_ALL': 'C'}).stderr.decode().splitlines()
+    text = t.run(cc, *mode, '-###', main, '-lm', '-o', 'x', env={**os.environ, 'LC_ALL': 'C'}).stderr.decode().splitlines()
     text = next((x for x in text if 'crti.o' in x), None)
     if text is None:
         raise Skip('cc -###')
@@ -398,7 +401,7 @@ def start_files(t, *mode):
              '-lgcc_s_asneeded': 'libgcc_s', '-lgcc_eh': 'libgcc_eh'}
     theirs = [words.get(w) or Path(w).name for w in text.replace('"', '').split() if w in words or w.endswith('.o')]
     mine = []
-    for w in t.driver(*mode, '--dry-run', main, '-lm', '-o', 'x').stdout.decode().split():
+    for w in t.driver(*mode, *target, '--dry-run', main, '-lm', '-o', 'x').stdout.decode().split():
         name = Path(w).name
         word = name if name.endswith('.o') or name == 'libgcc.a' else re.split(r'[.-]', name)[0]
         if word in ('libm', 'libc', 'libgcc_s', 'libgcc_eh') or word == name and (name.endswith('.o') or name == 'libgcc.a'):
@@ -418,7 +421,7 @@ def driver_options(t):
     assert './libone.so' in show('-L.', '-lone', '-o', 'x')
     assert './libone.a' in show('-L.', '-Bstatic', '-lone', '-Bdynamic', '-o', 'x')
     assert './libone.a' in show('-L', '.', '-l:libone.a', '-o', 'x')
-    assert './libone.a' in show('-L.', '-l', 'one', '--no-libc', '-o', 'x')
+    assert './libone.a' in show('-L.', '-l', 'one', '--libc=none', '-o', 'x')
     # What the driver does not know goes to scarpc where it stands.
     line = show('a.scarp', '--jobs=3', 'b.o', '--link-map', 'm', '-o', '-strange')
     at = line.index('a.scarp')
@@ -429,46 +432,278 @@ def driver_options(t):
     (t.work/'libodd.so').write_text('SECTIONS { }')
     for name, word in (('loop', 'name each other'), ('open', 'without its end'), ('odd', 'SECTIONS'), ('missing', 'no library')):
         t.fails(word, args=['-L.', f'-l{name}'])
-    t.fails('--no-libc', args=['--crt-dir', t.work, o])
-    p = t.driver('-v', '--no-libc', HERE/'nolibc.scarp', '-o', 'x')
+    for words, args in ((['wrong: no C library'], ['--libc=wrong']), (['already x86_64'], ['--arch=x86_64', '--target=aarch64-linux']),
+                        (['already glibc'], ['--libc', 'glibc', '--target=x86_64-pc-linux-musl']), (['no machine of a program'], ['--arch=riscv64']),
+                        (['not a static one'], ['-static', '--dynamic-linker=/x']), (['with a C library'], ['--libc=none', '--gcc-dir=/x']),
+                        (['no GCC for the target there'], ['--gcc-dir', t.work]), (['cannot be read yet'], ['--sysroot=ssh://host'])):
+        t.fails(*words, args=[*args, o])
+    # The C library is the one of the start files, whatever is in the directories of -L.
+    (t.work/'own').mkdir()
+    shutil.copy(t.work/'libone.so', t.work/'own/libc.so')
+    assert not any('own/libc' in w for w in show('-Lown', o, '-o', 'x'))
+    # -L=DIR is in the sysroot.
+    shutil.copy(t.work/'libone.a', t.work/'own')
+    line = t.driver('--dry-run', '--libc=none', f'--sysroot={t.work}/', '-L=/own', '-L=own', '-lone', '-o', 'x').stdout.decode().split()
+    assert f'{t.work}/own/libone.a' in line, line
+    p = t.driver('-v', '--libc=none', HERE/'nolibc.scarp', '-o', 'x')
     assert b'--builtin-start' in p.stderr
 
 
 @case
 def sysroot(t):
-    """A system without GCC's start files, and without cc and ld on the PATH."""
+    """The C library of another directory with the GCC of this system, and without cc and ld on the PATH."""
     lib = t.work/'root/usr/lib'
     lib.mkdir(parents=True)
     found = {Path(w).name: w for w in t.driver('--dry-run', 'x.o', '-o', 'x').stdout.decode().split()}
     for name in ('Scrt1.o', 'crti.o', 'crtn.o', 'libc.so.6', 'libc_nonshared.a', 'ld-linux-x86-64.so.2'):
         shutil.copy(found[name], lib/name)
+    shutil.copy(Path(found['Scrt1.o']).with_name('crt1.o'), lib)
     (lib/'libc.so').write_text('OUTPUT_FORMAT(elf64-x86-64)\nGROUP ( /usr/lib/libc.so.6 /usr/lib/libc_nonshared.a  AS_NEEDED ( /usr/lib/ld-linux-x86-64.so.2 ) )\n')
     p = t.driver('-v', '--sysroot', t.work/'root', HERE/'uses_libc.scarp', '-o', 'program', env={'PATH': '/none', 'HOME': str(t.work)})
-    assert b'crtbegin' not in p.stderr and b' /usr/lib/' not in p.stderr, p.stderr
+    others = [w for w in p.stderr.decode().split() if w.startswith(('/usr', '/lib')) and '/gcc/' not in w]
+    assert not others, others
     assert result(t, t.work/'program')[0] == 5
-    assert b'no GCC under' in p.stderr, p.stderr
+    # The libraries beside this system's GCC are not of the sysroot.
+    t.fails('no library for -lstdc++', args=['--sysroot', t.work/'root', '-lstdc++', 'x.o'])
 
 
 @case
 def newest_gcc(t):
     """The newest GCC is found in either directory that systems keep it in."""
-    lib = t.work/'root/usr/lib'
-    lib.mkdir(parents=True)
-    for name in ('Scrt1.o', 'crti.o', 'crtn.o', 'libc.so.6'):
-        (lib/name).write_bytes(b'\x7fELF')
-    (lib/'libc.so').write_text('GROUP ( /usr/lib/libc.so.6 )')
+    tree(t.work/'root', libc_files('usr/lib'))
     def gcc(place, version):
-        dir = t.work/'root/usr'/place/'gcc/x86_64-any-linux'/version
-        dir.mkdir(parents=True)
-        for name in ('crtbeginS.o', 'crtendS.o', 'libgcc.a'):
-            (dir/name).touch()
-        line = t.driver('-v', '--dry-run', '--sysroot', t.work/'root', 'x.o', '-o', 'x')
-        assert b'no GCC under' not in line.stderr
+        tree(t.work/'root', gcc_files(f'usr/{place}/gcc/x86_64-any-linux/{version}'))
+        line = t.driver('--dry-run', '--sysroot', t.work/'root', 'x.o', '-o', 'x')
         return next(w for w in line.stdout.decode().split() if w.endswith('crtbeginS.o'))
     assert '/lib64/gcc/x86_64-any-linux/9/' in gcc('lib64', '9')
     assert '/lib/gcc/x86_64-any-linux/10.2/' in gcc('lib', '10.2')
     assert '/lib/gcc/x86_64-any-linux/10.2/' in gcc('lib64', '10')
     assert '/lib64/gcc/x86_64-any-linux/11/' in gcc('lib64', '11')
+    chosen = t.work/'root/usr/lib64/gcc/x86_64-any-linux/9'
+    line = t.driver('--dry-run', '--sysroot', t.work/'root', '--gcc-dir', chosen, 'x.o', '-o', 'x').stdout.decode()
+    assert f'{chosen}/crtbeginS.o' in line and '/11/' not in line
+
+
+X86, ARM, I386 = (2, 62), (2, 183), (1, 3)
+
+
+def elf(machine, system=0):
+    """The header of an ELF file, which is all that the driver reads."""
+    return b'\x7fELF'+bytes([machine[0], 1, 1, system])+bytes(8)+struct.pack('<HHI', 3, machine[1], 1)+bytes(40)
+
+
+def archive(*members):
+    out = b'!<arch>\n'
+    for name, data in members:
+        out += f'{name:<16}{0:<12}{0:<6}{0:<6}{644:<8}{len(data):<10}`\n'.encode()+data+b'\n'*(len(data) % 2)
+    return out
+
+
+def tree(top, files):
+    """Files by their names: bytes, text, or a Path for a symbolic link."""
+    for name, data in files.items():
+        path = top/name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(data, Path):
+            path.symlink_to(data)
+        else:
+            path.write_bytes(data.encode() if isinstance(data, str) else data)
+    return top
+
+
+def libc_files(at, machine=X86, script=None, musl=False, freebsd=False):
+    e = elf(machine, 9 if freebsd else 0)
+    files = {f'{at}/{n}': e for n in ('Scrt1.o', 'crt1.o', 'crti.o', 'crtn.o')} | {f'{at}/libc.a': archive(('/', b'\0'*4), ('a.o/', e))}
+    if musl:
+        return files | {f'{at}/libc.so': e}
+    if freebsd:
+        return files | {f'{at}/libc.so': script}
+    return files | {f'{at}/libc.so.6': e, f'{at}/libc.so': script or f'/* GNU ld script */ GROUP ( /{at}/libc.so.6 )'}
+
+
+def gcc_files(at, machine=X86):
+    e = elf(machine)
+    return {f'{at}/{n}': e for n in ('crtbeginS.o', 'crtbeginT.o', 'crtendS.o', 'crtend.o')} | {f'{at}/{n}': archive(('a.o/', e)) for n in ('libgcc.a', 'libgcc_eh.a')}
+
+
+def in_root(t, name, files):
+    """The driver on a system that has just these files: what it makes of a command line, or its message."""
+    need('unshare', 'chroot')
+    top = tree(t.work/name, files)
+    if not (t.work/'driver').exists():
+        t.driver('-static', ROOT/'scarpc/driver.scarp', '-o', t.work/'driver')
+    shutil.copy(t.work/'driver', top/'driver')
+    if t.run('unshare', '-r', 'chroot', top, '/driver', status=None).stderr[:13] != b'scarp-driver:':
+        raise Skip('unprivileged chroot')
+    def show(*args):
+        p = t.run('unshare', '-r', 'chroot', top, '/driver', '--scarpc', '/scarpc', '--dry-run', *args, 'x.o', '-o', 'x', status=None)
+        return (p.stdout+p.stderr).decode()
+    return show
+
+
+CROSS = 'aarch64-linux-gnu-'
+
+
+@case
+def cross_order(t):
+    """For another machine: what cc for it takes, and its ld makes the same of the driver's command."""
+    need(CROSS+'gcc')
+    start_files(t, cc=CROSS+'gcc', target=['--target=aarch64-linux'])
+    start_files(t, '-static', cc=CROSS+'gcc', target=['--target=aarch64-linux-gnu'])
+    t.run(CROSS+'gcc', '-O2', '-c', '-x', 'c', '-', '-o', 'main.o', data=b'#include <stdio.h>\n#include <math.h>\nint main(int n, char **v){ printf("%f\\n", sin(n)); return 0; }')
+    for mode, flags in ((), ('-pie',)), (('-static',), ('-static',)):
+        line = t.driver(*mode, '--target=aarch64-unknown-linux-gnu', '--dry-run', 'main.o', '-lm', '-o', 'mine').stdout.decode().split()[1:]
+        assert line[0] == '--target=aarch64-linux' and not any(re.match(r'(/usr)?/lib(64)?/[^/]*$', w) for w in line), line
+        line = [w.replace('--interp=', '--dynamic-linker=') for w in line if not re.match('--(target|emit|needed-name)=', w)]
+        t.run(CROSS+'ld', '--eh-frame-hdr', *flags, *line)
+        t.run(CROSS+'gcc', *mode, 'main.o', '-lm', '-o', 'theirs')
+        facts = [re.findall(r'\(NEEDED\).*|interpreter: .*|(?<=Entry point address: ).*(?=x)|Machine:.*', t.run('readelf', '-hld', name, env={**os.environ, 'LC_ALL': 'C'}).stdout.decode()) for name in ('mine', 'theirs')]
+        assert facts[0] == facts[1] and len(facts[0]) > 1, facts
+
+
+def has(text, *words, no=()):
+    for w in words:
+        assert w in text, f'{w!r} is not in: {text}'
+    for w in no:
+        assert w not in text, f'{w!r} is in: {text}'
+
+
+# The places of the files are those of docs/implementation_note/toolchain-layouts.md.
+
+@case
+def layout_arch(t):
+    show = in_root(t, 'arch', libc_files('usr/lib') | libc_files('usr/lib32', I386) | {'usr/lib64': Path('lib'), 'lib': Path('usr/lib'), 'lib64': Path('usr/lib')}
+                   | gcc_files('usr/lib/gcc/x86_64-pc-linux-gnu/16') | gcc_files('usr/lib/gcc/x86_64-pc-linux-gnu/15.3.0')
+                   | libc_files('usr/lib/musl/lib', musl=True)
+                   | libc_files('usr/aarch64-linux-gnu/lib', ARM, 'GROUP ( /lib/libc.so.6 )') | {'usr/aarch64-linux-gnu/lib64': Path('lib')}
+                   | gcc_files('usr/lib/gcc/aarch64-linux-gnu/16.2.0', ARM)
+                   | {'usr/lib/libz.so': elf(X86), 'usr/lib32/libz.so': elf(I386), 'usr/lib32/libold.a': archive(('a.o/', elf(I386)))})
+    has(show(), '/lib64/ld-linux-x86-64.so.2', ' /usr/lib64/Scrt1.o', '/usr/lib/gcc/x86_64-pc-linux-gnu/16/crtbeginS.o', no=['musl', '--target'])
+    has(show('--libc=musl'), '--interp=/lib/ld-musl-x86_64.so.1', ' /usr/lib/musl/lib/Scrt1.o', ' /usr/lib/musl/lib/libc.so', '/16/libgcc_eh.a', no=['/usr/lib/Scrt1', 'libc.so.6'])
+    has(show('--arch=aarch64'), '--target=aarch64-linux', '--interp=/lib/ld-linux-aarch64.so.1', ' /usr/aarch64-linux-gnu/lib/libc.so.6', '/usr/lib/gcc/aarch64-linux-gnu/16.2.0/crtbeginS.o', no=['x86_64'])
+    # A library of another machine is passed over, and named when there is no other.
+    has(show('-L/usr/lib32', '-lz'), ' /usr/lib64/libz.so', no=['lib32'])
+    has(show('-L/usr/lib32', '-lold'), 'no library for -lold', 'for another machine: /usr/lib32/libold.a')
+    has(show('--arch=aarch64', '-L/usr/lib', '-lz'), 'no library for -lz', 'for another machine: /usr/lib/libz.so')
+    has(show('--arch=aarch64', '--libc=musl'), 'no start files (crt1.o) of a C library for aarch64 with musl in / /usr/aarch64-linux-gnu', '--sysroot')
+
+
+@case
+def layout_debian(t):
+    cross = libc_files('usr/aarch64-linux-gnu/lib', ARM, 'GROUP ( /usr/aarch64-linux-gnu/lib/libc.so.6 )') | gcc_files('usr/lib/gcc-cross/aarch64-linux-gnu/14', ARM)
+    multi = libc_files('usr/lib/aarch64-linux-gnu', ARM) | {'usr/lib/aarch64-linux-gnu/libz.so': elf(ARM)}
+    musl = libc_files('usr/lib/aarch64-linux-musl', ARM, musl=True)
+    native = libc_files('usr/lib/x86_64-linux-gnu') | gcc_files('usr/lib/gcc/x86_64-linux-gnu/14') | {'lib': Path('usr/lib')} | libc_files('usr/lib/x86_64-linux-musl', musl=True)
+    arm = ' /usr/aarch64-linux-gnu/lib/Scrt1.o'
+    show = in_root(t, 'cross', native | cross)
+    has(show(), ' /usr/lib/x86_64-linux-gnu/Scrt1.o', no=['musl', 'aarch64'])
+    has(show('--target=x86_64-linux-musl'), ' /usr/lib/x86_64-linux-musl/libc.so', '/14/libgcc_eh.a')
+    has(show('--arch=aarch64'), arm, ' /usr/aarch64-linux-gnu/lib/libc.so.6', '/gcc-cross/aarch64-linux-gnu/14/crtbeginS.o')
+    has(show('--arch=aarch64', '--sysroot=/usr/aarch64-linux-gnu'), arm, ' /usr/aarch64-linux-gnu/lib/libc.so.6')
+    # Another package does not change the C library; one that has more than it is before the cross compiler's.
+    show = in_root(t, 'musl', native | cross | musl)
+    has(show('--arch=aarch64'), arm, no=['musl'])
+    has(show('--arch=aarch64', '--libc=musl'), ' /usr/lib/aarch64-linux-musl/libc.so', '/14/libgcc_eh.a', 'ld-musl-aarch64', no=['gnu/lib/'])
+    show = in_root(t, 'multiarch', native | cross | multi | musl)
+    has(show('--arch=aarch64', '-lz'), ' /usr/lib/aarch64-linux-gnu/Scrt1.o', ' /usr/lib/aarch64-linux-gnu/libz.so', '/gcc-cross/', no=[arm])
+    # The machine comes before the C library: of two, neither is taken for the other.
+    has(show('--sysroot=/', '--libc=musl'), 'for x86_64 and for aarch64: --arch')
+
+
+@case
+def layout_fedora(t):
+    inner = 'usr/aarch64-redhat-linux/sys-root'
+    show = in_root(t, 'fedora', libc_files('usr/lib64') | libc_files('usr/lib', I386) | {'lib64': Path('usr/lib64'), 'lib': Path('usr/lib')}
+                   | gcc_files('usr/lib/gcc/x86_64-redhat-linux/16') | gcc_files('usr/lib/gcc/aarch64-linux-gnu/16', ARM)
+                   | libc_files(inner+'/fc44/usr/lib64', ARM, 'GROUP ( /usr/lib64/libc.so.6 )') | libc_files(inner+'/fc45/usr/lib64', ARM, 'GROUP ( /usr/lib64/libc.so.6 )'))
+    has(show(), ' /usr/lib64/Scrt1.o', ' /usr/lib64/libc.so.6', no=[' /usr/lib/lib'])
+    has(show('--arch=aarch64'), f' /{inner}/fc45/usr/lib64/libc.so.6', '/usr/lib/gcc/aarch64-linux-gnu/16/', no=['fc44'])
+
+
+@case
+def layout_others(t):
+    # Alpine: musl without being asked.
+    show = in_root(t, 'alpine', libc_files('usr/lib', musl=True) | gcc_files('usr/lib/gcc/x86_64-alpine-linux-musl/15.2.0') | {'usr/lib/libgcc_s.so': 'GROUP ( libgcc_s.so.1 -lgcc )', 'usr/lib/libgcc_s.so.1': elf(X86)})
+    for args in ((), ('--libc=musl',), ('--target=x86_64-linux-musl',)):
+        has(show(*args), '--interp=/lib/ld-musl-x86_64.so.1', '--needed-name=libc.so /usr/lib/libc.so', 'libgcc_s.so.1 /usr/lib/gcc/x86_64-alpine-linux-musl/15.2.0/libgcc.a')
+    # openSUSE: sys-root is the root, and not the usr in it.
+    suse = 'usr/aarch64-suse-linux/sys-root/usr/lib64'
+    show = in_root(t, 'suse', libc_files('usr/lib64') | libc_files(suse, ARM, 'GROUP ( /usr/lib64/libc.so.6 )') | gcc_files('usr/lib64/gcc/aarch64-suse-linux/16', ARM))
+    has(show('--arch=aarch64'), f' /{suse}/libc.so.6', '/usr/lib64/gcc/aarch64-suse-linux/16/crtendS.o')
+    # FreeBSD: GCC's files are with the C library, and never those of a Linux.
+    script = 'GROUP ( /lib/libc.so.7 /usr/lib/libc_nonshared.a )'
+    base = libc_files('usr/lib', script=script, freebsd=True) | gcc_files('usr/lib') | {'lib/libc.so.7': elf(X86, 9), 'usr/lib/libc_nonshared.a': archive(), 'usr/lib/libm.so': Path('../../lib/libm.so.5'), 'lib/libm.so.5': elf(X86, 9)}
+    linux = libc_files('usr/lib64') | gcc_files('usr/lib/gcc/x86_64-pc-linux-gnu/16') | {'usr/lib64/libz.so': elf(X86, 3)}
+    show = in_root(t, 'linux', linux | {f'srv/{k}': v for k, v in base.items()} | {f'bare/{k}': v for k, v in base.items() if 'gcc' not in k})
+    for args in ((), ('--libc=freebsd',), ('--target=x86_64-unknown-freebsd15.2',)):
+        has(show('--sysroot=/srv', '-lm', *args), '--target=x86_64-freebsd', '--interp=/libexec/ld-elf.so.1', ' /srv/usr/lib/crtbeginS.o', ' /srv/lib/libc.so.7', ' /srv/usr/lib/libm.so', no=['linux-gnu', 'x86_64-linux'])
+    has(show('--sysroot=/bare'), ' /bare/usr/lib/crti.o', no=['crtbegin', 'libgcc'])
+    has(show('--sysroot=/srv', '-L/usr/lib64', '-lz'), 'no library for -lz', 'for another machine: /usr/lib64/libz.so')
+    has(show('--sysroot=/srv', '--libc=glibc'), 'x86_64 with glibc in /srv')
+    has(show('--libc=freebsd'), 'x86_64 with freebsd in /:')
+
+
+@case
+def layout_sysroot(t):
+    """The root of another system, whose links and scripts name files by the paths they have there."""
+    host = libc_files('usr/lib') | gcc_files('usr/lib/gcc/x86_64-pc-linux-gnu/16') | {'usr/lib/libz.so.1': elf(X86), 'usr/lib/libstdc++.so': elf(X86), 'usr/lib/libw.so': elf(X86)}
+    other = libc_files('usr/lib') | {'lib': Path('/usr/lib'), 'usr/lib/libz.so': Path('/usr/lib/libz.so.1'), 'usr/lib/libz.so.1': elf(X86), 'usr/lib/libup.so': Path('../../../../usr/lib/libz.so.1'),
+                                     'usr/lib/libw.so': Path('/usr/lib/libw.so.2'), 'usr/lib/libround.so': Path('libround.so')}
+    board = libc_files('usr/lib/aarch64-linux-gnu', ARM) | gcc_files('usr/lib/gcc/aarch64-linux-gnu/12', ARM)
+    show = in_root(t, 'host', host | {f'srv/{k}': v for k, v in other.items()} | {f'board/{k}': v for k, v in board.items()} | {f'plain/{k}': v for k, v in libc_files('lib', musl=True).items() if 'libc.so' not in k})
+    has(show('--sysroot=/srv/', '-lz', '-lup'), '--needed-name=libz.so /srv/usr/lib/libz.so.1', '--needed-name=libup.so /srv/usr/lib/libz.so.1', ' /srv/usr/lib/Scrt1.o', no=[' /usr/lib/lib', ' /usr/lib/S'])
+    has(show('--sysroot=/srv', '-lw'), 'no library for -lw')
+    has(show('--sysroot=/srv', '-lround'), 'no library for -lround')
+    # The machine is that of the start files there.
+    has(show('--sysroot=/board'), '--target=aarch64-linux', ' /board/usr/lib/aarch64-linux-gnu/libc.so.6', ' /board/usr/lib/gcc/aarch64-linux-gnu/12/crtbeginS.o')
+    has(show('--sysroot=/board', '--arch=x86_64'), 'no start files', 'x86_64 in /board')
+    has(show('--sysroot=/none'), 'no start files', '/none')
+    # A directory that does not show whose C library it has needs to be told.
+    has(show('--sysroot=/plain', '-static'), 'no start files')
+    has(show('--sysroot=/plain', '-static', '--libc=musl'), ' /plain/lib/libc.a')
+
+
+@case
+def targets_refused(t):
+    for name in ('wasm32', 'aarch64-none-elf', 'aarch64-linux-gnu_ilp32', 'x86_64-freebsdish', 'linux'):
+        t.fails('no target of a program', args=[f'--target={name}', 'x.o'])
+    t.run(t.scarpc, '--target=x86_64-freebsd', '--emit=static-exe', '--builtin-start', HERE/'nolibc.scarp', '-o', 'x', status=2)
+
+
+@case
+def musl_target(t):
+    """Another C library for this machine: its files, its dynamic linker, and no libgcc_s of glibc's."""
+    if not Path('/usr/lib/musl/lib/Scrt1.o').is_file():
+        raise Skip('musl')
+    main = ROOT/'tests/run/tuple_let.scarp'
+    for mode in ((), ('-static',)):
+        t.driver('--target=x86_64-linux-musl', *mode, main, '-lm', '-o', 'program')
+        assert result(t, t.work/'program') == (0, (ROOT/'tests/run/tuple_let.out').read_bytes(), b'')
+        assert re.findall(r'\(NEEDED\).*\[(.*)\]', well_formed(t, t.work/'program')) == ([] if mode else ['libc.so'])
+
+
+# ---- what FreeBSD's files have and glibc's do not
+
+@case
+def default_version_in_archive(t):
+    """An archive defines name@@VERSION for what asks for name."""
+    a = t.cc('v.c', text='int new_one(void){return 6;} int old_one(void){return 5;}\n__asm__(".symver new_one,one@@V2\\n.symver old_one,one@V1");')
+    t.run('ar', 'rcs', 'libv.a', a)
+    t.driver('-static', t.cc('m.c', text='int one(void); int main(void){return one();}'), '-L.', '-lv', '-o', 'x')
+    t.run(t.work/'x', status=6)
+
+
+@case
+def old_constructors(t):
+    """.ctors is linked when the start files run it, and refused when nothing would."""
+    text = '#include <stdio.h>\nstatic void f(void){puts("early");}\nstatic void (*const p)(void) __attribute__((section("%s"),used))=f;\nint main(void){puts("main");return 0;}'
+    user = t.cc('user.c', '-fPIC', text=text % '.ctors,\\"aw\\"#')
+    t.fails('constructors in a section that is not linked', args=[user])
+    begin = t.cc('begin.c', '-fPIC', text='typedef void (*F)(void); static F s[1] __attribute__((section(".ctors,\\"aw\\"#"),used))={(F)-1};')
+    end = t.cc('end.c', '-fPIC', text='typedef void (*F)(void); static F e[1] __attribute__((section(".ctors,\\"aw\\"#"),used))={0};\n__attribute__((constructor)) static void all(void){ F *volatile p=e; for(p--; *p!=(F)-1; p--) (*p)(); }')
+    t.driver(begin, user, end, '-o', 'x')
+    assert result(t, t.work/'x') == (0, b'early\nmain\n', b'')
+    t.fails('.ctors.5', args=[begin, t.cc('five.c', '-fPIC', text=text % '.ctors.5,\\"aw\\"#'), end])
 
 
 @case
@@ -520,7 +755,8 @@ def inputs_refused(t):
     (t.work/'text.o').write_text('not an object')
     t.fails('text.o', args=[main, t.work/'text.o'])
     t.fails('absent.o', args=[main, t.work/'absent.o'])
-    t.fails('NoExecutable', args=['--target', 'wasm32', HERE/'nolibc.scarp'])
+    p = t.run(t.scarpc, '--target', 'wasm32', '--emit=static-exe', HERE/'nolibc.scarp', '-o', 'wasm', status=None)
+    assert p.returncode != 0 and b'NoExecutable' in p.stderr and not (t.work/'wasm').exists(), p
     for args in (['--emit=obj', main], ['--emit=odd', main], ['--emit=exe', main], ['--emit=static-exe', '--interp', '/x', main],
                  ['--emit=static-exe', '--start-group', main], ['--emit=static-exe', '--end-group', main],
                  ['--emit=exe', '--interp', '/x', '-S', HERE/'nolibc.scarp'], ['--rpath', '/x', HERE/'nolibc.scarp'],
@@ -658,12 +894,12 @@ int main(void){ int v=f(); printf("%d %d %d\\n", v, f(), k); return 0; }''')
 def main_in_archive(t):
     o = t.cc('main.c', '-fno-stack-protector', text='int main(void){return 6;}')
     t.run('ar', 'rcs', 'libapp.a', o)
-    t.driver('--no-libc', 'libapp.a', '-o', 'p')
+    t.driver('--libc=none', 'libapp.a', '-o', 'p')
     t.run('./p', status=6)
     # Inputs that begin by themselves need no main.
     own = t.cc('own.c', '-O2', '-fno-stack-protector', text='''long scarp_syscall(long,long,long,long,long,long,long);
 void _start(void){ scarp_syscall(231,8,0,0,0,0,0); }''')
-    t.driver('--no-libc', own, '-o', 'q')
+    t.driver('--libc=none', own, '-o', 'q')
     t.run('./q', status=8)
 
 
