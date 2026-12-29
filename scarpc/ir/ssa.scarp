@@ -66,9 +66,9 @@ pub F ssa_optimize(f: *IrFunc):
 		opt_simplify(f)
 	ssa_dce(f)
 	opt_merge(f)
+	ssa_phis_first(f)
 	ssa_split_edges(f)
 	ssa_rpo(f)
-	ssa_phis_first(f)
 	span_mark(p, "opt.finish", t)
 	ret
 
@@ -161,9 +161,12 @@ pub F ssa_remove_pred(b: *IrBlock, p: *IrBlock):
 		i = i + 1
 	b.preds.len = b.preds.len - 1
 	let k: isize = 0
-	while k < b.values.len && (b.values.data[k]).op == IR_PHI:
+	while k < b.values.len:
 		let phi = b.values.data[k]
 		k = k + 1
+		if phi.op != IR_PHI:
+			# Among the phis there may be one just folded to a copy or a constant.
+			continue
 		i = at
 		while i + 1 < phi.args.len:
 			phi.args.data[i] = phi.args.data[i + 1]

@@ -1,0 +1,148 @@
+# Branches that become selects, shifts that become rotations, and what looks like them and is not.
+unit select
+
+F printf(format: *const char, ...) -> i32 extern "printf"
+
+F least(a: i64, b: i64, c: i64) -> i64:
+	let m = a
+	if b < m:
+		m = b
+	if c < m:
+		m = c
+	ret m
+
+F least_unsigned(a: u64, b: u64) -> u64:
+	if a < b:
+		ret a
+	ret b
+
+F step(n: u64) -> u64:
+	let r = n
+	if n % 2 == 0:
+		r = n / 2
+	else:
+		r = 3 * n + 1
+	ret r
+
+F clamp(x: i32) -> u8:
+	let v = x
+	if v < 0:
+		v = 0
+	elif v > 255:
+		v = 255
+	ret cvt(u8, v)
+
+F between(x: f64, low: f64, high: f64) -> i64:
+	let r: i64 = 5
+	if x < low:
+		r = -1
+	if x >= high:
+		r = 1
+	ret r
+
+F same(x: f64, y: f64) -> i64:
+	let r: i64 = 20
+	if x == y:
+		r = 10
+	if x != y:
+		r = r + 1
+	ret r
+
+F both(a: bool, b: bool) -> bool:
+	let r = false
+	if a:
+		r = b
+	ret r
+
+F either(a: bool, b: bool) -> bool:
+	let r = b
+	if a:
+		r = true
+	ret r
+
+F digit(b: bool) -> i32:
+	if b:
+		ret 1
+	ret 0
+
+F chosen(which: bool, a: *i32, b: *i32) -> i32:
+	let p = a
+	if which:
+		p = b
+	ret *p
+
+# The division would trap: it stays behind its test.
+F guarded(a: u64, b: u64) -> u64:
+	let r: u64 = 0
+	if b != 0:
+		r = a / b
+	ret r
+
+F ror32(x: u32) -> u32:
+	ret cvt(u32, x >> 7 | x << 25)
+
+F rol32(x: u32) -> u32:
+	ret cvt(u32, cvt(u32, x << 7) | cvt(u32, x >> 25))
+
+F ror64(x: u64) -> u64:
+	ret x << 51 | x >> 13
+
+F ror_signed(x: u32) -> i32:
+	ret cvt(i32, x >> 8 ^ x << 24)
+
+# No rotations: 31 bits in all, the sign comes in, bits above the 32 are left, two values.
+F short(x: u32) -> u32:
+	ret cvt(u32, x >> 7 | x << 24)
+
+F sign(x: i32) -> u32:
+	ret cvt(u32, cvt(u64, cvt(i64, x) >> 8) | cvt(u64, cvt(u32, x)) << 24)
+
+F high(x: u32) -> u64:
+	ret cvt(u64, x) >> 7 | cvt(u64, x) << 25
+
+F two(x: u32, y: u32) -> u32:
+	ret cvt(u32, x >> 7 | y << 25)
+
+# A condition that is known only after the values that meet before it: the edge that goes takes its argument from each
+# of them, whichever is a constant already.
+F joined(m: *u64) -> u64:
+	let a = cvt(i64, m[0])
+	let b = cvt(i64, m[1])
+	let d = cvt(i64, m[3])
+	let p = m[4] != 0
+	let q = &m[1]
+	let h: u64 = 0
+	let n: u64 = 0
+	while n < 6:
+		a = cvt(i64, cvt(u64, 255))
+		d = cvt(i64, cvt(u64, 255))
+		if (cvt(u64, a) & (cvt(u64, d) * cvt(u64, b))) == cvt(u64, b):
+			b = cvt(i64, cvt(u64, a))
+			if p:
+				if (cvt(u64, b) + cvt(u64, d)) == cvt(u64, d):
+					d = cvt(i64, cvt(u64, d))
+					q = &m[0]
+		h = h * 31 + cvt(u64, b) + *q
+		n = n + 1
+	ret h + cvt(u64, d)
+
+F main() -> i32 export "main":
+	printf("%lld %lld %lld\n\0".data, least(3, -4, 9), least(3, 4, -9), least(-3, 4, 9))
+	printf("%llu %llu\n\0".data, least_unsigned(18446744073709551615, 1), least_unsigned(2, 18446744073709551615))
+	printf("%llu %llu\n\0".data, step(7), step(22))
+	printf("%d %d %d\n\0".data, cvt(i32, clamp(-5)), cvt(i32, clamp(77)), cvt(i32, clamp(1000)))
+	printf("%lld %lld %lld %lld\n\0".data, between(1.0, 2.0, 3.0), between(2.5, 2.0, 3.0), between(3.0, 2.0, 3.0), between(nan, 2.0, 3.0))
+	printf("%lld %lld %lld\n\0".data, same(1.0, 1.0), same(1.0, 2.0), same(nan, nan))
+	printf("%d %d %d %d\n\0".data, digit(both(true, false)), digit(both(true, true)), digit(either(false, false)), digit(either(true, false)))
+	let one: i32 = 1
+	let other: i32 = 2
+	printf("%d %d\n\0".data, chosen(false, &one, &other), chosen(true, &one, &other))
+	printf("%llu %llu\n\0".data, guarded(9, 0), guarded(9, 2))
+	printf("%x %x %llx %d\n\0".data, ror32(2147483777), rol32(2147483777), ror64(9223372036854775937), ror_signed(255))
+	printf("%x %x %llx %x\n\0".data, short(2147483777), sign(-256), high(2147483777), two(128, 1))
+	let m: [5]u64 = zero([5]u64)
+	m[0] = 313022696851
+	m[1] = 128
+	m[4] = 1
+	printf("%llu\n\0".data, joined(&m[0]))
+	ret 0

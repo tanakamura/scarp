@@ -1140,9 +1140,11 @@ pub F opt_preheader(f: *IrFunc, l: *Loop) -> *IrBlock:
 	pre.ctx = h.ctx
 	let kept: Vec[*IrBlock] = vec_new(f.arena, cvt(isize, sizeof(*IrBlock)))
 	let i: isize = 0
-	while i < h.values.len && (h.values.data[i]).op == IR_PHI:
+	while i < h.values.len:
 		let phi = h.values.data[i]
 		i = i + 1
+		if phi.op != IR_PHI:
+			continue
 		let inside: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
 		let np = ir_value_new(f, IR_PHI, phi.kind)
 		np.block = pre
