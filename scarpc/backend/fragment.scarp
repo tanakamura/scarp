@@ -21,6 +21,7 @@ pub F vafragment_context(mem: *Arena, context: *VProgram) -> *VProgram:
 	w.lasting = mem
 	w.backend = backend_state(mem, w)
 	w.arena = null
+	w.scratch = null
 	ret w
 
 # vafragment generates the code of one function with a body into a fragment. The fates and visited marks
@@ -30,8 +31,9 @@ pub F vafragment(w: *VProgram, function: *VFunction, out: *CodeFragment):
 	# The IR and what the backend makes of it live in the worker's arena until the fragment is made.
 	if w.arena == null:
 		w.arena = arena_new(MEM_TASK)
+		w.scratch = arena_new(MEM_TASK)
 	let t = clock_ns()
-	let ir = ig_function(w.arena, w, function, &backend_abi)
+	let ir = ig_function(w.arena, w.scratch, w, function, &backend_abi)
 	t = span_mark(w, "irgen", t)
 	ssa_optimize(ir)
 	span_mark(w, "optimize", t)
@@ -55,7 +57,9 @@ pub F vafragments(context: *VProgram, fragments: *CodeFragment):
 			vafragment(w, function, offset(fragments, fi))
 		fi = fi + 1
 	arena_free(w.arena)
+	arena_free(w.scratch)
 	w.arena = null
+	w.scratch = null
 	ret
 
 # fragment_targets marks the open fields of the fragment f that the merge fills or places without a lookup by

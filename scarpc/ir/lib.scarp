@@ -23,11 +23,13 @@ use super::base::Table
 use super::base::Vec
 use super::base::alignTo
 use super::base::arena_alloc
+use super::base::arena_reset
 use super::base::clock_ns
 use super::base::fatal
 use super::base::imax
 use super::base::imin
 use super::base::itoa
+use super::base::memcpy
 use super::base::str_cat3
 use super::base::tab_get_of
 use super::base::tab_put_of

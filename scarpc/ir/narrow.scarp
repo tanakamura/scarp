@@ -86,9 +86,9 @@ pub F narrow_need(needs: *Vec[u64], work: *Vec[*IrValue], x: *IrValue, bits: u64
 # opt_narrow drops the extensions and the canonical images whose upper bits are not read, and makes a sum that is only
 # read extended to 32 bits a sum of 32 bits.
 pub F opt_narrow(f: *IrFunc):
-	let needs: Vec[u64] = vec_make_zero(f.arena, cvt(isize, sizeof(u64)), f.next_id)
-	let uses: Vec[isize] = vec_make_zero(f.arena, cvt(isize, sizeof(isize)), f.next_id)
-	let work: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	let needs: Vec[u64] = vec_make_zero(f.scratch, cvt(isize, sizeof(u64)), f.next_id)
+	let uses: Vec[isize] = vec_make_zero(f.scratch, cvt(isize, sizeof(isize)), f.next_id)
+	let work: Vec[*IrValue] = vec_new(f.scratch, cvt(isize, sizeof(*IrValue)))
 	let k: isize = 0
 	while k < f.blocks.len:
 		let b = f.blocks.data[k]

@@ -72,7 +72,7 @@ pub F opt_divide(f: *IrFunc) -> bool:
 	while k < f.blocks.len:
 		let b = f.blocks.data[k]
 		k = k + 1
-		let out: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+		let out: Vec[*IrValue] = vec_new(f.scratch, cvt(isize, sizeof(*IrValue)))
 		vec_reserve(&out, b.values.len)
 		let i: isize = 0
 		while i < b.values.len:
@@ -107,7 +107,7 @@ pub F opt_divide(f: *IrFunc) -> bool:
 							v.op = IR_SUB
 							v.args.data[1] = cleared
 			vec_push(&out, &v)
-		b.values = out
+		ir_set_values(b, &out)
 	ret changed
 
 # opt_same_place reports two addresses known to be one: the same value, the same slot or symbol, or the same base
@@ -528,8 +528,8 @@ pub F opt_simplify(f: *IrFunc) -> bool:
 		while k < f.blocks.len:
 			let b = f.blocks.data[k]
 			k = k + 1
-			let out: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
-			vec_reserve(&out, b.values.len)
+			# What stays moves down in the vector.
+			let kept: isize = 0
 			let i: isize = 0
 			while i < b.values.len:
 				let v = b.values.data[i]
@@ -545,8 +545,9 @@ pub F opt_simplify(f: *IrFunc) -> bool:
 					# A check that cannot fail.
 					again = true
 					continue
-				vec_push(&out, &v)
-			b.values = out
+				b.values.data[kept] = v
+				kept = kept + 1
+			b.values.len = kept
 			if b.control != null:
 				b.control = ssa_resolve(b.control)
 			let r: isize = 0
@@ -587,7 +588,7 @@ pub F opt_simplify(f: *IrFunc) -> bool:
 # opt_load_kinds reads as a float a load of an integer piece whose every use takes its bits as that float (a piece of
 # a record copied into a promoted variable): the load goes to the float register, and the bitcasts become copies.
 pub F opt_load_kinds(f: *IrFunc) -> bool:
-	let float_kind: Vec[isize] = vec_new(f.arena, cvt(isize, sizeof(isize)))
+	let float_kind: Vec[isize] = vec_new(f.scratch, cvt(isize, sizeof(isize)))
 	let k: isize = 0
 	while k < f.next_id:
 		inline vec_push_isize(&float_kind, 0)
@@ -668,8 +669,8 @@ pub R Facts:
 # branch decided (the index check of a[i] inside while i < n with the array's length n).
 pub F opt_checks(f: *IrFunc) -> bool:
 	ssa_dominators(f)
-	let c = Facts{f: f, cmps: vec_new(f.arena, cvt(isize, sizeof(*IrValue))), ccs: vec_new(f.arena, cvt(isize, sizeof(isize))),
-		passed: vec_new(f.arena, cvt(isize, sizeof(*IrValue))), held: vec_new(f.arena, cvt(isize, sizeof(*IrValue))), changed: false}
+	let c = Facts{f: f, cmps: vec_new(f.scratch, cvt(isize, sizeof(*IrValue))), ccs: vec_new(f.scratch, cvt(isize, sizeof(isize))),
+		passed: vec_new(f.scratch, cvt(isize, sizeof(*IrValue))), held: vec_new(f.scratch, cvt(isize, sizeof(*IrValue))), changed: false}
 	opt_checks_block(&c, f.entry)
 	ret c.changed
 
@@ -1039,8 +1040,8 @@ pub F opt_same_operand(x0: *IrValue, y0: *IrValue) -> bool:
 
 pub F opt_cse(f: *IrFunc) -> bool:
 	ssa_dominators(f)
-	let c = Cse{f: f, table: table_new(f.arena, 0, cvt(isize, sizeof(VnKey)), 8), log: vec_new(f.arena, cvt(isize, sizeof(VnKey))),
-		old: vec_new(f.arena, cvt(isize, sizeof(*IrValue))), changed: false}
+	let c = Cse{f: f, table: table_new(f.scratch, 0, cvt(isize, sizeof(VnKey)), 8), log: vec_new(f.scratch, cvt(isize, sizeof(VnKey))),
+		old: vec_new(f.scratch, cvt(isize, sizeof(*IrValue))), changed: false}
 	opt_cse_block(&c, f.entry)
 	if c.changed:
 		ssa_copy_prop(f)
@@ -1266,8 +1267,8 @@ pub F opt_licm(f: *IrFunc) -> bool:
 			while k < l.blocks.len:
 				let b = l.blocks.data[k]
 				k = k + 1
-				let out: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
-				vec_reserve(&out, b.values.len)
+				# What stays moves down in the vector.
+				let kept: isize = 0
 				let j: isize = 0
 				while j < b.values.len:
 					let v = b.values.data[j]
@@ -1278,8 +1279,9 @@ pub F opt_licm(f: *IrFunc) -> bool:
 						moved = true
 						changed = true
 						continue
-					vec_push(&out, &v)
-				b.values = out
+					b.values.data[kept] = v
+					kept = kept + 1
+				b.values.len = kept
 	if changed:
 		ssa_rpo(f)
 	ret changed

@@ -270,13 +270,16 @@ pub F worker_loop(w: *Worker):
 			continue
 		if s.finished == s.nodes.len:
 			break
-		# An idle worker gives back the arena of its functions' code (made again if a Body comes): at the end
+		# An idle worker gives back the arenas of its functions' code (made again if a Body comes): at the end
 		# of the build the workers do it beside the Merge, not the process's exit after it.
 		if w.program != null && w.program.arena != null:
 			let arena = w.program.arena
+			let scratch = w.program.scratch
 			w.program.arena = null
+			w.program.scratch = null
 			mutex_unlock(&s.lock)
 			arena_free(arena)
+			arena_free(scratch)
 			mutex_lock(&s.lock)
 			continue
 		s.idle = s.idle + 1
@@ -1166,8 +1169,10 @@ pub F frontend_free(build: *BuildJob):
 		i = i + 1
 		if w.program != null:
 			arena_free(w.program.arena)
+			arena_free(w.program.scratch)
 		if w.parse_program != null:
 			arena_free(w.parse_program.arena)
+			arena_free(w.parse_program.scratch)
 		arena_free(w.lasting)
 	arena_free(build.parse_arena)
 	arena_free(s.arena)

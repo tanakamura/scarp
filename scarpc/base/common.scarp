@@ -1096,12 +1096,12 @@ pub F hex(c: isize) -> isize:
 # vf_float_bits returns the binary64 pattern of the decimal text t (strconv.ParseFloat, correctly
 # rounded; out of range values become infinities, underflow becomes zero).
 pub F vf_float_bits(mem: *Arena, t: Str, out: *u64) -> Err:
-	*out = float_bits(mem, t, 53, 1074, 1023, 11, 52)
+	*out = float_bits(t, 53, 1074, 1023, 11, 52)
 	ret err_none()
 
 # vf_float32_bits returns the binary32 pattern of t (strconv.ParseFloat with bitSize 32).
 pub F vf_float32_bits(mem: *Arena, t: Str, out: *u64) -> Err:
-	*out = float_bits(mem, t, 24, 149, 127, 8, 23)
+	*out = float_bits(t, 24, 149, 127, 8, 23)
 	ret err_none()
 
 # Natural numbers for the exact decimal to binary conversion: little-endian base 2^32 limbs.
@@ -1291,11 +1291,53 @@ pub F nat_quot(mem: *Arena, num: *Nat, den: *Nat, l: isize, p: isize) -> Quot:
 		i = i - 1
 	ret Quot{q: q, rem: n2, den: d2}
 
-# float_bits converts the decimal text t exactly: value = mantissa * 10^exponent, rounded to p
+# FLOAT_EXACT is 2^53: every integer up to it is a binary64, and so is 10^n up to n = 22.
+C FLOAT_EXACT: u64 = 9007199254740992
+
+# float_bits is float_bits_exact, the short way for most texts: when the digits and the power of ten are numbers of the format, one
+# division or multiplication rounds as asked. (Of binary32 numbers it is made in binary64, whose 53 bits are enough that
+# the second rounding changes nothing.)
+F float_bits(t: Str, p: isize, minlsb: isize, bias: isize, expbits: isize, fracbits: isize) -> u64:
+	let digits: u64 = 0
+	let point: isize = 0
+	let seen_dot = false
+	let most = FLOAT_EXACT
+	let tens: isize = 22
+	if p == 24:
+		most = 16777216
+		tens = 10
+	let i: usize = 0
+	while i < t.len && digits <= most:
+		let c = t[i]
+		if c == 46:
+			seen_dot = true
+		elif c >= 48 && c <= 57:
+			digits = digits * 10 + cvt(u64, c - 48)
+			if seen_dot:
+				point = point + 1
+		else:
+			break
+		i = i + 1
+	if i == t.len && t.len > 0 && digits <= most && point <= tens:
+		let ten: f64 = 1.0
+		while point > 0:
+			ten = ten * 10.0
+			point = point - 1
+		let value = cvt(f64, digits) / ten
+		if p == 53:
+			ret *ptrcast(*u64, &value)
+		let single = cvt(f32, value)
+		ret cvt(u64, *ptrcast(*u32, &single))
+	let own = arena_new(MEM_TASK)
+	let bits = float_bits_exact(own, t, p, minlsb, bias, expbits, fracbits)
+	arena_free(own)
+	ret bits
+
+# float_bits_exact converts the decimal text t exactly: value = mantissa * 10^exponent, rounded to p
 # significant bits (round half to even). The least bit is at least 2^(-minlsb), so values below
 # the normal range are subnormal. The result packs sign, an expbits-bit exponent field with bias
 # and a fracbits-bit fraction. Out of range values become infinity; zero keeps its sign.
-pub F float_bits(mem: *Arena, t: Str, p: isize, minlsb: isize, bias: isize, expbits: isize, fracbits: isize) -> u64:
+F float_bits_exact(mem: *Arena, t: Str, p: isize, minlsb: isize, bias: isize, expbits: isize, fracbits: isize) -> u64:
 	let negative = false
 	let i: usize = 0
 	if t.len > 0 && t[0] == 45:

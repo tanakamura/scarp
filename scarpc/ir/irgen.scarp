@@ -1544,8 +1544,8 @@ pub F ig_return(g: *IrGen, n: *Node):
 
 # ig_function makes the IR of a checked function; place gives the placement of the arguments and the result of a function
 # type on the target (backend_abi).
-pub F ig_function(ar: *Arena, program: *VProgram, function: *VFunction, place: *fn(*Arena, *Target, *Type) -> *AbiPlan) -> *IrFunc:
-	let g = IrGen{program: program, function: function, place: place, f: ir_func_new(program, function, ar), cur: null,
+pub F ig_function(ar: *Arena, scratch: *Arena, program: *VProgram, function: *VFunction, place: *fn(*Arena, *Target, *Type) -> *AbiPlan) -> *IrFunc:
+	let g = IrGen{program: program, function: function, place: place, f: ir_func_new(program, function, ar, scratch), cur: null,
 		locals: table_new(ar, 0, 8, 8), node: null, break_to: null, continue_to: null, sret: null,
 		blocks: vec_new(ar, cvt(isize, sizeof(*Node))), defer_floor: 0, loop_floor: 0, flags: table_new(ar, 0, 8, 8), inline: 0,
 		expand_end: null, begins: vec_new(ar, cvt(isize, sizeof(*Node)))}

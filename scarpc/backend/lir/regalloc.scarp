@@ -79,9 +79,11 @@ pub F ra_in_class(a: *Allocator, r: isize) -> bool:
 pub F ra_pre(r: isize) -> bool attr(inline):
 	ret r < LREG_VIRTUAL
 
-# The interference relation is a bit matrix over the registers: bit u*n+v.
+# The interference relation is a bit matrix over the registers, the half below its diagonal: bit u*(u-1)/2+v, v < u.
 pub F ra_bit(a: *Allocator, u: isize, v: isize) -> isize attr(inline):
-	ret u * a.n + v
+	if u < v:
+		ret v * (v - 1) / 2 + u
+	ret u * (u - 1) / 2 + v
 
 pub F ra_adjacent_pair(a: *Allocator, u: isize, v: isize) -> bool attr(inline):
 	let at = inline ra_bit(a, u, v)
@@ -93,9 +95,6 @@ pub F ra_add_edge(a: *Allocator, u: isize, v: isize):
 	let at = inline ra_bit(a, u, v)
 	let w = offset(a.adj, at / 64)
 	*w = *w | (cvt(u64, 1) << cvt(u64, at % 64))
-	let back = inline ra_bit(a, v, u)
-	let wb = offset(a.adj, back / 64)
-	*wb = *wb | (cvt(u64, 1) << cvt(u64, back % 64))
 	if !inline ra_pre(u):
 		inline vec_push_isize(offset(a.adj_list, u), v)
 		inline ra_set(&a.degree, u, inline ra_at(&a.degree, u) + 1)
@@ -438,7 +437,7 @@ pub F ra_new(lf: *LFunc, class: isize, colors: Vec[isize]) -> *Allocator:
 	a.colors = colors
 	a.k = colors.len
 	a.n = lf.nregs
-	a.adj_bytes = cvt(usize, (a.n * a.n + 63) / 64) * 8
+	a.adj_bytes = cvt(usize, (a.n * (a.n - 1) / 2 + 63) / 64) * 8
 	a.adj = ptrcast(*u64, mem_take(MEM_TASK, a.adj_bytes))
 	a.adj_list = ptrcast(*Vec[isize], arena_alloc(a.arena, cvt(usize, a.n) * sizeof(Vec[isize])))
 	a.move_list = ptrcast(*Vec[*RaMove], arena_alloc(a.arena, cvt(usize, a.n) * sizeof(Vec[*RaMove])))

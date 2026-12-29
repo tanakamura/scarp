@@ -289,13 +289,16 @@ pub R IrFunc:
 	next_id: isize
 	frame_align: isize
 	arena: *Arena
+	scratch: *Arena
 	has_call: bool
 
 # ir_func_new makes the IR of function in the arena ar: the IR, and the LIR and the allocation made from it, live in
-# ar until the function's fragment is emitted.
-pub F ir_func_new(program: *VProgram, function: *VFunction, ar: *Arena) -> *IrFunc:
+# ar until the function's fragment is emitted. scratch is for what one stage of the optimization needs: ssa_optimize resets
+# it after each.
+pub F ir_func_new(program: *VProgram, function: *VFunction, ar: *Arena, scratch: *Arena) -> *IrFunc:
 	let f = ptrcast(*IrFunc, arena_alloc(ar, sizeof(IrFunc)))
 	f.arena = ar
+	f.scratch = scratch
 	f.program = program
 	f.function = function
 	f.target = program.target
@@ -344,6 +347,14 @@ pub F ir_value_new(f: *IrFunc, op: isize, kind: isize) -> *IrValue:
 	v.kind = kind
 	v.args = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
 	ret v
+
+# ir_set_values makes values, which may be of the scratch arena, those of b.
+pub F ir_set_values(b: *IrBlock, values: *Vec[*IrValue]):
+	vec_reserve(&b.values, values.len)
+	b.values.len = values.len
+	if values.len > 0:
+		memcpy(ptrcast(*u8, b.values.data), ptrcast(*u8, values.data), cvt(usize, values.len * b.values.size))
+	ret
 
 pub F ir_edge(from: *IrBlock, to: *IrBlock):
 	vec_push(&from.succs, &to)

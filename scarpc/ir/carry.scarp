@@ -34,7 +34,7 @@ pub F carry_loop(f: *IrFunc, l: *Loop, work: *IvWork) -> bool:
 		ret false
 	# The only write of the loop, made on every turn.
 	let store: *IrValue = null
-	let loads: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	let loads: Vec[*IrValue] = vec_new(f.scratch, cvt(isize, sizeof(*IrValue)))
 	let k: isize = 0
 	while k < l.blocks.len:
 		let b = l.blocks.data[k]

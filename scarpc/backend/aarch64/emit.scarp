@@ -663,16 +663,67 @@ pub F ae_slot_after(a: *IrSlot, b: *IrSlot) -> bool:
 		ret a.size > 64
 	ret a.align < b.align
 
+# The registers to keep lie below the caller's stack area: x29 and x30 on top, the others in pairs down from the lowest.
+# sp moves once for all of them, and only once in all when their places are near enough to the sp of the body: each move of sp
+# waits for the one before.
+F ae_saved_size(e: *A64Emitter) -> isize:
+	ret 16 + (e.saved.len + 1) / 2 * 16
+
+# ae_near reports that sp moves over the slots and the kept registers together.
+F ae_near(e: *A64Emitter) -> bool:
+	ret e.lf.ir.frame_align <= 16 && e.rest + ae_saved_size(e) <= 512
+
+# ae_keep stores (load 0) or loads (1) the registers kept above sp + at, but not the pair at sp itself when that moves sp.
+F ae_keep(e: *A64Emitter, load: u64, at: isize):
+	let k = e.saved.len
+	let place = at + ae_saved_size(e) - 16
+	if place != 0:
+		ae_word(e, a64_pair(2, load, 8, A64_FP, A64_LR, A64_SP, place))
+	while k > 0:
+		k = (k - 1) / 2 * 2
+		place = at + k * 8
+		if place != 0:
+			ae_keep_two(e, load, k, 2, place)
+	ret
+
+# ae_keep_two stores or loads the registers k and k + 1 of the kept ones in the form of a64_pair, one alone when there is no
+# second.
+F ae_keep_two(e: *A64Emitter, load: u64, k: isize, form: u64, disp: isize):
+	let first = e.saved.data[k]
+	if k + 1 < e.saved.len && e.saved.data[k + 1] != 31:
+		ae_word(e, a64_pair(form, load, 8, first, e.saved.data[k + 1], A64_SP, disp))
+	elif form == 2:
+		ae_word(e, a64_memory(A64_OFFSET, load, 8, first, A64_SP) | (cvt(u64, disp / 8) << 10))
+	elif form == 1:
+		ae_word(e, a64_memory(A64_POST, load, 8, first, A64_SP) | ((cvt(u64, disp) & 511) << 12))
+	else:
+		ae_word(e, a64_memory(A64_PRE, load, 8, first, A64_SP) | ((cvt(u64, disp) & 511) << 12))
+	ret
+
+# ae_keep_first is the pair at sp, which moves sp too: before the store, after the load.
+F ae_keep_first(e: *A64Emitter, load: u64):
+	let size = ae_saved_size(e)
+	let form: u64 = 3
+	let disp = 0 - size
+	if load == 1:
+		form = 1
+		disp = size
+	if e.saved.len == 0:
+		ae_word(e, a64_pair(form, load, 8, A64_FP, A64_LR, A64_SP, disp))
+	else:
+		ae_keep_two(e, load, 0, form, disp)
+	ret
+
 pub F ae_prologue(e: *A64Emitter):
-	ae_word(e, a64_pair(3, 0, 8, A64_FP, A64_LR, A64_SP, -16))
-	ae_word(e, a64_arith_imm(0, 8, A64_FP, A64_SP, 0, 0))
-	let k: isize = 0
-	while k < e.saved.len:
-		let second: isize = 31
-		if k + 1 < e.saved.len:
-			second = e.saved.data[k + 1]
-		ae_word(e, a64_pair(3, 0, 8, e.saved.data[k], second, A64_SP, -16))
-		k = k + 2
+	let size = ae_saved_size(e)
+	if e.rest > 0 && ae_near(e):
+		ae_add(e, A64_SP, A64_SP, cvt(i64, 0 - e.rest - size))
+		ae_keep(e, 0, e.rest)
+		ae_add(e, A64_FP, A64_SP, cvt(i64, e.rest + size - 16))
+		ret
+	ae_keep_first(e, 0)
+	ae_keep(e, 0, 0)
+	ae_word(e, a64_arith_imm(0, 8, A64_FP, A64_SP, cvt(i64, size - 16), 0))
 	let aligned = e.lf.ir.frame_align
 	if aligned <= 16:
 		ae_add(e, A64_SP, A64_SP, cvt(i64, 0 - e.rest))
@@ -683,18 +734,17 @@ pub F ae_prologue(e: *A64Emitter):
 
 pub F ae_epilogue(e: *A64Emitter):
 	if e.frame:
-		let pairs = (e.saved.len + 1) / 2
-		if e.lf.ir.frame_align > 16:
-			ae_word(e, a64_arith_imm(1, 8, A64_SP, A64_FP, cvt(i64, pairs * 16), 0))
+		let size = ae_saved_size(e)
+		if e.rest > 0 && ae_near(e):
+			ae_keep(e, 1, e.rest)
+			ae_add(e, A64_SP, A64_SP, cvt(i64, e.rest + size))
 		else:
-			ae_add(e, A64_SP, A64_SP, cvt(i64, e.rest))
-		while pairs > 0:
-			pairs = pairs - 1
-			let second: isize = 31
-			if pairs * 2 + 1 < e.saved.len:
-				second = e.saved.data[pairs * 2 + 1]
-			ae_word(e, a64_pair(1, 1, 8, e.saved.data[pairs * 2], second, A64_SP, 16))
-		ae_word(e, a64_pair(1, 1, 8, A64_FP, A64_LR, A64_SP, 16))
+			if e.lf.ir.frame_align > 16:
+				ae_word(e, a64_arith_imm(1, 8, A64_SP, A64_FP, cvt(i64, size - 16), 0))
+			else:
+				ae_add(e, A64_SP, A64_SP, cvt(i64, e.rest))
+			ae_keep(e, 1, 0)
+			ae_keep_first(e, 1)
 	# ret
 	ae_word(e, 3596551104)
 	ret

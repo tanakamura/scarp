@@ -143,6 +143,7 @@ pub R VProgram:
 	scope_serial: isize
 	inline_expansions: Vec[*VFunction]
 	arena: *Arena
+	scratch: *Arena
 	lasting: *Arena
 	defined_data: isize
 	defined: Table

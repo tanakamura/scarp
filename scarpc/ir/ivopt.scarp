@@ -46,14 +46,14 @@ pub R IvWork:
 	ends: Vec[isize]
 
 pub F iv_work_new(f: *IrFunc) -> *IvWork:
-	let w = ptrcast(*IvWork, arena_alloc(f.arena, sizeof(IvWork)))
-	w.memo = vec_new(f.arena, cvt(isize, sizeof(*Form)))
-	w.done = vec_new(f.arena, cvt(isize, sizeof(isize)))
-	w.visiting = vec_new(f.arena, cvt(isize, sizeof(isize)))
-	w.uses = vec_new(f.arena, cvt(isize, sizeof(isize)))
-	w.counted = vec_new(f.arena, cvt(isize, sizeof(isize)))
-	w.inside = vec_new(f.arena, cvt(isize, sizeof(isize)))
-	w.ends = vec_new(f.arena, cvt(isize, sizeof(isize)))
+	let w = ptrcast(*IvWork, arena_alloc(f.scratch, sizeof(IvWork)))
+	w.memo = vec_new(f.scratch, cvt(isize, sizeof(*Form)))
+	w.done = vec_new(f.scratch, cvt(isize, sizeof(isize)))
+	w.visiting = vec_new(f.scratch, cvt(isize, sizeof(isize)))
+	w.uses = vec_new(f.scratch, cvt(isize, sizeof(isize)))
+	w.counted = vec_new(f.scratch, cvt(isize, sizeof(isize)))
+	w.inside = vec_new(f.scratch, cvt(isize, sizeof(isize)))
+	w.ends = vec_new(f.scratch, cvt(isize, sizeof(isize)))
 	iv_work_grow(f, w)
 	ret w
 
@@ -97,9 +97,9 @@ pub F iv_count_uses(w: *IvWork, b: *IrBlock, by: isize):
 	ret
 
 pub F iv_form_new(f: *IrFunc) -> *Form:
-	let a = ptrcast(*Form, arena_alloc(f.arena, sizeof(Form)))
-	a.terms = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
-	a.coefs = vec_new(f.arena, cvt(isize, sizeof(i64)))
+	let a = ptrcast(*Form, arena_alloc(f.scratch, sizeof(Form)))
+	a.terms = vec_new(f.scratch, cvt(isize, sizeof(*IrValue)))
+	a.coefs = vec_new(f.scratch, cvt(isize, sizeof(i64)))
 	ret a
 
 pub F iv_add_term(a: *Form, v: *IrValue, coef: i64):
@@ -253,9 +253,9 @@ pub F iv_loop(il: *IvLoop) -> bool:
 		ret false
 	il.pre_at = ssa_pred_index(h, il.pre)
 	il.latch_at = ssa_pred_index(h, il.latch)
-	il.ivs = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
-	il.inits = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
-	il.steps = vec_new(f.arena, cvt(isize, sizeof(i64)))
+	il.ivs = vec_new(f.scratch, cvt(isize, sizeof(*IrValue)))
+	il.inits = vec_new(f.scratch, cvt(isize, sizeof(*IrValue)))
+	il.steps = vec_new(f.scratch, cvt(isize, sizeof(i64)))
 	let k: isize = 0
 	while k < h.values.len:
 		let phi = h.values.data[k]
@@ -296,13 +296,13 @@ pub F iv_phi(f: *IrFunc, h: *IrBlock, kind: isize) -> *IrValue:
 		let none: *IrValue = null
 		vec_push(&phi.args, &none)
 		p = p + 1
-	let phis: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	let phis: Vec[*IrValue] = vec_new(f.scratch, cvt(isize, sizeof(*IrValue)))
 	vec_push(&phis, &phi)
 	let q: isize = 0
 	while q < h.values.len:
 		vec_push(&phis, &h.values.data[q])
 		q = q + 1
-	h.values = phis
+	ir_set_values(h, &phis)
 	ret phi
 
 # iv_reduce reduces the affine values of loop l; it reports a change.
@@ -317,7 +317,7 @@ pub F iv_reduce(f: *IrFunc, l: *Loop, w: *IvWork) -> bool:
 	let pre = il.pre
 	let latch = il.latch
 	let k: isize = 0
-	let body: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	let body: Vec[*IrValue] = vec_new(f.scratch, cvt(isize, sizeof(*IrValue)))
 	let bi: isize = 0
 	while bi < l.blocks.len:
 		let b = l.blocks.data[bi]
@@ -338,7 +338,7 @@ pub F iv_reduce(f: *IrFunc, l: *Loop, w: *IvWork) -> bool:
 			iv_used_inside(&il, b.control)
 			w.ends.data[b.control.id] = il.turn
 	# The roots: the largest affine values that are worth a register of their own.
-	let roots: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	let roots: Vec[*IrValue] = vec_new(f.scratch, cvt(isize, sizeof(*IrValue)))
 	k = 0
 	while k < body.len && roots.len < 8:
 		let v = body.data[k]
@@ -352,7 +352,7 @@ pub F iv_reduce(f: *IrFunc, l: *Loop, w: *IvWork) -> bool:
 	if roots.len == 0:
 		ret false
 	iv_count_loop(&il, -1)
-	let made: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	let made: Vec[*IrValue] = vec_new(f.scratch, cvt(isize, sizeof(*IrValue)))
 	k = 0
 	while k < roots.len:
 		let v = roots.data[k]

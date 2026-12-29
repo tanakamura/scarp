@@ -173,4 +173,16 @@ pub F main() -> i32 export "main":
 	let fs = []f64{1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0}
 	let us = []u64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
 	printf("%lld\n\0".data, cvt(i64, many(&fs[0], &us[0], 23) * 1000.0))
+	# Texts at the edge of what one operation rounds, and past it: the bits.
+	let texts = []f64{0.0, 0.1, 123456.789, 9007199254740991.0, 900719925474099.3, 9007199254740993.0, 0.0000000000000000000001, 0.00000000000000000000001, 1.7976931348623157e308, 5e-324, 2.5e-1}
+	i = 0
+	while i < 11:
+		printf("%llx \0".data, *ptrcast(*u64, &texts[i]))
+		i = i + 1
+	let small = []f32{0.1, 16777215.0, 1677721.7, 16777217.0, 0.0000000001, 0.00000000001, 3.4028235e38}
+	i = 0
+	while i < 7:
+		printf("%x \0".data, *ptrcast(*u32, &small[i]))
+		i = i + 1
+	printf("\n\0".data)
 	ret 0

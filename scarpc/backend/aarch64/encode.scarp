@@ -125,11 +125,12 @@ pub F a64_memory(base: u64, opc0: u64, w: isize, t: isize, n: isize) -> u64:
 	ret a64_fields(base | (size << 30) | (vector << 26) | (opc << 22), t, n, 0)
 
 # The forms: an unsigned offset in units of the width, a signed one of 9 bits in bytes, a register, and the 9 bits added
-# to the base after the access.
+# to the base after the access, or before it.
 pub C A64_OFFSET: u64 = 956301312
 pub C A64_UNSCALED: u64 = 939524096
 pub C A64_INDEXED: u64 = 941647872
 pub C A64_POST: u64 = 939525120
+pub C A64_PRE: u64 = 939527168
 
 # a64_pair is ldp or stp (load 1 or 0) of 8 or 16 bytes registers at n + disp: form 1 adds disp to n after the access, 2
 # leaves n, 3 adds it before.

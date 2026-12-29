@@ -15,7 +15,7 @@ R CopyHalf:
 	stored: MemPlace
 
 pub F opt_wide_copies(f: *IrFunc):
-	let uses: Vec[isize] = vec_make_zero(f.arena, cvt(isize, sizeof(isize)), f.next_id)
+	let uses: Vec[isize] = vec_make_zero(f.scratch, cvt(isize, sizeof(isize)), f.next_id)
 	let k: isize = 0
 	while k < f.blocks.len:
 		let b = f.blocks.data[k]
@@ -38,7 +38,7 @@ pub F opt_wide_copies(f: *IrFunc):
 			*n = *n + 1
 			i = i + 1
 	# The origins of what the function writes in small pieces, but for the copies themselves.
-	let written: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	let written: Vec[*IrValue] = vec_new(f.scratch, cvt(isize, sizeof(*IrValue)))
 	k = 0
 	while k < f.blocks.len:
 		let b = f.blocks.data[k]

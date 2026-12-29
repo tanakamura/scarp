@@ -36,7 +36,7 @@ pub F opt_forward_memory(f: *IrFunc) -> bool:
 	mem_find_leaks(f)
 	let changed = false
 	# The facts at the end of each block done; done counts them.
-	let ends: Vec[*MemFact] = vec_make_zero(f.arena, cvt(isize, sizeof(*MemFact)), f.blocks.len)
+	let ends: Vec[*MemFact] = vec_make_zero(f.scratch, cvt(isize, sizeof(*MemFact)), f.blocks.len)
 	let done: isize = 0
 	while done < f.blocks.len:
 		let b = f.blocks.data[done]
@@ -276,7 +276,7 @@ pub F mem_same_index(x: *IrValue, y: *IrValue) -> bool:
 
 # mem_add is facts and that place holds value.
 pub F mem_add(f: *IrFunc, facts: *MemFact, place: *MemPlace, value: *IrValue) -> *MemFact:
-	let k = ptrcast(*MemFact, arena_alloc(f.arena, sizeof(MemFact)))
+	let k = ptrcast(*MemFact, arena_alloc(f.scratch, sizeof(MemFact)))
 	k.place = *place
 	k.value = value
 	k.depth = 1
@@ -315,7 +315,7 @@ pub F mem_forget(f: *IrFunc, facts: *MemFact, place: *MemPlace) -> *MemFact:
 		k = k.next
 	if last == null:
 		ret facts
-	let kept: Vec[*MemFact] = vec_new(f.arena, cvt(isize, sizeof(*MemFact)))
+	let kept: Vec[*MemFact] = vec_new(f.scratch, cvt(isize, sizeof(*MemFact)))
 	k = facts
 	while k != last:
 		if !mem_loses(k, place):
