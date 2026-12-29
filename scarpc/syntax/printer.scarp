@@ -333,6 +333,8 @@ pub F printer_expr(mem: *Arena, e: AstExpr) -> Str:
 		case AstExpr::ALIGN_OF(x):
 			ret str_cat3(mem, "alignof(", printer_type(mem, x.type_ref), ")")
 		case AstExpr::ZERO(x):
+			if x.uninit:
+				ret str_cat3(mem, "uninit(", printer_type(mem, x.type_ref), ")")
 			ret str_cat3(mem, "zero(", printer_type(mem, x.type_ref), ")")
 		case AstExpr::CVT(x):
 			let text = str_cat3(mem, "cvt(", printer_type(mem, x.target), str_cat(mem, ", ", printer_expr(mem, x.operand)))

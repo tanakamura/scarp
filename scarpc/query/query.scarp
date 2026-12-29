@@ -377,6 +377,8 @@ pub F expr_kind_name(e: AstExpr) -> Str:
 		case AstExpr::SLICE_LIT(x):
 			ret "SliceLit"
 		case AstExpr::ZERO(x):
+			if x.uninit:
+				ret "Uninit"
 			ret "Zero"
 		case AstExpr::SUBSLICE(x):
 			ret "Subslice"

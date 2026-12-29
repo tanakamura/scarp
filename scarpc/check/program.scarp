@@ -454,6 +454,8 @@ pub C NODE_CAST: isize = 11
 pub C NODE_OFFSET: isize = 12
 pub C NODE_RECORD: isize = 13
 pub C NODE_ZERO: isize = 15
+# NODE_UNINIT is uninit(T), only ever the value of a NODE_LET.
+pub C NODE_UNINIT: isize = 16
 pub C NODE_FUNCTION: isize = 17
 pub C NODE_ARRAY_LITERAL: isize = 18
 pub C NODE_SUBSLICE: isize = 19

@@ -55,6 +55,13 @@ ERRORS = [
     ("let z = ''", 'a character is one byte'),
     ("let z = 'a", 'unterminated character'),
     ("let z: bool = 'a'", 'mismatch'),
+    ('let z = uninit(u32)', 'uninit(T) is for an array or a record'),
+    ('let z = uninit(*u8)', 'uninit(T) is for an array or a record'),
+    ('let z = uninit([4]u32)[0]', 'only as the value of a let'),
+    ('let z = zero([4]u32)\n\tz = uninit([4]u32)', 'only as the value of a let'),
+    ('let z = (uninit([4]u32), a)', 'only as the value of a let'),
+    ('let z: [5]u32 = uninit([4]u32)', 'mismatch'),
+    ('let z = uninit(4)', 'expected a type'),
 ]
 
 
@@ -111,18 +118,46 @@ def names(compiler, work):
         assert f'refs: {found} found' in out, (subject, out)
 
 
+def filled(compiler, work):
+    """--fill-uninit writes 0xA5 over what uninit leaves, of every size, and has cache entries of its own."""
+    sizes = [1, 2, 3, 7, 8, 9, 43, 64, 65, 400]
+    functions = ''.join(f"""F f{n}() -> isize:
+	let a = uninit([{n}]u8)
+	let left: isize = 0
+	let i: usize = 0
+	while i < {n}:
+		if a[i] == 0xA5:
+			left = left + 1
+		i = i + 1
+	ret left - {n}
+""" for n in sizes)
+    path, program = work/'filled.scarp', work/'filled'
+    path.write_text(f'unit e\n{functions}F main(argc: i32, argv: **char) -> i32 export "main":\n\tret cvt(i32, ' + ' | '.join(f'f{n}()' for n in sizes) + ')\n')
+    texts = []
+    for i, fill in enumerate(([], ['--fill-uninit'], [], ['--fill-uninit'])):
+        built = run(compiler, path, '-o', work/f'filled{i}.o', '--cache-dir', work/'fill-cache', *fill)
+        assert built[0] == 0, built
+        texts.append(code_of(work/f'filled{i}.o'))
+    assert texts[0] == texts[2] != texts[1] == texts[3]
+    subprocess.run(['cc', work/'filled1.o', '-o', program], check=True)
+    assert subprocess.run([program]).returncode == 0
+    text = 'unit e\n\nF f(uninit: usize) -> usize:\n\tlet a = uninit([4]u8)\n\ta[0] = 1\n\tret uninit\n'
+    path.write_text(text)
+    assert run(compiler, 'fmt', path)[2] == text
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--compiler', type=Path, required=True)
     compiler = parser.parse_args().compiler.resolve()
     with tempfile.TemporaryDirectory(prefix='warnings-') as directory, ThreadPoolExecutor(8) as pool:
         work = Path(directory)
-        jobs = [pool.submit(cached, compiler, work), pool.submit(names, compiler, work)]
+        jobs = [pool.submit(cached, compiler, work), pool.submit(names, compiler, work), pool.submit(filled, compiler, work)]
         jobs += [pool.submit(warns, compiler, work, i, *case) for i, case in enumerate(WARNINGS)]
         jobs += [pool.submit(fails, compiler, work, i, *case) for i, case in enumerate(ERRORS)]
         for job in jobs:
             job.result()
-    print(f'warnings: {len(WARNINGS)} statements, {len(ERRORS)} errors with their hints, the cache, fmt and refs PASS')
+    print(f'warnings: {len(WARNINGS)} statements, {len(ERRORS)} errors with their hints, the cache, fmt, refs and --fill-uninit PASS')
 
 
 if __name__ == '__main__':

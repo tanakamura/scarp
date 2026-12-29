@@ -118,6 +118,7 @@ use super::check::NODE_STRING
 use super::check::NODE_SUBSLICE
 use super::check::NODE_SUPPRESS_VIEW
 use super::check::NODE_TRAP
+use super::check::NODE_UNINIT
 use super::check::NODE_WHILE
 use super::check::NODE_ZERO
 use super::check::Node

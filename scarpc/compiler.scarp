@@ -425,6 +425,7 @@ R Options:
 	trace: Str
 	stats: bool
 	verify_debug: bool
+	fill_uninit: bool
 	target: Str
 	jobs: isize
 	schedule_seed: u64
@@ -472,7 +473,7 @@ F option_value(args: *Vec[Str], i: *isize, out: *Str) -> Err:
 # docs/user_guide/building.md.
 F parse_options(mem: *Arena, args: *Vec[Str], opt: *Options) -> Err:
 	*opt = Options{check_only: false, assembly_only: false, plain: false, entry: str_empty(), output: str_empty(),
-		trace: str_empty(), stats: false, verify_debug: false, target: target_default(), features: str_empty(), jobs: 0, schedule_seed: 0,
+		trace: str_empty(), stats: false, verify_debug: false, fill_uninit: false, target: target_default(), features: str_empty(), jobs: 0, schedule_seed: 0,
 		task_log: str_empty(), no_cache: false, verify_cache: false, cache_dir: str_empty(), emit: "obj", builtin_start: false,
 		link_map: str_empty(), link: zero(LinkOptions)}
 	opt.link.inputs = vec_new(mem, cvt(isize, sizeof(LinkInput)))
@@ -506,6 +507,8 @@ F parse_options(mem: *Arena, args: *Vec[Str], opt: *Options) -> Err:
 			opt.stats = true
 		elif str_eq(arg, "--verify-debug"):
 			opt.verify_debug = true
+		elif str_eq(arg, "--fill-uninit"):
+			opt.fill_uninit = true
 		elif str_eq(arg, "--no-cache"):
 			opt.no_cache = true
 		elif str_eq(arg, "--verify-cache"):
@@ -653,6 +656,7 @@ F run(mem: *Arena, args: Vec[Str], out_code: *isize) -> Err:
 	if opt.builtin_start && (target.arch == ARCH_WASM || str_eq(target.name, "x86_64-freebsd")):
 		ret str_cat3(mem, "ConflictingOptions: --builtin-start is for Linux, not ", target.name, "")
 	target_set_features(mem, target, opt.features)
+	target.fill_uninit = opt.fill_uninit
 	if opt.verify_debug && !target.debug_view:
 		ret str_cat3(mem, "NoDebugInformation: --verify-debug does not go with --target ", target.name, "")
 	if env_verify_debug() && target.debug_view:

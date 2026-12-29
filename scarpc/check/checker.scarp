@@ -471,6 +471,16 @@ pub F vcheck_expr_core(fc: *VCheckContext, e: AstExpr, want: *Type, out: **Node)
 			if vcontains_view(zty):
 				*out = null
 				ret vf_fail(context, token, 501, "zero cannot initialize a type containing view data [SPEC-values-copy]")
+			if x.uninit:
+				let plain = vplain(zty)
+				if !x.bound:
+					*out = null
+					ret vf_fail(context, token, 501, "uninit(T) stands only as the value of a let, as in let a = uninit([64]u8): there is no value to copy [V2-uninit]")
+				if plain.kind != TYPE_ARRAY && plain.kind != TYPE_RECORD:
+					*out = null
+					ret vf_fail(context, token, 501, "uninit(T) is for an array or a record; write zero(T) [V2-uninit]")
+				*out = vnode_struct(fc, NODE_UNINIT, zty, token)
+				ret err_none()
 			*out = vnode_struct(fc, NODE_ZERO, zty, token)
 			ret err_none()
 		case AstExpr::FIELD(x):

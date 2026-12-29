@@ -385,6 +385,34 @@ pub F ig_zero(g: *IrGen, dst: *IrValue, qualified: *Type):
 	ig_zero_even(g, dst, end, ty.size - end)
 	ret
 
+# UNINIT_FILL is the byte --fill-uninit puts in what uninit leaves: as a number large and negative, as a pointer to nothing.
+pub C UNINIT_FILL: u64 = 0xA5A5A5A5A5A5A5A5
+
+# ig_fill sets the size bytes at dst, those of an uninit(T), to UNINIT_FILL: eight at a time in a loop, then the rest.
+pub F ig_fill(g: *IrGen, dst: *IrValue, size: isize):
+	let even = size / 8 * 8
+	if even > 0:
+		let word = g.f.word
+		let wide = g.f.target.pointer_size
+		let index = ig_slot_addr(g, ir_slot_new(g.f, wide, wide))
+		ig_store(g, index, 0, ig_const(g, word, 0), wide)
+		let body = ir_block_new(g.f)
+		let finish = ir_block_new(g.f)
+		ig_jump(g, body)
+		g.cur = body
+		let at = ig_load(g, word, index, 0)
+		ig_store(g, ig_op2(g, IR_ADD, g.f.pointer, dst, at), 0, ig_const(g, IK_U64, UNINIT_FILL), 8)
+		let next = ig_op2(g, IR_ADD, word, at, ig_const(g, word, 8))
+		ig_store(g, index, 0, next, wide)
+		ig_cond(g, ig_cmp(g, CC_NE, word, next, ig_const(g, word, cvt(u64, even))), body, finish)
+		g.cur = finish
+	let end = even
+	while end < size:
+		let w = copy_width(size - end)
+		ig_store(g, dst, end, ig_const(g, ig_zero_kind(g, w), UNINIT_FILL >> cvt(u64, 64 - w * 8)), w)
+		end = end + w
+	ret
+
 pub F ig_zero_even(g: *IrGen, dst: *IrValue, from: isize, size: isize):
 	let at: isize = 0
 	while at < size:
@@ -824,6 +852,16 @@ pub F ig_u64_to_float(g: *IrGen, to: isize, x: *IrValue) -> *IrValue:
 	ig_jump(g, done)
 	g.cur = done
 	ret ig_load(g, to, ig_slot_addr(g, s), 0)
+
+# ig_made_in_place is NODE_ZERO or NODE_UNINIT when n is one of an array or a record, whose bytes are set where they
+# are to be with no temporary, and otherwise -1.
+pub F ig_made_in_place(n: *Node) -> isize:
+	let made = n
+	if made.kind == NODE_AUTOVIEW:
+		made = as_unary(made).value
+	if (made.kind == NODE_ZERO || made.kind == NODE_UNINIT) && ig_aggregate(unqualified(made.type_ref)):
+		ret made.kind
+	ret -1
 
 # ig_record_into stores the record literal n at dst with no temporary. Every initializer is evaluated
 # first, in written order: an aggregate's value is a copy made during the literal (a fresh one when it is not one
@@ -1307,6 +1345,13 @@ pub F ig_stmt_inner(g: *IrGen, n: *Node):
 		let init = as_let(n).value
 		let init_type = unqualified(init.type_ref)
 		let p = ig_slot_addr(g, ig_local_slot(g, as_let(n).local))
+		if ig_made_in_place(init) == NODE_ZERO:
+			ig_zero(g, p, as_let(n).local.typ)
+			ret
+		if ig_made_in_place(init) == NODE_UNINIT:
+			if g.f.target.fill_uninit:
+				ig_fill(g, p, ig_size(g, as_let(n).local.typ))
+			ret
 		if init_type.kind == TYPE_VIEW:
 			let observed = unqualified(init_type.target)
 			ig_store_value(g, p, ig_copy_observed(g, init, observed), observed)
@@ -1319,6 +1364,9 @@ pub F ig_stmt_inner(g: *IrGen, n: *Node):
 	if kind == NODE_SET:
 		let destination = ig_expr(g, as_set(n).target)
 		let value_type = unqualified(as_set(n).value.type_ref)
+		if ig_made_in_place(as_set(n).value) == NODE_ZERO:
+			ig_zero(g, destination, va_value_source_type(as_set(n).value.type_ref))
+			ret
 		if value_type.kind == TYPE_VIEW:
 			let observed = unqualified(value_type.target)
 			let value = as_set(n).value

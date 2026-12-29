@@ -137,6 +137,7 @@ F copy(path: *const char) -> i32:
 | `a + b` ほか | 演算子（下の表） |
 | `cvt(T, e)`・`cvt(T, e, rtz)` | 数値の変換。`cvt(usize, p)` は pointer のアドレス（逆は `ptrcast(*T, n)`） |
 | `Vec3{x: 1.0, y: 2.0, z: 0.0}`・`(a, b)`・`zero(T)`・`[]T{a, b}` | 値を作る |
+| `let a = uninit([4096]u8)` | 0 で埋めない配列・レコード。`let` の右辺だけに書ける。読む前に必ず書く（[uninit](../language_v2/uninit.md)） |
 | `sizeof(T)` `alignof(T)` `ptrcast(*T, p)` `offset(p, n)` `subslice(s, a, b)` | |
 | `'a'`・`'\n'`・`'\x7f'` | 1 byte の値を表す整数リテラル。`97` と書くのと同じ |
 | `"text"` | `^const []const char`。C へ渡すデータは `"text\0".data` |

@@ -794,7 +794,7 @@ pub F keyword_word(w: Str) -> bool:
 	elif c == 115:
 		ret str_eq(w, "source") || str_eq(w, "static_if") || str_eq(w, "sizeof") || str_eq(w, "subslice") || str_eq(w, "storage")
 	elif c == 117:
-		ret str_eq(w, "use") || str_eq(w, "unit")
+		ret str_eq(w, "use") || str_eq(w, "unit") || str_eq(w, "uninit")
 	elif c == 119:
 		ret str_eq(w, "while") || str_eq(w, "wmb")
 	elif c == 122:
@@ -1772,6 +1772,12 @@ pub F parse_stmt(p: *Parser) -> AstStmt:
 				ty = parse_typ(p)
 			p_expect_op(p, "=", "before the initial value, as in let x = e")
 			let init = parse_expr(p)
+			match init:
+				case AstExpr::ZERO(z):
+					z.bound = true
+				else:
+					# Any other value may stand elsewhere too.
+					let none = 0
 			p_expect_newline(p, "the initial value")
 			let lt = ptrcast(*Let, arena_alloc(p.mem, sizeof(Let)))
 			lt.token = p_span(p, t.start, "let")
@@ -2374,7 +2380,7 @@ pub F parse_primary(p: *Parser) -> PrimRes:
 			pc.target = fa2.types.data[0]
 			pc.operand = fa2.exprs.data[0]
 			ret PrimRes{expr: AstExpr::PTR_CAST(pc), named: false}
-		if str_eq(t.text, "sizeof") || str_eq(t.text, "alignof") || str_eq(t.text, "zero"):
+		if str_eq(t.text, "sizeof") || str_eq(t.text, "alignof") || str_eq(t.text, "zero") || str_eq(t.text, "uninit"):
 			p_next(p)
 			let fa3 = parse_form_args(p, t, 1, 1, 1)
 			let ftok = p_span(p, t.start, t.text)
@@ -2391,6 +2397,7 @@ pub F parse_primary(p: *Parser) -> PrimRes:
 			let zr = ptrcast(*Zero, arena_alloc(p.mem, sizeof(Zero)))
 			zr.token = ftok
 			zr.type_ref = fa3.types.data[0]
+			zr.uninit = str_eq(t.text, "uninit")
 			ret PrimRes{expr: AstExpr::ZERO(zr), named: false}
 		if str_eq(t.text, "cvt"):
 			p_next(p)

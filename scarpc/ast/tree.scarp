@@ -441,9 +441,12 @@ pub R SliceLit:
 	elem: AstType
 	elems: Vec[AstExpr]
 
+# Zero is zero(T), or uninit(T) when uninit is set; bound tells that this one is the value of a let.
 pub R Zero:
 	token: *Token
 	type_ref: AstType
+	uninit: bool
+	bound: bool
 
 pub R Subslice:
 	token: *Token

@@ -34,6 +34,8 @@ pub F cache_types_fp(p: *VProgram, compiler: Fp) -> Fp:
 	buf_str(&b, fp_hex(p.lasting, compiler))
 	buf_str(&b, p.target.name)
 	buf_str(&b, p.target.features)
+	if p.target.fill_uninit:
+		buf_str(&b, "fill-uninit,")
 	let i: isize = 0
 	while i < p.types.len:
 		let ty = p.types.data[i]

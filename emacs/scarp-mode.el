@@ -107,7 +107,7 @@
     (,(regexp-opt scarp--primitive-types 'symbols) . font-lock-type-face)
     (,(regexp-opt '("true" "false" "null" "nan" "inf") 'symbols)
      . font-lock-constant-face)
-    (,(regexp-opt '("aref" "offset" "ptrcast" "sizeof" "alignof" "record" "zero"
+    (,(regexp-opt '("aref" "offset" "ptrcast" "sizeof" "alignof" "record" "zero" "uninit"
                     "subslice" "cvt" "not" "align" "noreturn" "returns_twice"
                     "rne" "rtz" "rdn" "rup")
                   'symbols)

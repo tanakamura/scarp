@@ -25,7 +25,8 @@ pub C ARCH_AARCH64: isize = 3
 # instruction. selects: it has a select by a condition and a rotation by a constant (IR_SELECT, IR_ROTR). returns_twice: a call may return more than once (SPEC-attribute-returns-twice).
 # debug_view: the backend makes the debug view (--verify-debug, and the questions debug answers). links: the compiler
 # links its executables (--emit=exe). features is what --features says the processor has, each name between commas
-# (target_has): but for the few that choose the code of an intrinsic, the compiler knows none of them.
+# (target_has); fill_uninit, that
+# --fill-uninit asks for what uninit(T) leaves to be filled: but for the few that choose the code of an intrinsic, the compiler knows none of them.
 pub R Target:
 	name: Str
 	arch: isize
@@ -45,6 +46,7 @@ pub R Target:
 	links: bool
 	insns: bool
 	features: Str
+	fill_uninit: bool
 
 source insn
 
@@ -58,23 +60,23 @@ pub F target_find(mem: *Arena, name: Str) -> *Target:
 	if str_eq(name, "x86_64-linux") || str_eq(name, "x86_64-freebsd"):
 		# One ABI, the System V one, and one object format: only --builtin-start is of Linux alone.
 		*t = Target{name: name, arch: ARCH_X86_64, pointer_size: 8, max_object: 9223372036854775807,
-			mul_high: true, induction: true, wide_images: true, leaf_copies: false, float_modes: true, indefinite: true, byte_swap: true, selects: true, returns_twice: true, debug_view: true, links: true, insns: true, features: ",", page: 4096}
+			mul_high: true, induction: true, wide_images: true, leaf_copies: false, float_modes: true, indefinite: true, byte_swap: true, selects: true, returns_twice: true, debug_view: true, links: true, insns: true, features: ",", fill_uninit: false, page: 4096}
 		ret t
 	if str_eq(name, "aarch64-linux") || str_eq(name, "aarch64-android"):
 		# One ABI, AAPCS64; Android's executables are laid out for pages of 16 KiB, Linux's for 64 KiB.
 		*t = Target{name: name, arch: ARCH_AARCH64, pointer_size: 8, max_object: 9223372036854775807,
 			mul_high: true, induction: true, wide_images: true, leaf_copies: false, float_modes: true, indefinite: false, byte_swap: true, selects: true,
-			returns_twice: true, debug_view: false, links: true, insns: false, features: ",", page: 65536}
+			returns_twice: true, debug_view: false, links: true, insns: false, features: ",", fill_uninit: false, page: 65536}
 		if str_eq(name, "aarch64-android"):
 			t.page = 16384
 		ret t
 	if str_eq(name, "wasm32"):
 		*t = Target{name: "wasm32", arch: ARCH_WASM, pointer_size: 4, max_object: 2147483647,
-			mul_high: false, induction: false, wide_images: false, leaf_copies: true, float_modes: false, indefinite: false, byte_swap: false, selects: false, returns_twice: false, debug_view: false, links: false, insns: false, features: ",", page: 0}
+			mul_high: false, induction: false, wide_images: false, leaf_copies: true, float_modes: false, indefinite: false, byte_swap: false, selects: false, returns_twice: false, debug_view: false, links: false, insns: false, features: ",", fill_uninit: false, page: 0}
 		ret t
 	if str_eq(name, "wasm64"):
 		*t = Target{name: "wasm64", arch: ARCH_WASM, pointer_size: 8, max_object: 9223372036854775807,
-			mul_high: false, induction: false, wide_images: false, leaf_copies: true, float_modes: false, indefinite: false, byte_swap: false, selects: false, returns_twice: false, debug_view: false, links: false, insns: false, features: ",", page: 0}
+			mul_high: false, induction: false, wide_images: false, leaf_copies: true, float_modes: false, indefinite: false, byte_swap: false, selects: false, returns_twice: false, debug_view: false, links: false, insns: false, features: ",", fill_uninit: false, page: 0}
 		ret t
 	ret null
 

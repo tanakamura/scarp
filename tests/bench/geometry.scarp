@@ -3,9 +3,6 @@ unit geometry
 # Jonathan Richard Shewchuk's exact geometric predicates, predicates.c (public domain), in SCARP: made by machine from the
 # C beside this file with its macros expanded, one statement a line. orient3dadapt, incircleadapt and insphereslow are
 # functions of one to two thousand statements. The kernels are at the end.
-#
-# The arrays of a function, which C leaves as they are found, are in a record its caller gives: an array declared here
-# would be cleared at each call.
 
 V splitter: f64
 V epsilon: f64
@@ -27,157 +24,6 @@ F absolute(x: f64) -> f64 attr(inline):
 	if x >= 0.0:
 		ret x
 	ret -x
-
-R OrientWork:
-	bc: [4]f64
-	ca: [4]f64
-	ab: [4]f64
-	adet: [8]f64
-	bdet: [8]f64
-	cdet: [8]f64
-	abdet: [16]f64
-	fin1: [192]f64
-	fin2: [192]f64
-	at_b: [4]f64
-	at_c: [4]f64
-	bt_c: [4]f64
-	bt_a: [4]f64
-	ct_a: [4]f64
-	ct_b: [4]f64
-	bct: [8]f64
-	cat: [8]f64
-	abt: [8]f64
-	u: [4]f64
-	v: [12]f64
-	w: [16]f64
-
-R CircleWork:
-	bc: [4]f64
-	ca: [4]f64
-	ab: [4]f64
-	axbc: [8]f64
-	axxbc: [16]f64
-	aybc: [8]f64
-	ayybc: [16]f64
-	adet: [32]f64
-	bxca: [8]f64
-	bxxca: [16]f64
-	byca: [8]f64
-	byyca: [16]f64
-	bdet: [32]f64
-	cxab: [8]f64
-	cxxab: [16]f64
-	cyab: [8]f64
-	cyyab: [16]f64
-	cdet: [32]f64
-	abdet: [64]f64
-	fin1: [1152]f64
-	fin2: [1152]f64
-	aa: [4]f64
-	bb: [4]f64
-	cc: [4]f64
-	u: [4]f64
-	v: [4]f64
-	temp8: [8]f64
-	temp16a: [16]f64
-	temp16b: [16]f64
-	temp16c: [16]f64
-	temp32a: [32]f64
-	temp32b: [32]f64
-	temp48: [48]f64
-	temp64: [64]f64
-	axtbb: [8]f64
-	axtcc: [8]f64
-	aytbb: [8]f64
-	aytcc: [8]f64
-	bxtaa: [8]f64
-	bxtcc: [8]f64
-	bytaa: [8]f64
-	bytcc: [8]f64
-	cxtaa: [8]f64
-	cxtbb: [8]f64
-	cytaa: [8]f64
-	cytbb: [8]f64
-	axtbc: [8]f64
-	aytbc: [8]f64
-	bxtca: [8]f64
-	bytca: [8]f64
-	cxtab: [8]f64
-	cytab: [8]f64
-	axtbct: [16]f64
-	aytbct: [16]f64
-	bxtcat: [16]f64
-	bytcat: [16]f64
-	cxtabt: [16]f64
-	cytabt: [16]f64
-	axtbctt: [8]f64
-	aytbctt: [8]f64
-	bxtcatt: [8]f64
-	bytcatt: [8]f64
-	cxtabtt: [8]f64
-	cytabtt: [8]f64
-	abt: [8]f64
-	bct: [8]f64
-	cat: [8]f64
-	abtt: [4]f64
-	bctt: [4]f64
-	catt: [4]f64
-
-R SphereWork:
-	axby: [8]f64
-	bxcy: [8]f64
-	cxdy: [8]f64
-	dxay: [8]f64
-	axcy: [8]f64
-	bxdy: [8]f64
-	bxay: [8]f64
-	cxby: [8]f64
-	dxcy: [8]f64
-	axdy: [8]f64
-	cxay: [8]f64
-	dxby: [8]f64
-	ab: [16]f64
-	bc: [16]f64
-	cd: [16]f64
-	da: [16]f64
-	ac: [16]f64
-	bd: [16]f64
-	temp32a: [32]f64
-	temp32b: [32]f64
-	temp64a: [64]f64
-	temp64b: [64]f64
-	temp64c: [64]f64
-	temp128: [128]f64
-	temp192: [192]f64
-	detx: [384]f64
-	detxx: [768]f64
-	detxt: [384]f64
-	detxxt: [768]f64
-	detxtxt: [768]f64
-	x1: [1536]f64
-	x2: [2304]f64
-	dety: [384]f64
-	detyy: [768]f64
-	detyt: [384]f64
-	detyyt: [768]f64
-	detytyt: [768]f64
-	y1: [1536]f64
-	y2: [2304]f64
-	detz: [384]f64
-	detzz: [768]f64
-	detzt: [384]f64
-	detzzt: [768]f64
-	detztzt: [768]f64
-	z1: [1536]f64
-	z2: [2304]f64
-	detxy: [4608]f64
-	adet: [6912]f64
-	bdet: [6912]f64
-	cdet: [6912]f64
-	ddet: [6912]f64
-	abdet: [13824]f64
-	cddet: [13824]f64
-	deter: [27648]f64
 
 F exactinit():
 	let half: f64 = 0.0
@@ -393,7 +239,7 @@ F estimate(elen: i64, e: *f64) -> f64:
 		eindex = eindex + 1
 	ret Q
 
-F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *OrientWork) -> f64:
+F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64) -> f64:
 	let adx: f64 = 0.0
 	let bdx: f64 = 0.0
 	let cdx: f64 = 0.0
@@ -417,16 +263,25 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 	let adxcdy0: f64 = 0.0
 	let adxbdy0: f64 = 0.0
 	let bdxady0: f64 = 0.0
+	let bc = uninit([4]f64)
+	let ca = uninit([4]f64)
+	let ab = uninit([4]f64)
 	let bc3: f64 = 0.0
 	let ca3: f64 = 0.0
 	let ab3: f64 = 0.0
+	let adet = uninit([8]f64)
+	let bdet = uninit([8]f64)
+	let cdet = uninit([8]f64)
 	let alen: i64 = 0
 	let blen: i64 = 0
 	let clen: i64 = 0
+	let abdet = uninit([16]f64)
 	let ablen: i64 = 0
 	let finnow: *f64 = null
 	let finother: *f64 = null
 	let finswap: *f64 = null
+	let fin1 = uninit([192]f64)
+	let fin2 = uninit([192]f64)
 	let finlength: i64 = 0
 	let adxtail: f64 = 0.0
 	let bdxtail: f64 = 0.0
@@ -443,6 +298,12 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 	let bt_alarge: f64 = 0.0
 	let ct_alarge: f64 = 0.0
 	let ct_blarge: f64 = 0.0
+	let at_b = uninit([4]f64)
+	let at_c = uninit([4]f64)
+	let bt_c = uninit([4]f64)
+	let bt_a = uninit([4]f64)
+	let ct_a = uninit([4]f64)
+	let ct_b = uninit([4]f64)
 	let at_blen: i64 = 0
 	let at_clen: i64 = 0
 	let bt_clen: i64 = 0
@@ -473,6 +334,9 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 	let adyt_cdx0: f64 = 0.0
 	let adyt_bdx0: f64 = 0.0
 	let bdyt_adx0: f64 = 0.0
+	let bct = uninit([8]f64)
+	let cat = uninit([8]f64)
+	let abt = uninit([8]f64)
 	let bctlen: i64 = 0
 	let catlen: i64 = 0
 	let abtlen: i64 = 0
@@ -488,6 +352,9 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 	let adxt_cdyt0: f64 = 0.0
 	let adxt_bdyt0: f64 = 0.0
 	let bdxt_adyt0: f64 = 0.0
+	let u = uninit([4]f64)
+	let v = uninit([12]f64)
+	let w = uninit([16]f64)
 	let u3: f64 = 0.0
 	let vlength: i64 = 0
 	let wlength: i64 = 0
@@ -549,7 +416,7 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 	avirt = _i + bvirt
 	bround = bvirt - cdxbdy0
 	around = bdxcdy0 - avirt
-	w.bc[0] = around + bround
+	bc[0] = around + bround
 	_j = bdxcdy1 + _i
 	bvirt = _j - bdxcdy1
 	avirt = _j - bvirt
@@ -561,15 +428,15 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 	avirt = _i + bvirt
 	bround = bvirt - cdxbdy1
 	around = _0 - avirt
-	w.bc[1] = around + bround
+	bc[1] = around + bround
 	bc3 = _j + _i
 	bvirt = bc3 - _j
 	avirt = bc3 - bvirt
 	bround = _i - bvirt
 	around = _j - avirt
-	w.bc[2] = around + bround
-	w.bc[3] = bc3
-	alen = scale_expansion_zeroelim(4, &w.bc[0], adz, &w.adet[0])
+	bc[2] = around + bround
+	bc[3] = bc3
+	alen = scale_expansion_zeroelim(4, &bc[0], adz, &adet[0])
 	cdxady1 = cdx * ady
 	c = splitter * cdx
 	abig = c - cdx
@@ -601,7 +468,7 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 	avirt = _i + bvirt
 	bround = bvirt - adxcdy0
 	around = cdxady0 - avirt
-	w.ca[0] = around + bround
+	ca[0] = around + bround
 	_j = cdxady1 + _i
 	bvirt = _j - cdxady1
 	avirt = _j - bvirt
@@ -613,15 +480,15 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 	avirt = _i + bvirt
 	bround = bvirt - adxcdy1
 	around = _0 - avirt
-	w.ca[1] = around + bround
+	ca[1] = around + bround
 	ca3 = _j + _i
 	bvirt = ca3 - _j
 	avirt = ca3 - bvirt
 	bround = _i - bvirt
 	around = _j - avirt
-	w.ca[2] = around + bround
-	w.ca[3] = ca3
-	blen = scale_expansion_zeroelim(4, &w.ca[0], bdz, &w.bdet[0])
+	ca[2] = around + bround
+	ca[3] = ca3
+	blen = scale_expansion_zeroelim(4, &ca[0], bdz, &bdet[0])
 	adxbdy1 = adx * bdy
 	c = splitter * adx
 	abig = c - adx
@@ -653,7 +520,7 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 	avirt = _i + bvirt
 	bround = bvirt - bdxady0
 	around = adxbdy0 - avirt
-	w.ab[0] = around + bround
+	ab[0] = around + bround
 	_j = adxbdy1 + _i
 	bvirt = _j - adxbdy1
 	avirt = _j - bvirt
@@ -665,18 +532,18 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 	avirt = _i + bvirt
 	bround = bvirt - bdxady1
 	around = _0 - avirt
-	w.ab[1] = around + bround
+	ab[1] = around + bround
 	ab3 = _j + _i
 	bvirt = ab3 - _j
 	avirt = ab3 - bvirt
 	bround = _i - bvirt
 	around = _j - avirt
-	w.ab[2] = around + bround
-	w.ab[3] = ab3
-	clen = scale_expansion_zeroelim(4, &w.ab[0], cdz, &w.cdet[0])
-	ablen = fast_expansion_sum_zeroelim(alen, &w.adet[0], blen, &w.bdet[0], &w.abdet[0])
-	finlength = fast_expansion_sum_zeroelim(ablen, &w.abdet[0], clen, &w.cdet[0], &w.fin1[0])
-	det = estimate(finlength, &w.fin1[0])
+	ab[2] = around + bround
+	ab[3] = ab3
+	clen = scale_expansion_zeroelim(4, &ab[0], cdz, &cdet[0])
+	ablen = fast_expansion_sum_zeroelim(alen, &adet[0], blen, &bdet[0], &abdet[0])
+	finlength = fast_expansion_sum_zeroelim(ablen, &abdet[0], clen, &cdet[0], &fin1[0])
+	det = estimate(finlength, &fin1[0])
 	errbound = o3derrboundB * permanent
 	if det >= errbound || -det >= errbound:
 		ret det
@@ -731,13 +598,13 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 	det = det + (adz * (bdx * cdytail + cdy * bdxtail - (bdy * cdxtail + cdx * bdytail)) + adztail * (bdx * cdy - bdy * cdx) + (bdz * (cdx * adytail + ady * cdxtail - (cdy * adxtail + adx * cdytail)) + bdztail * (cdx * ady - cdy * adx)) + (cdz * (adx * bdytail + bdy * adxtail - (ady * bdxtail + bdx * adytail)) + cdztail * (adx * bdy - ady * bdx)))
 	if det >= errbound || -det >= errbound:
 		ret det
-	finnow = &w.fin1[0]
-	finother = &w.fin2[0]
+	finnow = &fin1[0]
+	finother = &fin2[0]
 	if adxtail == 0.0:
 		if adytail == 0.0:
-			w.at_b[0] = 0.0
+			at_b[0] = 0.0
 			at_blen = 1
-			w.at_c[0] = 0.0
+			at_c[0] = 0.0
 			at_clen = 1
 		else:
 			negate = -adytail
@@ -753,8 +620,8 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			err1 = at_blarge - ahi * bhi
 			err2 = err1 - alo * bhi
 			err3 = err2 - ahi * blo
-			w.at_b[0] = alo * blo - err3
-			w.at_b[1] = at_blarge
+			at_b[0] = alo * blo - err3
+			at_b[1] = at_blarge
 			at_blen = 2
 			at_clarge = adytail * cdx
 			c = splitter * adytail
@@ -768,8 +635,8 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			err1 = at_clarge - ahi * bhi
 			err2 = err1 - alo * bhi
 			err3 = err2 - ahi * blo
-			w.at_c[0] = alo * blo - err3
-			w.at_c[1] = at_clarge
+			at_c[0] = alo * blo - err3
+			at_c[1] = at_clarge
 			at_clen = 2
 	else:
 		if adytail == 0.0:
@@ -785,8 +652,8 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			err1 = at_blarge - ahi * bhi
 			err2 = err1 - alo * bhi
 			err3 = err2 - ahi * blo
-			w.at_b[0] = alo * blo - err3
-			w.at_b[1] = at_blarge
+			at_b[0] = alo * blo - err3
+			at_b[1] = at_blarge
 			at_blen = 2
 			negate = -adxtail
 			at_clarge = negate * cdy
@@ -801,8 +668,8 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			err1 = at_clarge - ahi * bhi
 			err2 = err1 - alo * bhi
 			err3 = err2 - ahi * blo
-			w.at_c[0] = alo * blo - err3
-			w.at_c[1] = at_clarge
+			at_c[0] = alo * blo - err3
+			at_c[1] = at_clarge
 			at_clen = 2
 		else:
 			adxt_bdy1 = adxtail * bdy
@@ -836,7 +703,7 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			avirt = _i + bvirt
 			bround = bvirt - adyt_bdx0
 			around = adxt_bdy0 - avirt
-			w.at_b[0] = around + bround
+			at_b[0] = around + bround
 			_j = adxt_bdy1 + _i
 			bvirt = _j - adxt_bdy1
 			avirt = _j - bvirt
@@ -848,14 +715,14 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			avirt = _i + bvirt
 			bround = bvirt - adyt_bdx1
 			around = _0 - avirt
-			w.at_b[1] = around + bround
+			at_b[1] = around + bround
 			at_blarge = _j + _i
 			bvirt = at_blarge - _j
 			avirt = at_blarge - bvirt
 			bround = _i - bvirt
 			around = _j - avirt
-			w.at_b[2] = around + bround
-			w.at_b[3] = at_blarge
+			at_b[2] = around + bround
+			at_b[3] = at_blarge
 			at_blen = 4
 			adyt_cdx1 = adytail * cdx
 			c = splitter * adytail
@@ -888,7 +755,7 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			avirt = _i + bvirt
 			bround = bvirt - adxt_cdy0
 			around = adyt_cdx0 - avirt
-			w.at_c[0] = around + bround
+			at_c[0] = around + bround
 			_j = adyt_cdx1 + _i
 			bvirt = _j - adyt_cdx1
 			avirt = _j - bvirt
@@ -900,20 +767,20 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			avirt = _i + bvirt
 			bround = bvirt - adxt_cdy1
 			around = _0 - avirt
-			w.at_c[1] = around + bround
+			at_c[1] = around + bround
 			at_clarge = _j + _i
 			bvirt = at_clarge - _j
 			avirt = at_clarge - bvirt
 			bround = _i - bvirt
 			around = _j - avirt
-			w.at_c[2] = around + bround
-			w.at_c[3] = at_clarge
+			at_c[2] = around + bround
+			at_c[3] = at_clarge
 			at_clen = 4
 	if bdxtail == 0.0:
 		if bdytail == 0.0:
-			w.bt_c[0] = 0.0
+			bt_c[0] = 0.0
 			bt_clen = 1
-			w.bt_a[0] = 0.0
+			bt_a[0] = 0.0
 			bt_alen = 1
 		else:
 			negate = -bdytail
@@ -929,8 +796,8 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			err1 = bt_clarge - ahi * bhi
 			err2 = err1 - alo * bhi
 			err3 = err2 - ahi * blo
-			w.bt_c[0] = alo * blo - err3
-			w.bt_c[1] = bt_clarge
+			bt_c[0] = alo * blo - err3
+			bt_c[1] = bt_clarge
 			bt_clen = 2
 			bt_alarge = bdytail * adx
 			c = splitter * bdytail
@@ -944,8 +811,8 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			err1 = bt_alarge - ahi * bhi
 			err2 = err1 - alo * bhi
 			err3 = err2 - ahi * blo
-			w.bt_a[0] = alo * blo - err3
-			w.bt_a[1] = bt_alarge
+			bt_a[0] = alo * blo - err3
+			bt_a[1] = bt_alarge
 			bt_alen = 2
 	else:
 		if bdytail == 0.0:
@@ -961,8 +828,8 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			err1 = bt_clarge - ahi * bhi
 			err2 = err1 - alo * bhi
 			err3 = err2 - ahi * blo
-			w.bt_c[0] = alo * blo - err3
-			w.bt_c[1] = bt_clarge
+			bt_c[0] = alo * blo - err3
+			bt_c[1] = bt_clarge
 			bt_clen = 2
 			negate = -bdxtail
 			bt_alarge = negate * ady
@@ -977,8 +844,8 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			err1 = bt_alarge - ahi * bhi
 			err2 = err1 - alo * bhi
 			err3 = err2 - ahi * blo
-			w.bt_a[0] = alo * blo - err3
-			w.bt_a[1] = bt_alarge
+			bt_a[0] = alo * blo - err3
+			bt_a[1] = bt_alarge
 			bt_alen = 2
 		else:
 			bdxt_cdy1 = bdxtail * cdy
@@ -1012,7 +879,7 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			avirt = _i + bvirt
 			bround = bvirt - bdyt_cdx0
 			around = bdxt_cdy0 - avirt
-			w.bt_c[0] = around + bround
+			bt_c[0] = around + bround
 			_j = bdxt_cdy1 + _i
 			bvirt = _j - bdxt_cdy1
 			avirt = _j - bvirt
@@ -1024,14 +891,14 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			avirt = _i + bvirt
 			bround = bvirt - bdyt_cdx1
 			around = _0 - avirt
-			w.bt_c[1] = around + bround
+			bt_c[1] = around + bround
 			bt_clarge = _j + _i
 			bvirt = bt_clarge - _j
 			avirt = bt_clarge - bvirt
 			bround = _i - bvirt
 			around = _j - avirt
-			w.bt_c[2] = around + bround
-			w.bt_c[3] = bt_clarge
+			bt_c[2] = around + bround
+			bt_c[3] = bt_clarge
 			bt_clen = 4
 			bdyt_adx1 = bdytail * adx
 			c = splitter * bdytail
@@ -1064,7 +931,7 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			avirt = _i + bvirt
 			bround = bvirt - bdxt_ady0
 			around = bdyt_adx0 - avirt
-			w.bt_a[0] = around + bround
+			bt_a[0] = around + bround
 			_j = bdyt_adx1 + _i
 			bvirt = _j - bdyt_adx1
 			avirt = _j - bvirt
@@ -1076,20 +943,20 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			avirt = _i + bvirt
 			bround = bvirt - bdxt_ady1
 			around = _0 - avirt
-			w.bt_a[1] = around + bround
+			bt_a[1] = around + bround
 			bt_alarge = _j + _i
 			bvirt = bt_alarge - _j
 			avirt = bt_alarge - bvirt
 			bround = _i - bvirt
 			around = _j - avirt
-			w.bt_a[2] = around + bround
-			w.bt_a[3] = bt_alarge
+			bt_a[2] = around + bround
+			bt_a[3] = bt_alarge
 			bt_alen = 4
 	if cdxtail == 0.0:
 		if cdytail == 0.0:
-			w.ct_a[0] = 0.0
+			ct_a[0] = 0.0
 			ct_alen = 1
-			w.ct_b[0] = 0.0
+			ct_b[0] = 0.0
 			ct_blen = 1
 		else:
 			negate = -cdytail
@@ -1105,8 +972,8 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			err1 = ct_alarge - ahi * bhi
 			err2 = err1 - alo * bhi
 			err3 = err2 - ahi * blo
-			w.ct_a[0] = alo * blo - err3
-			w.ct_a[1] = ct_alarge
+			ct_a[0] = alo * blo - err3
+			ct_a[1] = ct_alarge
 			ct_alen = 2
 			ct_blarge = cdytail * bdx
 			c = splitter * cdytail
@@ -1120,8 +987,8 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			err1 = ct_blarge - ahi * bhi
 			err2 = err1 - alo * bhi
 			err3 = err2 - ahi * blo
-			w.ct_b[0] = alo * blo - err3
-			w.ct_b[1] = ct_blarge
+			ct_b[0] = alo * blo - err3
+			ct_b[1] = ct_blarge
 			ct_blen = 2
 	else:
 		if cdytail == 0.0:
@@ -1137,8 +1004,8 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			err1 = ct_alarge - ahi * bhi
 			err2 = err1 - alo * bhi
 			err3 = err2 - ahi * blo
-			w.ct_a[0] = alo * blo - err3
-			w.ct_a[1] = ct_alarge
+			ct_a[0] = alo * blo - err3
+			ct_a[1] = ct_alarge
 			ct_alen = 2
 			negate = -cdxtail
 			ct_blarge = negate * bdy
@@ -1153,8 +1020,8 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			err1 = ct_blarge - ahi * bhi
 			err2 = err1 - alo * bhi
 			err3 = err2 - ahi * blo
-			w.ct_b[0] = alo * blo - err3
-			w.ct_b[1] = ct_blarge
+			ct_b[0] = alo * blo - err3
+			ct_b[1] = ct_blarge
 			ct_blen = 2
 		else:
 			cdxt_ady1 = cdxtail * ady
@@ -1188,7 +1055,7 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			avirt = _i + bvirt
 			bround = bvirt - cdyt_adx0
 			around = cdxt_ady0 - avirt
-			w.ct_a[0] = around + bround
+			ct_a[0] = around + bround
 			_j = cdxt_ady1 + _i
 			bvirt = _j - cdxt_ady1
 			avirt = _j - bvirt
@@ -1200,14 +1067,14 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			avirt = _i + bvirt
 			bround = bvirt - cdyt_adx1
 			around = _0 - avirt
-			w.ct_a[1] = around + bround
+			ct_a[1] = around + bround
 			ct_alarge = _j + _i
 			bvirt = ct_alarge - _j
 			avirt = ct_alarge - bvirt
 			bround = _i - bvirt
 			around = _j - avirt
-			w.ct_a[2] = around + bround
-			w.ct_a[3] = ct_alarge
+			ct_a[2] = around + bround
+			ct_a[3] = ct_alarge
 			ct_alen = 4
 			cdyt_bdx1 = cdytail * bdx
 			c = splitter * cdytail
@@ -1240,7 +1107,7 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			avirt = _i + bvirt
 			bround = bvirt - cdxt_bdy0
 			around = cdyt_bdx0 - avirt
-			w.ct_b[0] = around + bround
+			ct_b[0] = around + bround
 			_j = cdyt_bdx1 + _i
 			bvirt = _j - cdyt_bdx1
 			avirt = _j - bvirt
@@ -1252,48 +1119,48 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			avirt = _i + bvirt
 			bround = bvirt - cdxt_bdy1
 			around = _0 - avirt
-			w.ct_b[1] = around + bround
+			ct_b[1] = around + bround
 			ct_blarge = _j + _i
 			bvirt = ct_blarge - _j
 			avirt = ct_blarge - bvirt
 			bround = _i - bvirt
 			around = _j - avirt
-			w.ct_b[2] = around + bround
-			w.ct_b[3] = ct_blarge
+			ct_b[2] = around + bround
+			ct_b[3] = ct_blarge
 			ct_blen = 4
-	bctlen = fast_expansion_sum_zeroelim(bt_clen, &w.bt_c[0], ct_blen, &w.ct_b[0], &w.bct[0])
-	wlength = scale_expansion_zeroelim(bctlen, &w.bct[0], adz, &w.w[0])
-	finlength = fast_expansion_sum_zeroelim(finlength, finnow, wlength, &w.w[0], finother)
+	bctlen = fast_expansion_sum_zeroelim(bt_clen, &bt_c[0], ct_blen, &ct_b[0], &bct[0])
+	wlength = scale_expansion_zeroelim(bctlen, &bct[0], adz, &w[0])
+	finlength = fast_expansion_sum_zeroelim(finlength, finnow, wlength, &w[0], finother)
 	finswap = finnow
 	finnow = finother
 	finother = finswap
-	catlen = fast_expansion_sum_zeroelim(ct_alen, &w.ct_a[0], at_clen, &w.at_c[0], &w.cat[0])
-	wlength = scale_expansion_zeroelim(catlen, &w.cat[0], bdz, &w.w[0])
-	finlength = fast_expansion_sum_zeroelim(finlength, finnow, wlength, &w.w[0], finother)
+	catlen = fast_expansion_sum_zeroelim(ct_alen, &ct_a[0], at_clen, &at_c[0], &cat[0])
+	wlength = scale_expansion_zeroelim(catlen, &cat[0], bdz, &w[0])
+	finlength = fast_expansion_sum_zeroelim(finlength, finnow, wlength, &w[0], finother)
 	finswap = finnow
 	finnow = finother
 	finother = finswap
-	abtlen = fast_expansion_sum_zeroelim(at_blen, &w.at_b[0], bt_alen, &w.bt_a[0], &w.abt[0])
-	wlength = scale_expansion_zeroelim(abtlen, &w.abt[0], cdz, &w.w[0])
-	finlength = fast_expansion_sum_zeroelim(finlength, finnow, wlength, &w.w[0], finother)
+	abtlen = fast_expansion_sum_zeroelim(at_blen, &at_b[0], bt_alen, &bt_a[0], &abt[0])
+	wlength = scale_expansion_zeroelim(abtlen, &abt[0], cdz, &w[0])
+	finlength = fast_expansion_sum_zeroelim(finlength, finnow, wlength, &w[0], finother)
 	finswap = finnow
 	finnow = finother
 	finother = finswap
 	if adztail != 0.0:
-		vlength = scale_expansion_zeroelim(4, &w.bc[0], adztail, &w.v[0])
-		finlength = fast_expansion_sum_zeroelim(finlength, finnow, vlength, &w.v[0], finother)
+		vlength = scale_expansion_zeroelim(4, &bc[0], adztail, &v[0])
+		finlength = fast_expansion_sum_zeroelim(finlength, finnow, vlength, &v[0], finother)
 		finswap = finnow
 		finnow = finother
 		finother = finswap
 	if bdztail != 0.0:
-		vlength = scale_expansion_zeroelim(4, &w.ca[0], bdztail, &w.v[0])
-		finlength = fast_expansion_sum_zeroelim(finlength, finnow, vlength, &w.v[0], finother)
+		vlength = scale_expansion_zeroelim(4, &ca[0], bdztail, &v[0])
+		finlength = fast_expansion_sum_zeroelim(finlength, finnow, vlength, &v[0], finother)
 		finswap = finnow
 		finnow = finother
 		finother = finswap
 	if cdztail != 0.0:
-		vlength = scale_expansion_zeroelim(4, &w.ab[0], cdztail, &w.v[0])
-		finlength = fast_expansion_sum_zeroelim(finlength, finnow, vlength, &w.v[0], finother)
+		vlength = scale_expansion_zeroelim(4, &ab[0], cdztail, &v[0])
+		finlength = fast_expansion_sum_zeroelim(finlength, finnow, vlength, &v[0], finother)
 		finswap = finnow
 		finnow = finother
 		finother = finswap
@@ -1324,7 +1191,7 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			err1 = _i - ahi * bhi
 			err2 = err1 - alo * bhi
 			err3 = err2 - ahi * blo
-			w.u[0] = alo * blo - err3
+			u[0] = alo * blo - err3
 			_j = adxt_bdyt1 * cdz
 			c = splitter * adxt_bdyt1
 			abig = c - adxt_bdyt1
@@ -1339,12 +1206,12 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			avirt = _k - bvirt
 			bround = _0 - bvirt
 			around = _i - avirt
-			w.u[1] = around + bround
+			u[1] = around + bround
 			u3 = _j + _k
 			bvirt = u3 - _j
-			w.u[2] = _k - bvirt
-			w.u[3] = u3
-			finlength = fast_expansion_sum_zeroelim(finlength, finnow, 4, &w.u[0], finother)
+			u[2] = _k - bvirt
+			u[3] = u3
+			finlength = fast_expansion_sum_zeroelim(finlength, finnow, 4, &u[0], finother)
 			finswap = finnow
 			finnow = finother
 			finother = finswap
@@ -1361,7 +1228,7 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 				err1 = _i - ahi * bhi
 				err2 = err1 - alo * bhi
 				err3 = err2 - ahi * blo
-				w.u[0] = alo * blo - err3
+				u[0] = alo * blo - err3
 				_j = adxt_bdyt1 * cdztail
 				c = splitter * adxt_bdyt1
 				abig = c - adxt_bdyt1
@@ -1376,12 +1243,12 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 				avirt = _k - bvirt
 				bround = _0 - bvirt
 				around = _i - avirt
-				w.u[1] = around + bround
+				u[1] = around + bround
 				u3 = _j + _k
 				bvirt = u3 - _j
-				w.u[2] = _k - bvirt
-				w.u[3] = u3
-				finlength = fast_expansion_sum_zeroelim(finlength, finnow, 4, &w.u[0], finother)
+				u[2] = _k - bvirt
+				u[3] = u3
+				finlength = fast_expansion_sum_zeroelim(finlength, finnow, 4, &u[0], finother)
 				finswap = finnow
 				finnow = finother
 				finother = finswap
@@ -1412,7 +1279,7 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			err1 = _i - ahi * bhi
 			err2 = err1 - alo * bhi
 			err3 = err2 - ahi * blo
-			w.u[0] = alo * blo - err3
+			u[0] = alo * blo - err3
 			_j = adxt_cdyt1 * bdz
 			c = splitter * adxt_cdyt1
 			abig = c - adxt_cdyt1
@@ -1427,12 +1294,12 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			avirt = _k - bvirt
 			bround = _0 - bvirt
 			around = _i - avirt
-			w.u[1] = around + bround
+			u[1] = around + bround
 			u3 = _j + _k
 			bvirt = u3 - _j
-			w.u[2] = _k - bvirt
-			w.u[3] = u3
-			finlength = fast_expansion_sum_zeroelim(finlength, finnow, 4, &w.u[0], finother)
+			u[2] = _k - bvirt
+			u[3] = u3
+			finlength = fast_expansion_sum_zeroelim(finlength, finnow, 4, &u[0], finother)
 			finswap = finnow
 			finnow = finother
 			finother = finswap
@@ -1449,7 +1316,7 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 				err1 = _i - ahi * bhi
 				err2 = err1 - alo * bhi
 				err3 = err2 - ahi * blo
-				w.u[0] = alo * blo - err3
+				u[0] = alo * blo - err3
 				_j = adxt_cdyt1 * bdztail
 				c = splitter * adxt_cdyt1
 				abig = c - adxt_cdyt1
@@ -1464,12 +1331,12 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 				avirt = _k - bvirt
 				bround = _0 - bvirt
 				around = _i - avirt
-				w.u[1] = around + bround
+				u[1] = around + bround
 				u3 = _j + _k
 				bvirt = u3 - _j
-				w.u[2] = _k - bvirt
-				w.u[3] = u3
-				finlength = fast_expansion_sum_zeroelim(finlength, finnow, 4, &w.u[0], finother)
+				u[2] = _k - bvirt
+				u[3] = u3
+				finlength = fast_expansion_sum_zeroelim(finlength, finnow, 4, &u[0], finother)
 				finswap = finnow
 				finnow = finother
 				finother = finswap
@@ -1500,7 +1367,7 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			err1 = _i - ahi * bhi
 			err2 = err1 - alo * bhi
 			err3 = err2 - ahi * blo
-			w.u[0] = alo * blo - err3
+			u[0] = alo * blo - err3
 			_j = bdxt_cdyt1 * adz
 			c = splitter * bdxt_cdyt1
 			abig = c - bdxt_cdyt1
@@ -1515,12 +1382,12 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			avirt = _k - bvirt
 			bround = _0 - bvirt
 			around = _i - avirt
-			w.u[1] = around + bround
+			u[1] = around + bround
 			u3 = _j + _k
 			bvirt = u3 - _j
-			w.u[2] = _k - bvirt
-			w.u[3] = u3
-			finlength = fast_expansion_sum_zeroelim(finlength, finnow, 4, &w.u[0], finother)
+			u[2] = _k - bvirt
+			u[3] = u3
+			finlength = fast_expansion_sum_zeroelim(finlength, finnow, 4, &u[0], finother)
 			finswap = finnow
 			finnow = finother
 			finother = finswap
@@ -1537,7 +1404,7 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 				err1 = _i - ahi * bhi
 				err2 = err1 - alo * bhi
 				err3 = err2 - ahi * blo
-				w.u[0] = alo * blo - err3
+				u[0] = alo * blo - err3
 				_j = bdxt_cdyt1 * adztail
 				c = splitter * bdxt_cdyt1
 				abig = c - bdxt_cdyt1
@@ -1552,12 +1419,12 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 				avirt = _k - bvirt
 				bround = _0 - bvirt
 				around = _i - avirt
-				w.u[1] = around + bround
+				u[1] = around + bround
 				u3 = _j + _k
 				bvirt = u3 - _j
-				w.u[2] = _k - bvirt
-				w.u[3] = u3
-				finlength = fast_expansion_sum_zeroelim(finlength, finnow, 4, &w.u[0], finother)
+				u[2] = _k - bvirt
+				u[3] = u3
+				finlength = fast_expansion_sum_zeroelim(finlength, finnow, 4, &u[0], finother)
 				finswap = finnow
 				finnow = finother
 				finother = finswap
@@ -1588,7 +1455,7 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			err1 = _i - ahi * bhi
 			err2 = err1 - alo * bhi
 			err3 = err2 - ahi * blo
-			w.u[0] = alo * blo - err3
+			u[0] = alo * blo - err3
 			_j = bdxt_adyt1 * cdz
 			c = splitter * bdxt_adyt1
 			abig = c - bdxt_adyt1
@@ -1603,12 +1470,12 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			avirt = _k - bvirt
 			bround = _0 - bvirt
 			around = _i - avirt
-			w.u[1] = around + bround
+			u[1] = around + bround
 			u3 = _j + _k
 			bvirt = u3 - _j
-			w.u[2] = _k - bvirt
-			w.u[3] = u3
-			finlength = fast_expansion_sum_zeroelim(finlength, finnow, 4, &w.u[0], finother)
+			u[2] = _k - bvirt
+			u[3] = u3
+			finlength = fast_expansion_sum_zeroelim(finlength, finnow, 4, &u[0], finother)
 			finswap = finnow
 			finnow = finother
 			finother = finswap
@@ -1625,7 +1492,7 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 				err1 = _i - ahi * bhi
 				err2 = err1 - alo * bhi
 				err3 = err2 - ahi * blo
-				w.u[0] = alo * blo - err3
+				u[0] = alo * blo - err3
 				_j = bdxt_adyt1 * cdztail
 				c = splitter * bdxt_adyt1
 				abig = c - bdxt_adyt1
@@ -1640,12 +1507,12 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 				avirt = _k - bvirt
 				bround = _0 - bvirt
 				around = _i - avirt
-				w.u[1] = around + bround
+				u[1] = around + bround
 				u3 = _j + _k
 				bvirt = u3 - _j
-				w.u[2] = _k - bvirt
-				w.u[3] = u3
-				finlength = fast_expansion_sum_zeroelim(finlength, finnow, 4, &w.u[0], finother)
+				u[2] = _k - bvirt
+				u[3] = u3
+				finlength = fast_expansion_sum_zeroelim(finlength, finnow, 4, &u[0], finother)
 				finswap = finnow
 				finnow = finother
 				finother = finswap
@@ -1676,7 +1543,7 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			err1 = _i - ahi * bhi
 			err2 = err1 - alo * bhi
 			err3 = err2 - ahi * blo
-			w.u[0] = alo * blo - err3
+			u[0] = alo * blo - err3
 			_j = cdxt_adyt1 * bdz
 			c = splitter * cdxt_adyt1
 			abig = c - cdxt_adyt1
@@ -1691,12 +1558,12 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			avirt = _k - bvirt
 			bround = _0 - bvirt
 			around = _i - avirt
-			w.u[1] = around + bround
+			u[1] = around + bround
 			u3 = _j + _k
 			bvirt = u3 - _j
-			w.u[2] = _k - bvirt
-			w.u[3] = u3
-			finlength = fast_expansion_sum_zeroelim(finlength, finnow, 4, &w.u[0], finother)
+			u[2] = _k - bvirt
+			u[3] = u3
+			finlength = fast_expansion_sum_zeroelim(finlength, finnow, 4, &u[0], finother)
 			finswap = finnow
 			finnow = finother
 			finother = finswap
@@ -1713,7 +1580,7 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 				err1 = _i - ahi * bhi
 				err2 = err1 - alo * bhi
 				err3 = err2 - ahi * blo
-				w.u[0] = alo * blo - err3
+				u[0] = alo * blo - err3
 				_j = cdxt_adyt1 * bdztail
 				c = splitter * cdxt_adyt1
 				abig = c - cdxt_adyt1
@@ -1728,12 +1595,12 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 				avirt = _k - bvirt
 				bround = _0 - bvirt
 				around = _i - avirt
-				w.u[1] = around + bround
+				u[1] = around + bround
 				u3 = _j + _k
 				bvirt = u3 - _j
-				w.u[2] = _k - bvirt
-				w.u[3] = u3
-				finlength = fast_expansion_sum_zeroelim(finlength, finnow, 4, &w.u[0], finother)
+				u[2] = _k - bvirt
+				u[3] = u3
+				finlength = fast_expansion_sum_zeroelim(finlength, finnow, 4, &u[0], finother)
 				finswap = finnow
 				finnow = finother
 				finother = finswap
@@ -1764,7 +1631,7 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			err1 = _i - ahi * bhi
 			err2 = err1 - alo * bhi
 			err3 = err2 - ahi * blo
-			w.u[0] = alo * blo - err3
+			u[0] = alo * blo - err3
 			_j = cdxt_bdyt1 * adz
 			c = splitter * cdxt_bdyt1
 			abig = c - cdxt_bdyt1
@@ -1779,12 +1646,12 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 			avirt = _k - bvirt
 			bround = _0 - bvirt
 			around = _i - avirt
-			w.u[1] = around + bround
+			u[1] = around + bround
 			u3 = _j + _k
 			bvirt = u3 - _j
-			w.u[2] = _k - bvirt
-			w.u[3] = u3
-			finlength = fast_expansion_sum_zeroelim(finlength, finnow, 4, &w.u[0], finother)
+			u[2] = _k - bvirt
+			u[3] = u3
+			finlength = fast_expansion_sum_zeroelim(finlength, finnow, 4, &u[0], finother)
 			finswap = finnow
 			finnow = finother
 			finother = finswap
@@ -1801,7 +1668,7 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 				err1 = _i - ahi * bhi
 				err2 = err1 - alo * bhi
 				err3 = err2 - ahi * blo
-				w.u[0] = alo * blo - err3
+				u[0] = alo * blo - err3
 				_j = cdxt_bdyt1 * adztail
 				c = splitter * cdxt_bdyt1
 				abig = c - cdxt_bdyt1
@@ -1816,36 +1683,36 @@ F orient3dadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Orie
 				avirt = _k - bvirt
 				bround = _0 - bvirt
 				around = _i - avirt
-				w.u[1] = around + bround
+				u[1] = around + bround
 				u3 = _j + _k
 				bvirt = u3 - _j
-				w.u[2] = _k - bvirt
-				w.u[3] = u3
-				finlength = fast_expansion_sum_zeroelim(finlength, finnow, 4, &w.u[0], finother)
+				u[2] = _k - bvirt
+				u[3] = u3
+				finlength = fast_expansion_sum_zeroelim(finlength, finnow, 4, &u[0], finother)
 				finswap = finnow
 				finnow = finother
 				finother = finswap
 	if adztail != 0.0:
-		wlength = scale_expansion_zeroelim(bctlen, &w.bct[0], adztail, &w.w[0])
-		finlength = fast_expansion_sum_zeroelim(finlength, finnow, wlength, &w.w[0], finother)
+		wlength = scale_expansion_zeroelim(bctlen, &bct[0], adztail, &w[0])
+		finlength = fast_expansion_sum_zeroelim(finlength, finnow, wlength, &w[0], finother)
 		finswap = finnow
 		finnow = finother
 		finother = finswap
 	if bdztail != 0.0:
-		wlength = scale_expansion_zeroelim(catlen, &w.cat[0], bdztail, &w.w[0])
-		finlength = fast_expansion_sum_zeroelim(finlength, finnow, wlength, &w.w[0], finother)
+		wlength = scale_expansion_zeroelim(catlen, &cat[0], bdztail, &w[0])
+		finlength = fast_expansion_sum_zeroelim(finlength, finnow, wlength, &w[0], finother)
 		finswap = finnow
 		finnow = finother
 		finother = finswap
 	if cdztail != 0.0:
-		wlength = scale_expansion_zeroelim(abtlen, &w.abt[0], cdztail, &w.w[0])
-		finlength = fast_expansion_sum_zeroelim(finlength, finnow, wlength, &w.w[0], finother)
+		wlength = scale_expansion_zeroelim(abtlen, &abt[0], cdztail, &w[0])
+		finlength = fast_expansion_sum_zeroelim(finlength, finnow, wlength, &w[0], finother)
 		finswap = finnow
 		finnow = finother
 		finother = finswap
 	ret finnow[finlength - 1]
 
-F orient3d(pa: *f64, pb: *f64, pc: *f64, pd: *f64, w: *OrientWork) -> f64:
+F orient3d(pa: *f64, pb: *f64, pc: *f64, pd: *f64) -> f64:
 	let adx: f64 = 0.0
 	let bdx: f64 = 0.0
 	let cdx: f64 = 0.0
@@ -1884,9 +1751,9 @@ F orient3d(pa: *f64, pb: *f64, pc: *f64, pd: *f64, w: *OrientWork) -> f64:
 	errbound = o3derrboundA * permanent
 	if det > errbound || -det > errbound:
 		ret det
-	ret orient3dadapt(pa, pb, pc, pd, permanent, w)
+	ret orient3dadapt(pa, pb, pc, pd, permanent)
 
-F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *CircleWork) -> f64:
+F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64) -> f64:
 	let adx: f64 = 0.0
 	let bdx: f64 = 0.0
 	let cdx: f64 = 0.0
@@ -1907,25 +1774,46 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 	let adxcdy0: f64 = 0.0
 	let adxbdy0: f64 = 0.0
 	let bdxady0: f64 = 0.0
+	let bc = uninit([4]f64)
+	let ca = uninit([4]f64)
+	let ab = uninit([4]f64)
 	let bc3: f64 = 0.0
 	let ca3: f64 = 0.0
 	let ab3: f64 = 0.0
+	let axbc = uninit([8]f64)
+	let axxbc = uninit([16]f64)
+	let aybc = uninit([8]f64)
+	let ayybc = uninit([16]f64)
+	let adet = uninit([32]f64)
 	let axbclen: i64 = 0
 	let axxbclen: i64 = 0
 	let aybclen: i64 = 0
 	let ayybclen: i64 = 0
 	let alen: i64 = 0
+	let bxca = uninit([8]f64)
+	let bxxca = uninit([16]f64)
+	let byca = uninit([8]f64)
+	let byyca = uninit([16]f64)
+	let bdet = uninit([32]f64)
 	let bxcalen: i64 = 0
 	let bxxcalen: i64 = 0
 	let bycalen: i64 = 0
 	let byycalen: i64 = 0
 	let blen: i64 = 0
+	let cxab = uninit([8]f64)
+	let cxxab = uninit([16]f64)
+	let cyab = uninit([8]f64)
+	let cyyab = uninit([16]f64)
+	let cdet = uninit([32]f64)
 	let cxablen: i64 = 0
 	let cxxablen: i64 = 0
 	let cyablen: i64 = 0
 	let cyyablen: i64 = 0
 	let clen: i64 = 0
+	let abdet = uninit([64]f64)
 	let ablen: i64 = 0
+	let fin1 = uninit([1152]f64)
+	let fin2 = uninit([1152]f64)
 	let finnow: *f64 = null
 	let finother: *f64 = null
 	let finswap: *f64 = null
@@ -1948,6 +1836,9 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 	let bdybdy0: f64 = 0.0
 	let cdxcdx0: f64 = 0.0
 	let cdycdy0: f64 = 0.0
+	let aa = uninit([4]f64)
+	let bb = uninit([4]f64)
+	let cc = uninit([4]f64)
 	let aa3: f64 = 0.0
 	let bb3: f64 = 0.0
 	let cc3: f64 = 0.0
@@ -1955,8 +1846,18 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 	let tj1: f64 = 0.0
 	let ti0: f64 = 0.0
 	let tj0: f64 = 0.0
+	let u = uninit([4]f64)
+	let v = uninit([4]f64)
 	let u3: f64 = 0.0
 	let v3: f64 = 0.0
+	let temp8 = uninit([8]f64)
+	let temp16a = uninit([16]f64)
+	let temp16b = uninit([16]f64)
+	let temp16c = uninit([16]f64)
+	let temp32a = uninit([32]f64)
+	let temp32b = uninit([32]f64)
+	let temp48 = uninit([48]f64)
+	let temp64 = uninit([64]f64)
 	let temp8len: i64 = 0
 	let temp16alen: i64 = 0
 	let temp16blen: i64 = 0
@@ -1965,39 +1866,75 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 	let temp32blen: i64 = 0
 	let temp48len: i64 = 0
 	let temp64len: i64 = 0
+	let axtbb = uninit([8]f64)
+	let axtcc = uninit([8]f64)
+	let aytbb = uninit([8]f64)
+	let aytcc = uninit([8]f64)
 	let axtbblen: i64 = 0
 	let axtcclen: i64 = 0
 	let aytbblen: i64 = 0
 	let aytcclen: i64 = 0
+	let bxtaa = uninit([8]f64)
+	let bxtcc = uninit([8]f64)
+	let bytaa = uninit([8]f64)
+	let bytcc = uninit([8]f64)
 	let bxtaalen: i64 = 0
 	let bxtcclen: i64 = 0
 	let bytaalen: i64 = 0
 	let bytcclen: i64 = 0
+	let cxtaa = uninit([8]f64)
+	let cxtbb = uninit([8]f64)
+	let cytaa = uninit([8]f64)
+	let cytbb = uninit([8]f64)
 	let cxtaalen: i64 = 0
 	let cxtbblen: i64 = 0
 	let cytaalen: i64 = 0
 	let cytbblen: i64 = 0
+	let axtbc = uninit([8]f64)
+	let aytbc = uninit([8]f64)
+	let bxtca = uninit([8]f64)
+	let bytca = uninit([8]f64)
+	let cxtab = uninit([8]f64)
+	let cytab = uninit([8]f64)
 	let axtbclen: i64 = 0
 	let aytbclen: i64 = 0
 	let bxtcalen: i64 = 0
 	let bytcalen: i64 = 0
 	let cxtablen: i64 = 0
 	let cytablen: i64 = 0
+	let axtbct = uninit([16]f64)
+	let aytbct = uninit([16]f64)
+	let bxtcat = uninit([16]f64)
+	let bytcat = uninit([16]f64)
+	let cxtabt = uninit([16]f64)
+	let cytabt = uninit([16]f64)
 	let axtbctlen: i64 = 0
 	let aytbctlen: i64 = 0
 	let bxtcatlen: i64 = 0
 	let bytcatlen: i64 = 0
 	let cxtabtlen: i64 = 0
 	let cytabtlen: i64 = 0
+	let axtbctt = uninit([8]f64)
+	let aytbctt = uninit([8]f64)
+	let bxtcatt = uninit([8]f64)
+	let bytcatt = uninit([8]f64)
+	let cxtabtt = uninit([8]f64)
+	let cytabtt = uninit([8]f64)
 	let axtbcttlen: i64 = 0
 	let aytbcttlen: i64 = 0
 	let bxtcattlen: i64 = 0
 	let bytcattlen: i64 = 0
 	let cxtabttlen: i64 = 0
 	let cytabttlen: i64 = 0
+	let abt = uninit([8]f64)
+	let bct = uninit([8]f64)
+	let cat = uninit([8]f64)
 	let abtlen: i64 = 0
 	let bctlen: i64 = 0
 	let catlen: i64 = 0
+	let abtt = uninit([4]f64)
+	let bctt = uninit([4]f64)
+	let catt = uninit([4]f64)
 	let abttlen: i64 = 0
 	let bcttlen: i64 = 0
 	let cattlen: i64 = 0
@@ -2058,7 +1995,7 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 	avirt = _i + bvirt
 	bround = bvirt - cdxbdy0
 	around = bdxcdy0 - avirt
-	w.bc[0] = around + bround
+	bc[0] = around + bround
 	_j = bdxcdy1 + _i
 	bvirt = _j - bdxcdy1
 	avirt = _j - bvirt
@@ -2070,19 +2007,19 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 	avirt = _i + bvirt
 	bround = bvirt - cdxbdy1
 	around = _0 - avirt
-	w.bc[1] = around + bround
+	bc[1] = around + bround
 	bc3 = _j + _i
 	bvirt = bc3 - _j
 	avirt = bc3 - bvirt
 	bround = _i - bvirt
 	around = _j - avirt
-	w.bc[2] = around + bround
-	w.bc[3] = bc3
-	axbclen = scale_expansion_zeroelim(4, &w.bc[0], adx, &w.axbc[0])
-	axxbclen = scale_expansion_zeroelim(axbclen, &w.axbc[0], adx, &w.axxbc[0])
-	aybclen = scale_expansion_zeroelim(4, &w.bc[0], ady, &w.aybc[0])
-	ayybclen = scale_expansion_zeroelim(aybclen, &w.aybc[0], ady, &w.ayybc[0])
-	alen = fast_expansion_sum_zeroelim(axxbclen, &w.axxbc[0], ayybclen, &w.ayybc[0], &w.adet[0])
+	bc[2] = around + bround
+	bc[3] = bc3
+	axbclen = scale_expansion_zeroelim(4, &bc[0], adx, &axbc[0])
+	axxbclen = scale_expansion_zeroelim(axbclen, &axbc[0], adx, &axxbc[0])
+	aybclen = scale_expansion_zeroelim(4, &bc[0], ady, &aybc[0])
+	ayybclen = scale_expansion_zeroelim(aybclen, &aybc[0], ady, &ayybc[0])
+	alen = fast_expansion_sum_zeroelim(axxbclen, &axxbc[0], ayybclen, &ayybc[0], &adet[0])
 	cdxady1 = cdx * ady
 	c = splitter * cdx
 	abig = c - cdx
@@ -2114,7 +2051,7 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 	avirt = _i + bvirt
 	bround = bvirt - adxcdy0
 	around = cdxady0 - avirt
-	w.ca[0] = around + bround
+	ca[0] = around + bround
 	_j = cdxady1 + _i
 	bvirt = _j - cdxady1
 	avirt = _j - bvirt
@@ -2126,19 +2063,19 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 	avirt = _i + bvirt
 	bround = bvirt - adxcdy1
 	around = _0 - avirt
-	w.ca[1] = around + bround
+	ca[1] = around + bround
 	ca3 = _j + _i
 	bvirt = ca3 - _j
 	avirt = ca3 - bvirt
 	bround = _i - bvirt
 	around = _j - avirt
-	w.ca[2] = around + bround
-	w.ca[3] = ca3
-	bxcalen = scale_expansion_zeroelim(4, &w.ca[0], bdx, &w.bxca[0])
-	bxxcalen = scale_expansion_zeroelim(bxcalen, &w.bxca[0], bdx, &w.bxxca[0])
-	bycalen = scale_expansion_zeroelim(4, &w.ca[0], bdy, &w.byca[0])
-	byycalen = scale_expansion_zeroelim(bycalen, &w.byca[0], bdy, &w.byyca[0])
-	blen = fast_expansion_sum_zeroelim(bxxcalen, &w.bxxca[0], byycalen, &w.byyca[0], &w.bdet[0])
+	ca[2] = around + bround
+	ca[3] = ca3
+	bxcalen = scale_expansion_zeroelim(4, &ca[0], bdx, &bxca[0])
+	bxxcalen = scale_expansion_zeroelim(bxcalen, &bxca[0], bdx, &bxxca[0])
+	bycalen = scale_expansion_zeroelim(4, &ca[0], bdy, &byca[0])
+	byycalen = scale_expansion_zeroelim(bycalen, &byca[0], bdy, &byyca[0])
+	blen = fast_expansion_sum_zeroelim(bxxcalen, &bxxca[0], byycalen, &byyca[0], &bdet[0])
 	adxbdy1 = adx * bdy
 	c = splitter * adx
 	abig = c - adx
@@ -2170,7 +2107,7 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 	avirt = _i + bvirt
 	bround = bvirt - bdxady0
 	around = adxbdy0 - avirt
-	w.ab[0] = around + bround
+	ab[0] = around + bround
 	_j = adxbdy1 + _i
 	bvirt = _j - adxbdy1
 	avirt = _j - bvirt
@@ -2182,22 +2119,22 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 	avirt = _i + bvirt
 	bround = bvirt - bdxady1
 	around = _0 - avirt
-	w.ab[1] = around + bround
+	ab[1] = around + bround
 	ab3 = _j + _i
 	bvirt = ab3 - _j
 	avirt = ab3 - bvirt
 	bround = _i - bvirt
 	around = _j - avirt
-	w.ab[2] = around + bround
-	w.ab[3] = ab3
-	cxablen = scale_expansion_zeroelim(4, &w.ab[0], cdx, &w.cxab[0])
-	cxxablen = scale_expansion_zeroelim(cxablen, &w.cxab[0], cdx, &w.cxxab[0])
-	cyablen = scale_expansion_zeroelim(4, &w.ab[0], cdy, &w.cyab[0])
-	cyyablen = scale_expansion_zeroelim(cyablen, &w.cyab[0], cdy, &w.cyyab[0])
-	clen = fast_expansion_sum_zeroelim(cxxablen, &w.cxxab[0], cyyablen, &w.cyyab[0], &w.cdet[0])
-	ablen = fast_expansion_sum_zeroelim(alen, &w.adet[0], blen, &w.bdet[0], &w.abdet[0])
-	finlength = fast_expansion_sum_zeroelim(ablen, &w.abdet[0], clen, &w.cdet[0], &w.fin1[0])
-	det = estimate(finlength, &w.fin1[0])
+	ab[2] = around + bround
+	ab[3] = ab3
+	cxablen = scale_expansion_zeroelim(4, &ab[0], cdx, &cxab[0])
+	cxxablen = scale_expansion_zeroelim(cxablen, &cxab[0], cdx, &cxxab[0])
+	cyablen = scale_expansion_zeroelim(4, &ab[0], cdy, &cyab[0])
+	cyyablen = scale_expansion_zeroelim(cyablen, &cyab[0], cdy, &cyyab[0])
+	clen = fast_expansion_sum_zeroelim(cxxablen, &cxxab[0], cyyablen, &cyyab[0], &cdet[0])
+	ablen = fast_expansion_sum_zeroelim(alen, &adet[0], blen, &bdet[0], &abdet[0])
+	finlength = fast_expansion_sum_zeroelim(ablen, &abdet[0], clen, &cdet[0], &fin1[0])
+	det = estimate(finlength, &fin1[0])
 	errbound = iccerrboundB * permanent
 	if det >= errbound || -det >= errbound:
 		ret det
@@ -2237,8 +2174,8 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 	det = det + ((adx * adx + ady * ady) * (bdx * cdytail + cdy * bdxtail - (bdy * cdxtail + cdx * bdytail)) + 2.0 * (adx * adxtail + ady * adytail) * (bdx * cdy - bdy * cdx) + ((bdx * bdx + bdy * bdy) * (cdx * adytail + ady * cdxtail - (cdy * adxtail + adx * cdytail)) + 2.0 * (bdx * bdxtail + bdy * bdytail) * (cdx * ady - cdy * adx)) + ((cdx * cdx + cdy * cdy) * (adx * bdytail + bdy * adxtail - (ady * bdxtail + bdx * adytail)) + 2.0 * (cdx * cdxtail + cdy * cdytail) * (adx * bdy - ady * bdx)))
 	if det >= errbound || -det >= errbound:
 		ret det
-	finnow = &w.fin1[0]
-	finother = &w.fin2[0]
+	finnow = &fin1[0]
+	finother = &fin2[0]
 	if bdxtail != 0.0 || bdytail != 0.0 || cdxtail != 0.0 || cdytail != 0.0:
 		adxadx1 = adx * adx
 		c = splitter * adx
@@ -2261,7 +2198,7 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 		avirt = _i - bvirt
 		bround = adyady0 - bvirt
 		around = adxadx0 - avirt
-		w.aa[0] = around + bround
+		aa[0] = around + bround
 		_j = adxadx1 + _i
 		bvirt = _j - adxadx1
 		avirt = _j - bvirt
@@ -2273,14 +2210,14 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 		avirt = _i - bvirt
 		bround = adyady1 - bvirt
 		around = _0 - avirt
-		w.aa[1] = around + bround
+		aa[1] = around + bround
 		aa3 = _j + _i
 		bvirt = aa3 - _j
 		avirt = aa3 - bvirt
 		bround = _i - bvirt
 		around = _j - avirt
-		w.aa[2] = around + bround
-		w.aa[3] = aa3
+		aa[2] = around + bround
+		aa[3] = aa3
 	if cdxtail != 0.0 || cdytail != 0.0 || adxtail != 0.0 || adytail != 0.0:
 		bdxbdx1 = bdx * bdx
 		c = splitter * bdx
@@ -2303,7 +2240,7 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 		avirt = _i - bvirt
 		bround = bdybdy0 - bvirt
 		around = bdxbdx0 - avirt
-		w.bb[0] = around + bround
+		bb[0] = around + bround
 		_j = bdxbdx1 + _i
 		bvirt = _j - bdxbdx1
 		avirt = _j - bvirt
@@ -2315,14 +2252,14 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 		avirt = _i - bvirt
 		bround = bdybdy1 - bvirt
 		around = _0 - avirt
-		w.bb[1] = around + bround
+		bb[1] = around + bround
 		bb3 = _j + _i
 		bvirt = bb3 - _j
 		avirt = bb3 - bvirt
 		bround = _i - bvirt
 		around = _j - avirt
-		w.bb[2] = around + bround
-		w.bb[3] = bb3
+		bb[2] = around + bround
+		bb[3] = bb3
 	if adxtail != 0.0 || adytail != 0.0 || bdxtail != 0.0 || bdytail != 0.0:
 		cdxcdx1 = cdx * cdx
 		c = splitter * cdx
@@ -2345,7 +2282,7 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 		avirt = _i - bvirt
 		bround = cdycdy0 - bvirt
 		around = cdxcdx0 - avirt
-		w.cc[0] = around + bround
+		cc[0] = around + bround
 		_j = cdxcdx1 + _i
 		bvirt = _j - cdxcdx1
 		avirt = _j - bvirt
@@ -2357,89 +2294,89 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 		avirt = _i - bvirt
 		bround = cdycdy1 - bvirt
 		around = _0 - avirt
-		w.cc[1] = around + bround
+		cc[1] = around + bround
 		cc3 = _j + _i
 		bvirt = cc3 - _j
 		avirt = cc3 - bvirt
 		bround = _i - bvirt
 		around = _j - avirt
-		w.cc[2] = around + bround
-		w.cc[3] = cc3
+		cc[2] = around + bround
+		cc[3] = cc3
 	if adxtail != 0.0:
-		axtbclen = scale_expansion_zeroelim(4, &w.bc[0], adxtail, &w.axtbc[0])
-		temp16alen = scale_expansion_zeroelim(axtbclen, &w.axtbc[0], 2.0 * adx, &w.temp16a[0])
-		axtcclen = scale_expansion_zeroelim(4, &w.cc[0], adxtail, &w.axtcc[0])
-		temp16blen = scale_expansion_zeroelim(axtcclen, &w.axtcc[0], bdy, &w.temp16b[0])
-		axtbblen = scale_expansion_zeroelim(4, &w.bb[0], adxtail, &w.axtbb[0])
-		temp16clen = scale_expansion_zeroelim(axtbblen, &w.axtbb[0], -cdy, &w.temp16c[0])
-		temp32alen = fast_expansion_sum_zeroelim(temp16alen, &w.temp16a[0], temp16blen, &w.temp16b[0], &w.temp32a[0])
-		temp48len = fast_expansion_sum_zeroelim(temp16clen, &w.temp16c[0], temp32alen, &w.temp32a[0], &w.temp48[0])
-		finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp48len, &w.temp48[0], finother)
+		axtbclen = scale_expansion_zeroelim(4, &bc[0], adxtail, &axtbc[0])
+		temp16alen = scale_expansion_zeroelim(axtbclen, &axtbc[0], 2.0 * adx, &temp16a[0])
+		axtcclen = scale_expansion_zeroelim(4, &cc[0], adxtail, &axtcc[0])
+		temp16blen = scale_expansion_zeroelim(axtcclen, &axtcc[0], bdy, &temp16b[0])
+		axtbblen = scale_expansion_zeroelim(4, &bb[0], adxtail, &axtbb[0])
+		temp16clen = scale_expansion_zeroelim(axtbblen, &axtbb[0], -cdy, &temp16c[0])
+		temp32alen = fast_expansion_sum_zeroelim(temp16alen, &temp16a[0], temp16blen, &temp16b[0], &temp32a[0])
+		temp48len = fast_expansion_sum_zeroelim(temp16clen, &temp16c[0], temp32alen, &temp32a[0], &temp48[0])
+		finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp48len, &temp48[0], finother)
 		finswap = finnow
 		finnow = finother
 		finother = finswap
 	if adytail != 0.0:
-		aytbclen = scale_expansion_zeroelim(4, &w.bc[0], adytail, &w.aytbc[0])
-		temp16alen = scale_expansion_zeroelim(aytbclen, &w.aytbc[0], 2.0 * ady, &w.temp16a[0])
-		aytbblen = scale_expansion_zeroelim(4, &w.bb[0], adytail, &w.aytbb[0])
-		temp16blen = scale_expansion_zeroelim(aytbblen, &w.aytbb[0], cdx, &w.temp16b[0])
-		aytcclen = scale_expansion_zeroelim(4, &w.cc[0], adytail, &w.aytcc[0])
-		temp16clen = scale_expansion_zeroelim(aytcclen, &w.aytcc[0], -bdx, &w.temp16c[0])
-		temp32alen = fast_expansion_sum_zeroelim(temp16alen, &w.temp16a[0], temp16blen, &w.temp16b[0], &w.temp32a[0])
-		temp48len = fast_expansion_sum_zeroelim(temp16clen, &w.temp16c[0], temp32alen, &w.temp32a[0], &w.temp48[0])
-		finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp48len, &w.temp48[0], finother)
+		aytbclen = scale_expansion_zeroelim(4, &bc[0], adytail, &aytbc[0])
+		temp16alen = scale_expansion_zeroelim(aytbclen, &aytbc[0], 2.0 * ady, &temp16a[0])
+		aytbblen = scale_expansion_zeroelim(4, &bb[0], adytail, &aytbb[0])
+		temp16blen = scale_expansion_zeroelim(aytbblen, &aytbb[0], cdx, &temp16b[0])
+		aytcclen = scale_expansion_zeroelim(4, &cc[0], adytail, &aytcc[0])
+		temp16clen = scale_expansion_zeroelim(aytcclen, &aytcc[0], -bdx, &temp16c[0])
+		temp32alen = fast_expansion_sum_zeroelim(temp16alen, &temp16a[0], temp16blen, &temp16b[0], &temp32a[0])
+		temp48len = fast_expansion_sum_zeroelim(temp16clen, &temp16c[0], temp32alen, &temp32a[0], &temp48[0])
+		finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp48len, &temp48[0], finother)
 		finswap = finnow
 		finnow = finother
 		finother = finswap
 	if bdxtail != 0.0:
-		bxtcalen = scale_expansion_zeroelim(4, &w.ca[0], bdxtail, &w.bxtca[0])
-		temp16alen = scale_expansion_zeroelim(bxtcalen, &w.bxtca[0], 2.0 * bdx, &w.temp16a[0])
-		bxtaalen = scale_expansion_zeroelim(4, &w.aa[0], bdxtail, &w.bxtaa[0])
-		temp16blen = scale_expansion_zeroelim(bxtaalen, &w.bxtaa[0], cdy, &w.temp16b[0])
-		bxtcclen = scale_expansion_zeroelim(4, &w.cc[0], bdxtail, &w.bxtcc[0])
-		temp16clen = scale_expansion_zeroelim(bxtcclen, &w.bxtcc[0], -ady, &w.temp16c[0])
-		temp32alen = fast_expansion_sum_zeroelim(temp16alen, &w.temp16a[0], temp16blen, &w.temp16b[0], &w.temp32a[0])
-		temp48len = fast_expansion_sum_zeroelim(temp16clen, &w.temp16c[0], temp32alen, &w.temp32a[0], &w.temp48[0])
-		finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp48len, &w.temp48[0], finother)
+		bxtcalen = scale_expansion_zeroelim(4, &ca[0], bdxtail, &bxtca[0])
+		temp16alen = scale_expansion_zeroelim(bxtcalen, &bxtca[0], 2.0 * bdx, &temp16a[0])
+		bxtaalen = scale_expansion_zeroelim(4, &aa[0], bdxtail, &bxtaa[0])
+		temp16blen = scale_expansion_zeroelim(bxtaalen, &bxtaa[0], cdy, &temp16b[0])
+		bxtcclen = scale_expansion_zeroelim(4, &cc[0], bdxtail, &bxtcc[0])
+		temp16clen = scale_expansion_zeroelim(bxtcclen, &bxtcc[0], -ady, &temp16c[0])
+		temp32alen = fast_expansion_sum_zeroelim(temp16alen, &temp16a[0], temp16blen, &temp16b[0], &temp32a[0])
+		temp48len = fast_expansion_sum_zeroelim(temp16clen, &temp16c[0], temp32alen, &temp32a[0], &temp48[0])
+		finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp48len, &temp48[0], finother)
 		finswap = finnow
 		finnow = finother
 		finother = finswap
 	if bdytail != 0.0:
-		bytcalen = scale_expansion_zeroelim(4, &w.ca[0], bdytail, &w.bytca[0])
-		temp16alen = scale_expansion_zeroelim(bytcalen, &w.bytca[0], 2.0 * bdy, &w.temp16a[0])
-		bytcclen = scale_expansion_zeroelim(4, &w.cc[0], bdytail, &w.bytcc[0])
-		temp16blen = scale_expansion_zeroelim(bytcclen, &w.bytcc[0], adx, &w.temp16b[0])
-		bytaalen = scale_expansion_zeroelim(4, &w.aa[0], bdytail, &w.bytaa[0])
-		temp16clen = scale_expansion_zeroelim(bytaalen, &w.bytaa[0], -cdx, &w.temp16c[0])
-		temp32alen = fast_expansion_sum_zeroelim(temp16alen, &w.temp16a[0], temp16blen, &w.temp16b[0], &w.temp32a[0])
-		temp48len = fast_expansion_sum_zeroelim(temp16clen, &w.temp16c[0], temp32alen, &w.temp32a[0], &w.temp48[0])
-		finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp48len, &w.temp48[0], finother)
+		bytcalen = scale_expansion_zeroelim(4, &ca[0], bdytail, &bytca[0])
+		temp16alen = scale_expansion_zeroelim(bytcalen, &bytca[0], 2.0 * bdy, &temp16a[0])
+		bytcclen = scale_expansion_zeroelim(4, &cc[0], bdytail, &bytcc[0])
+		temp16blen = scale_expansion_zeroelim(bytcclen, &bytcc[0], adx, &temp16b[0])
+		bytaalen = scale_expansion_zeroelim(4, &aa[0], bdytail, &bytaa[0])
+		temp16clen = scale_expansion_zeroelim(bytaalen, &bytaa[0], -cdx, &temp16c[0])
+		temp32alen = fast_expansion_sum_zeroelim(temp16alen, &temp16a[0], temp16blen, &temp16b[0], &temp32a[0])
+		temp48len = fast_expansion_sum_zeroelim(temp16clen, &temp16c[0], temp32alen, &temp32a[0], &temp48[0])
+		finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp48len, &temp48[0], finother)
 		finswap = finnow
 		finnow = finother
 		finother = finswap
 	if cdxtail != 0.0:
-		cxtablen = scale_expansion_zeroelim(4, &w.ab[0], cdxtail, &w.cxtab[0])
-		temp16alen = scale_expansion_zeroelim(cxtablen, &w.cxtab[0], 2.0 * cdx, &w.temp16a[0])
-		cxtbblen = scale_expansion_zeroelim(4, &w.bb[0], cdxtail, &w.cxtbb[0])
-		temp16blen = scale_expansion_zeroelim(cxtbblen, &w.cxtbb[0], ady, &w.temp16b[0])
-		cxtaalen = scale_expansion_zeroelim(4, &w.aa[0], cdxtail, &w.cxtaa[0])
-		temp16clen = scale_expansion_zeroelim(cxtaalen, &w.cxtaa[0], -bdy, &w.temp16c[0])
-		temp32alen = fast_expansion_sum_zeroelim(temp16alen, &w.temp16a[0], temp16blen, &w.temp16b[0], &w.temp32a[0])
-		temp48len = fast_expansion_sum_zeroelim(temp16clen, &w.temp16c[0], temp32alen, &w.temp32a[0], &w.temp48[0])
-		finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp48len, &w.temp48[0], finother)
+		cxtablen = scale_expansion_zeroelim(4, &ab[0], cdxtail, &cxtab[0])
+		temp16alen = scale_expansion_zeroelim(cxtablen, &cxtab[0], 2.0 * cdx, &temp16a[0])
+		cxtbblen = scale_expansion_zeroelim(4, &bb[0], cdxtail, &cxtbb[0])
+		temp16blen = scale_expansion_zeroelim(cxtbblen, &cxtbb[0], ady, &temp16b[0])
+		cxtaalen = scale_expansion_zeroelim(4, &aa[0], cdxtail, &cxtaa[0])
+		temp16clen = scale_expansion_zeroelim(cxtaalen, &cxtaa[0], -bdy, &temp16c[0])
+		temp32alen = fast_expansion_sum_zeroelim(temp16alen, &temp16a[0], temp16blen, &temp16b[0], &temp32a[0])
+		temp48len = fast_expansion_sum_zeroelim(temp16clen, &temp16c[0], temp32alen, &temp32a[0], &temp48[0])
+		finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp48len, &temp48[0], finother)
 		finswap = finnow
 		finnow = finother
 		finother = finswap
 	if cdytail != 0.0:
-		cytablen = scale_expansion_zeroelim(4, &w.ab[0], cdytail, &w.cytab[0])
-		temp16alen = scale_expansion_zeroelim(cytablen, &w.cytab[0], 2.0 * cdy, &w.temp16a[0])
-		cytaalen = scale_expansion_zeroelim(4, &w.aa[0], cdytail, &w.cytaa[0])
-		temp16blen = scale_expansion_zeroelim(cytaalen, &w.cytaa[0], bdx, &w.temp16b[0])
-		cytbblen = scale_expansion_zeroelim(4, &w.bb[0], cdytail, &w.cytbb[0])
-		temp16clen = scale_expansion_zeroelim(cytbblen, &w.cytbb[0], -adx, &w.temp16c[0])
-		temp32alen = fast_expansion_sum_zeroelim(temp16alen, &w.temp16a[0], temp16blen, &w.temp16b[0], &w.temp32a[0])
-		temp48len = fast_expansion_sum_zeroelim(temp16clen, &w.temp16c[0], temp32alen, &w.temp32a[0], &w.temp48[0])
-		finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp48len, &w.temp48[0], finother)
+		cytablen = scale_expansion_zeroelim(4, &ab[0], cdytail, &cytab[0])
+		temp16alen = scale_expansion_zeroelim(cytablen, &cytab[0], 2.0 * cdy, &temp16a[0])
+		cytaalen = scale_expansion_zeroelim(4, &aa[0], cdytail, &cytaa[0])
+		temp16blen = scale_expansion_zeroelim(cytaalen, &cytaa[0], bdx, &temp16b[0])
+		cytbblen = scale_expansion_zeroelim(4, &bb[0], cdytail, &cytbb[0])
+		temp16clen = scale_expansion_zeroelim(cytbblen, &cytbb[0], -adx, &temp16c[0])
+		temp32alen = fast_expansion_sum_zeroelim(temp16alen, &temp16a[0], temp16blen, &temp16b[0], &temp32a[0])
+		temp48len = fast_expansion_sum_zeroelim(temp16clen, &temp16c[0], temp32alen, &temp32a[0], &temp48[0])
+		finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp48len, &temp48[0], finother)
 		finswap = finnow
 		finnow = finother
 		finother = finswap
@@ -2476,7 +2413,7 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 			avirt = _i - bvirt
 			bround = tj0 - bvirt
 			around = ti0 - avirt
-			w.u[0] = around + bround
+			u[0] = around + bround
 			_j = ti1 + _i
 			bvirt = _j - ti1
 			avirt = _j - bvirt
@@ -2488,14 +2425,14 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 			avirt = _i - bvirt
 			bround = tj1 - bvirt
 			around = _0 - avirt
-			w.u[1] = around + bround
+			u[1] = around + bround
 			u3 = _j + _i
 			bvirt = u3 - _j
 			avirt = u3 - bvirt
 			bround = _i - bvirt
 			around = _j - avirt
-			w.u[2] = around + bround
-			w.u[3] = u3
+			u[2] = around + bround
+			u[3] = u3
 			negate = -bdy
 			ti1 = cdxtail * negate
 			c = splitter * cdxtail
@@ -2529,7 +2466,7 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 			avirt = _i - bvirt
 			bround = tj0 - bvirt
 			around = ti0 - avirt
-			w.v[0] = around + bround
+			v[0] = around + bround
 			_j = ti1 + _i
 			bvirt = _j - ti1
 			avirt = _j - bvirt
@@ -2541,15 +2478,15 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 			avirt = _i - bvirt
 			bround = tj1 - bvirt
 			around = _0 - avirt
-			w.v[1] = around + bround
+			v[1] = around + bround
 			v3 = _j + _i
 			bvirt = v3 - _j
 			avirt = v3 - bvirt
 			bround = _i - bvirt
 			around = _j - avirt
-			w.v[2] = around + bround
-			w.v[3] = v3
-			bctlen = fast_expansion_sum_zeroelim(4, &w.u[0], 4, &w.v[0], &w.bct[0])
+			v[2] = around + bround
+			v[3] = v3
+			bctlen = fast_expansion_sum_zeroelim(4, &u[0], 4, &v[0], &bct[0])
 			ti1 = bdxtail * cdytail
 			c = splitter * bdxtail
 			abig = c - bdxtail
@@ -2581,7 +2518,7 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 			avirt = _i + bvirt
 			bround = bvirt - tj0
 			around = ti0 - avirt
-			w.bctt[0] = around + bround
+			bctt[0] = around + bround
 			_j = ti1 + _i
 			bvirt = _j - ti1
 			avirt = _j - bvirt
@@ -2593,69 +2530,69 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 			avirt = _i + bvirt
 			bround = bvirt - tj1
 			around = _0 - avirt
-			w.bctt[1] = around + bround
+			bctt[1] = around + bround
 			bctt3 = _j + _i
 			bvirt = bctt3 - _j
 			avirt = bctt3 - bvirt
 			bround = _i - bvirt
 			around = _j - avirt
-			w.bctt[2] = around + bround
-			w.bctt[3] = bctt3
+			bctt[2] = around + bround
+			bctt[3] = bctt3
 			bcttlen = 4
 		else:
-			w.bct[0] = 0.0
+			bct[0] = 0.0
 			bctlen = 1
-			w.bctt[0] = 0.0
+			bctt[0] = 0.0
 			bcttlen = 1
 		if adxtail != 0.0:
-			temp16alen = scale_expansion_zeroelim(axtbclen, &w.axtbc[0], adxtail, &w.temp16a[0])
-			axtbctlen = scale_expansion_zeroelim(bctlen, &w.bct[0], adxtail, &w.axtbct[0])
-			temp32alen = scale_expansion_zeroelim(axtbctlen, &w.axtbct[0], 2.0 * adx, &w.temp32a[0])
-			temp48len = fast_expansion_sum_zeroelim(temp16alen, &w.temp16a[0], temp32alen, &w.temp32a[0], &w.temp48[0])
-			finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp48len, &w.temp48[0], finother)
+			temp16alen = scale_expansion_zeroelim(axtbclen, &axtbc[0], adxtail, &temp16a[0])
+			axtbctlen = scale_expansion_zeroelim(bctlen, &bct[0], adxtail, &axtbct[0])
+			temp32alen = scale_expansion_zeroelim(axtbctlen, &axtbct[0], 2.0 * adx, &temp32a[0])
+			temp48len = fast_expansion_sum_zeroelim(temp16alen, &temp16a[0], temp32alen, &temp32a[0], &temp48[0])
+			finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp48len, &temp48[0], finother)
 			finswap = finnow
 			finnow = finother
 			finother = finswap
 			if bdytail != 0.0:
-				temp8len = scale_expansion_zeroelim(4, &w.cc[0], adxtail, &w.temp8[0])
-				temp16alen = scale_expansion_zeroelim(temp8len, &w.temp8[0], bdytail, &w.temp16a[0])
-				finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp16alen, &w.temp16a[0], finother)
+				temp8len = scale_expansion_zeroelim(4, &cc[0], adxtail, &temp8[0])
+				temp16alen = scale_expansion_zeroelim(temp8len, &temp8[0], bdytail, &temp16a[0])
+				finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp16alen, &temp16a[0], finother)
 				finswap = finnow
 				finnow = finother
 				finother = finswap
 			if cdytail != 0.0:
-				temp8len = scale_expansion_zeroelim(4, &w.bb[0], -adxtail, &w.temp8[0])
-				temp16alen = scale_expansion_zeroelim(temp8len, &w.temp8[0], cdytail, &w.temp16a[0])
-				finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp16alen, &w.temp16a[0], finother)
+				temp8len = scale_expansion_zeroelim(4, &bb[0], -adxtail, &temp8[0])
+				temp16alen = scale_expansion_zeroelim(temp8len, &temp8[0], cdytail, &temp16a[0])
+				finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp16alen, &temp16a[0], finother)
 				finswap = finnow
 				finnow = finother
 				finother = finswap
-			temp32alen = scale_expansion_zeroelim(axtbctlen, &w.axtbct[0], adxtail, &w.temp32a[0])
-			axtbcttlen = scale_expansion_zeroelim(bcttlen, &w.bctt[0], adxtail, &w.axtbctt[0])
-			temp16alen = scale_expansion_zeroelim(axtbcttlen, &w.axtbctt[0], 2.0 * adx, &w.temp16a[0])
-			temp16blen = scale_expansion_zeroelim(axtbcttlen, &w.axtbctt[0], adxtail, &w.temp16b[0])
-			temp32blen = fast_expansion_sum_zeroelim(temp16alen, &w.temp16a[0], temp16blen, &w.temp16b[0], &w.temp32b[0])
-			temp64len = fast_expansion_sum_zeroelim(temp32alen, &w.temp32a[0], temp32blen, &w.temp32b[0], &w.temp64[0])
-			finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp64len, &w.temp64[0], finother)
+			temp32alen = scale_expansion_zeroelim(axtbctlen, &axtbct[0], adxtail, &temp32a[0])
+			axtbcttlen = scale_expansion_zeroelim(bcttlen, &bctt[0], adxtail, &axtbctt[0])
+			temp16alen = scale_expansion_zeroelim(axtbcttlen, &axtbctt[0], 2.0 * adx, &temp16a[0])
+			temp16blen = scale_expansion_zeroelim(axtbcttlen, &axtbctt[0], adxtail, &temp16b[0])
+			temp32blen = fast_expansion_sum_zeroelim(temp16alen, &temp16a[0], temp16blen, &temp16b[0], &temp32b[0])
+			temp64len = fast_expansion_sum_zeroelim(temp32alen, &temp32a[0], temp32blen, &temp32b[0], &temp64[0])
+			finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp64len, &temp64[0], finother)
 			finswap = finnow
 			finnow = finother
 			finother = finswap
 		if adytail != 0.0:
-			temp16alen = scale_expansion_zeroelim(aytbclen, &w.aytbc[0], adytail, &w.temp16a[0])
-			aytbctlen = scale_expansion_zeroelim(bctlen, &w.bct[0], adytail, &w.aytbct[0])
-			temp32alen = scale_expansion_zeroelim(aytbctlen, &w.aytbct[0], 2.0 * ady, &w.temp32a[0])
-			temp48len = fast_expansion_sum_zeroelim(temp16alen, &w.temp16a[0], temp32alen, &w.temp32a[0], &w.temp48[0])
-			finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp48len, &w.temp48[0], finother)
+			temp16alen = scale_expansion_zeroelim(aytbclen, &aytbc[0], adytail, &temp16a[0])
+			aytbctlen = scale_expansion_zeroelim(bctlen, &bct[0], adytail, &aytbct[0])
+			temp32alen = scale_expansion_zeroelim(aytbctlen, &aytbct[0], 2.0 * ady, &temp32a[0])
+			temp48len = fast_expansion_sum_zeroelim(temp16alen, &temp16a[0], temp32alen, &temp32a[0], &temp48[0])
+			finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp48len, &temp48[0], finother)
 			finswap = finnow
 			finnow = finother
 			finother = finswap
-			temp32alen = scale_expansion_zeroelim(aytbctlen, &w.aytbct[0], adytail, &w.temp32a[0])
-			aytbcttlen = scale_expansion_zeroelim(bcttlen, &w.bctt[0], adytail, &w.aytbctt[0])
-			temp16alen = scale_expansion_zeroelim(aytbcttlen, &w.aytbctt[0], 2.0 * ady, &w.temp16a[0])
-			temp16blen = scale_expansion_zeroelim(aytbcttlen, &w.aytbctt[0], adytail, &w.temp16b[0])
-			temp32blen = fast_expansion_sum_zeroelim(temp16alen, &w.temp16a[0], temp16blen, &w.temp16b[0], &w.temp32b[0])
-			temp64len = fast_expansion_sum_zeroelim(temp32alen, &w.temp32a[0], temp32blen, &w.temp32b[0], &w.temp64[0])
-			finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp64len, &w.temp64[0], finother)
+			temp32alen = scale_expansion_zeroelim(aytbctlen, &aytbct[0], adytail, &temp32a[0])
+			aytbcttlen = scale_expansion_zeroelim(bcttlen, &bctt[0], adytail, &aytbctt[0])
+			temp16alen = scale_expansion_zeroelim(aytbcttlen, &aytbctt[0], 2.0 * ady, &temp16a[0])
+			temp16blen = scale_expansion_zeroelim(aytbcttlen, &aytbctt[0], adytail, &temp16b[0])
+			temp32blen = fast_expansion_sum_zeroelim(temp16alen, &temp16a[0], temp16blen, &temp16b[0], &temp32b[0])
+			temp64len = fast_expansion_sum_zeroelim(temp32alen, &temp32a[0], temp32blen, &temp32b[0], &temp64[0])
+			finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp64len, &temp64[0], finother)
 			finswap = finnow
 			finnow = finother
 			finother = finswap
@@ -2692,7 +2629,7 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 			avirt = _i - bvirt
 			bround = tj0 - bvirt
 			around = ti0 - avirt
-			w.u[0] = around + bround
+			u[0] = around + bround
 			_j = ti1 + _i
 			bvirt = _j - ti1
 			avirt = _j - bvirt
@@ -2704,14 +2641,14 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 			avirt = _i - bvirt
 			bround = tj1 - bvirt
 			around = _0 - avirt
-			w.u[1] = around + bround
+			u[1] = around + bround
 			u3 = _j + _i
 			bvirt = u3 - _j
 			avirt = u3 - bvirt
 			bround = _i - bvirt
 			around = _j - avirt
-			w.u[2] = around + bround
-			w.u[3] = u3
+			u[2] = around + bround
+			u[3] = u3
 			negate = -cdy
 			ti1 = adxtail * negate
 			c = splitter * adxtail
@@ -2745,7 +2682,7 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 			avirt = _i - bvirt
 			bround = tj0 - bvirt
 			around = ti0 - avirt
-			w.v[0] = around + bround
+			v[0] = around + bround
 			_j = ti1 + _i
 			bvirt = _j - ti1
 			avirt = _j - bvirt
@@ -2757,15 +2694,15 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 			avirt = _i - bvirt
 			bround = tj1 - bvirt
 			around = _0 - avirt
-			w.v[1] = around + bround
+			v[1] = around + bround
 			v3 = _j + _i
 			bvirt = v3 - _j
 			avirt = v3 - bvirt
 			bround = _i - bvirt
 			around = _j - avirt
-			w.v[2] = around + bround
-			w.v[3] = v3
-			catlen = fast_expansion_sum_zeroelim(4, &w.u[0], 4, &w.v[0], &w.cat[0])
+			v[2] = around + bround
+			v[3] = v3
+			catlen = fast_expansion_sum_zeroelim(4, &u[0], 4, &v[0], &cat[0])
 			ti1 = cdxtail * adytail
 			c = splitter * cdxtail
 			abig = c - cdxtail
@@ -2797,7 +2734,7 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 			avirt = _i + bvirt
 			bround = bvirt - tj0
 			around = ti0 - avirt
-			w.catt[0] = around + bround
+			catt[0] = around + bround
 			_j = ti1 + _i
 			bvirt = _j - ti1
 			avirt = _j - bvirt
@@ -2809,69 +2746,69 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 			avirt = _i + bvirt
 			bround = bvirt - tj1
 			around = _0 - avirt
-			w.catt[1] = around + bround
+			catt[1] = around + bround
 			catt3 = _j + _i
 			bvirt = catt3 - _j
 			avirt = catt3 - bvirt
 			bround = _i - bvirt
 			around = _j - avirt
-			w.catt[2] = around + bround
-			w.catt[3] = catt3
+			catt[2] = around + bround
+			catt[3] = catt3
 			cattlen = 4
 		else:
-			w.cat[0] = 0.0
+			cat[0] = 0.0
 			catlen = 1
-			w.catt[0] = 0.0
+			catt[0] = 0.0
 			cattlen = 1
 		if bdxtail != 0.0:
-			temp16alen = scale_expansion_zeroelim(bxtcalen, &w.bxtca[0], bdxtail, &w.temp16a[0])
-			bxtcatlen = scale_expansion_zeroelim(catlen, &w.cat[0], bdxtail, &w.bxtcat[0])
-			temp32alen = scale_expansion_zeroelim(bxtcatlen, &w.bxtcat[0], 2.0 * bdx, &w.temp32a[0])
-			temp48len = fast_expansion_sum_zeroelim(temp16alen, &w.temp16a[0], temp32alen, &w.temp32a[0], &w.temp48[0])
-			finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp48len, &w.temp48[0], finother)
+			temp16alen = scale_expansion_zeroelim(bxtcalen, &bxtca[0], bdxtail, &temp16a[0])
+			bxtcatlen = scale_expansion_zeroelim(catlen, &cat[0], bdxtail, &bxtcat[0])
+			temp32alen = scale_expansion_zeroelim(bxtcatlen, &bxtcat[0], 2.0 * bdx, &temp32a[0])
+			temp48len = fast_expansion_sum_zeroelim(temp16alen, &temp16a[0], temp32alen, &temp32a[0], &temp48[0])
+			finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp48len, &temp48[0], finother)
 			finswap = finnow
 			finnow = finother
 			finother = finswap
 			if cdytail != 0.0:
-				temp8len = scale_expansion_zeroelim(4, &w.aa[0], bdxtail, &w.temp8[0])
-				temp16alen = scale_expansion_zeroelim(temp8len, &w.temp8[0], cdytail, &w.temp16a[0])
-				finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp16alen, &w.temp16a[0], finother)
+				temp8len = scale_expansion_zeroelim(4, &aa[0], bdxtail, &temp8[0])
+				temp16alen = scale_expansion_zeroelim(temp8len, &temp8[0], cdytail, &temp16a[0])
+				finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp16alen, &temp16a[0], finother)
 				finswap = finnow
 				finnow = finother
 				finother = finswap
 			if adytail != 0.0:
-				temp8len = scale_expansion_zeroelim(4, &w.cc[0], -bdxtail, &w.temp8[0])
-				temp16alen = scale_expansion_zeroelim(temp8len, &w.temp8[0], adytail, &w.temp16a[0])
-				finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp16alen, &w.temp16a[0], finother)
+				temp8len = scale_expansion_zeroelim(4, &cc[0], -bdxtail, &temp8[0])
+				temp16alen = scale_expansion_zeroelim(temp8len, &temp8[0], adytail, &temp16a[0])
+				finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp16alen, &temp16a[0], finother)
 				finswap = finnow
 				finnow = finother
 				finother = finswap
-			temp32alen = scale_expansion_zeroelim(bxtcatlen, &w.bxtcat[0], bdxtail, &w.temp32a[0])
-			bxtcattlen = scale_expansion_zeroelim(cattlen, &w.catt[0], bdxtail, &w.bxtcatt[0])
-			temp16alen = scale_expansion_zeroelim(bxtcattlen, &w.bxtcatt[0], 2.0 * bdx, &w.temp16a[0])
-			temp16blen = scale_expansion_zeroelim(bxtcattlen, &w.bxtcatt[0], bdxtail, &w.temp16b[0])
-			temp32blen = fast_expansion_sum_zeroelim(temp16alen, &w.temp16a[0], temp16blen, &w.temp16b[0], &w.temp32b[0])
-			temp64len = fast_expansion_sum_zeroelim(temp32alen, &w.temp32a[0], temp32blen, &w.temp32b[0], &w.temp64[0])
-			finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp64len, &w.temp64[0], finother)
+			temp32alen = scale_expansion_zeroelim(bxtcatlen, &bxtcat[0], bdxtail, &temp32a[0])
+			bxtcattlen = scale_expansion_zeroelim(cattlen, &catt[0], bdxtail, &bxtcatt[0])
+			temp16alen = scale_expansion_zeroelim(bxtcattlen, &bxtcatt[0], 2.0 * bdx, &temp16a[0])
+			temp16blen = scale_expansion_zeroelim(bxtcattlen, &bxtcatt[0], bdxtail, &temp16b[0])
+			temp32blen = fast_expansion_sum_zeroelim(temp16alen, &temp16a[0], temp16blen, &temp16b[0], &temp32b[0])
+			temp64len = fast_expansion_sum_zeroelim(temp32alen, &temp32a[0], temp32blen, &temp32b[0], &temp64[0])
+			finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp64len, &temp64[0], finother)
 			finswap = finnow
 			finnow = finother
 			finother = finswap
 		if bdytail != 0.0:
-			temp16alen = scale_expansion_zeroelim(bytcalen, &w.bytca[0], bdytail, &w.temp16a[0])
-			bytcatlen = scale_expansion_zeroelim(catlen, &w.cat[0], bdytail, &w.bytcat[0])
-			temp32alen = scale_expansion_zeroelim(bytcatlen, &w.bytcat[0], 2.0 * bdy, &w.temp32a[0])
-			temp48len = fast_expansion_sum_zeroelim(temp16alen, &w.temp16a[0], temp32alen, &w.temp32a[0], &w.temp48[0])
-			finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp48len, &w.temp48[0], finother)
+			temp16alen = scale_expansion_zeroelim(bytcalen, &bytca[0], bdytail, &temp16a[0])
+			bytcatlen = scale_expansion_zeroelim(catlen, &cat[0], bdytail, &bytcat[0])
+			temp32alen = scale_expansion_zeroelim(bytcatlen, &bytcat[0], 2.0 * bdy, &temp32a[0])
+			temp48len = fast_expansion_sum_zeroelim(temp16alen, &temp16a[0], temp32alen, &temp32a[0], &temp48[0])
+			finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp48len, &temp48[0], finother)
 			finswap = finnow
 			finnow = finother
 			finother = finswap
-			temp32alen = scale_expansion_zeroelim(bytcatlen, &w.bytcat[0], bdytail, &w.temp32a[0])
-			bytcattlen = scale_expansion_zeroelim(cattlen, &w.catt[0], bdytail, &w.bytcatt[0])
-			temp16alen = scale_expansion_zeroelim(bytcattlen, &w.bytcatt[0], 2.0 * bdy, &w.temp16a[0])
-			temp16blen = scale_expansion_zeroelim(bytcattlen, &w.bytcatt[0], bdytail, &w.temp16b[0])
-			temp32blen = fast_expansion_sum_zeroelim(temp16alen, &w.temp16a[0], temp16blen, &w.temp16b[0], &w.temp32b[0])
-			temp64len = fast_expansion_sum_zeroelim(temp32alen, &w.temp32a[0], temp32blen, &w.temp32b[0], &w.temp64[0])
-			finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp64len, &w.temp64[0], finother)
+			temp32alen = scale_expansion_zeroelim(bytcatlen, &bytcat[0], bdytail, &temp32a[0])
+			bytcattlen = scale_expansion_zeroelim(cattlen, &catt[0], bdytail, &bytcatt[0])
+			temp16alen = scale_expansion_zeroelim(bytcattlen, &bytcatt[0], 2.0 * bdy, &temp16a[0])
+			temp16blen = scale_expansion_zeroelim(bytcattlen, &bytcatt[0], bdytail, &temp16b[0])
+			temp32blen = fast_expansion_sum_zeroelim(temp16alen, &temp16a[0], temp16blen, &temp16b[0], &temp32b[0])
+			temp64len = fast_expansion_sum_zeroelim(temp32alen, &temp32a[0], temp32blen, &temp32b[0], &temp64[0])
+			finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp64len, &temp64[0], finother)
 			finswap = finnow
 			finnow = finother
 			finother = finswap
@@ -2908,7 +2845,7 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 			avirt = _i - bvirt
 			bround = tj0 - bvirt
 			around = ti0 - avirt
-			w.u[0] = around + bround
+			u[0] = around + bround
 			_j = ti1 + _i
 			bvirt = _j - ti1
 			avirt = _j - bvirt
@@ -2920,14 +2857,14 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 			avirt = _i - bvirt
 			bround = tj1 - bvirt
 			around = _0 - avirt
-			w.u[1] = around + bround
+			u[1] = around + bround
 			u3 = _j + _i
 			bvirt = u3 - _j
 			avirt = u3 - bvirt
 			bround = _i - bvirt
 			around = _j - avirt
-			w.u[2] = around + bround
-			w.u[3] = u3
+			u[2] = around + bround
+			u[3] = u3
 			negate = -ady
 			ti1 = bdxtail * negate
 			c = splitter * bdxtail
@@ -2961,7 +2898,7 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 			avirt = _i - bvirt
 			bround = tj0 - bvirt
 			around = ti0 - avirt
-			w.v[0] = around + bround
+			v[0] = around + bround
 			_j = ti1 + _i
 			bvirt = _j - ti1
 			avirt = _j - bvirt
@@ -2973,15 +2910,15 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 			avirt = _i - bvirt
 			bround = tj1 - bvirt
 			around = _0 - avirt
-			w.v[1] = around + bround
+			v[1] = around + bround
 			v3 = _j + _i
 			bvirt = v3 - _j
 			avirt = v3 - bvirt
 			bround = _i - bvirt
 			around = _j - avirt
-			w.v[2] = around + bround
-			w.v[3] = v3
-			abtlen = fast_expansion_sum_zeroelim(4, &w.u[0], 4, &w.v[0], &w.abt[0])
+			v[2] = around + bround
+			v[3] = v3
+			abtlen = fast_expansion_sum_zeroelim(4, &u[0], 4, &v[0], &abt[0])
 			ti1 = adxtail * bdytail
 			c = splitter * adxtail
 			abig = c - adxtail
@@ -3013,7 +2950,7 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 			avirt = _i + bvirt
 			bround = bvirt - tj0
 			around = ti0 - avirt
-			w.abtt[0] = around + bround
+			abtt[0] = around + bround
 			_j = ti1 + _i
 			bvirt = _j - ti1
 			avirt = _j - bvirt
@@ -3025,75 +2962,75 @@ F incircleadapt(pa: *f64, pb: *f64, pc: *f64, pd: *f64, permanent: f64, w: *Circ
 			avirt = _i + bvirt
 			bround = bvirt - tj1
 			around = _0 - avirt
-			w.abtt[1] = around + bround
+			abtt[1] = around + bround
 			abtt3 = _j + _i
 			bvirt = abtt3 - _j
 			avirt = abtt3 - bvirt
 			bround = _i - bvirt
 			around = _j - avirt
-			w.abtt[2] = around + bround
-			w.abtt[3] = abtt3
+			abtt[2] = around + bround
+			abtt[3] = abtt3
 			abttlen = 4
 		else:
-			w.abt[0] = 0.0
+			abt[0] = 0.0
 			abtlen = 1
-			w.abtt[0] = 0.0
+			abtt[0] = 0.0
 			abttlen = 1
 		if cdxtail != 0.0:
-			temp16alen = scale_expansion_zeroelim(cxtablen, &w.cxtab[0], cdxtail, &w.temp16a[0])
-			cxtabtlen = scale_expansion_zeroelim(abtlen, &w.abt[0], cdxtail, &w.cxtabt[0])
-			temp32alen = scale_expansion_zeroelim(cxtabtlen, &w.cxtabt[0], 2.0 * cdx, &w.temp32a[0])
-			temp48len = fast_expansion_sum_zeroelim(temp16alen, &w.temp16a[0], temp32alen, &w.temp32a[0], &w.temp48[0])
-			finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp48len, &w.temp48[0], finother)
+			temp16alen = scale_expansion_zeroelim(cxtablen, &cxtab[0], cdxtail, &temp16a[0])
+			cxtabtlen = scale_expansion_zeroelim(abtlen, &abt[0], cdxtail, &cxtabt[0])
+			temp32alen = scale_expansion_zeroelim(cxtabtlen, &cxtabt[0], 2.0 * cdx, &temp32a[0])
+			temp48len = fast_expansion_sum_zeroelim(temp16alen, &temp16a[0], temp32alen, &temp32a[0], &temp48[0])
+			finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp48len, &temp48[0], finother)
 			finswap = finnow
 			finnow = finother
 			finother = finswap
 			if adytail != 0.0:
-				temp8len = scale_expansion_zeroelim(4, &w.bb[0], cdxtail, &w.temp8[0])
-				temp16alen = scale_expansion_zeroelim(temp8len, &w.temp8[0], adytail, &w.temp16a[0])
-				finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp16alen, &w.temp16a[0], finother)
+				temp8len = scale_expansion_zeroelim(4, &bb[0], cdxtail, &temp8[0])
+				temp16alen = scale_expansion_zeroelim(temp8len, &temp8[0], adytail, &temp16a[0])
+				finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp16alen, &temp16a[0], finother)
 				finswap = finnow
 				finnow = finother
 				finother = finswap
 			if bdytail != 0.0:
-				temp8len = scale_expansion_zeroelim(4, &w.aa[0], -cdxtail, &w.temp8[0])
-				temp16alen = scale_expansion_zeroelim(temp8len, &w.temp8[0], bdytail, &w.temp16a[0])
-				finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp16alen, &w.temp16a[0], finother)
+				temp8len = scale_expansion_zeroelim(4, &aa[0], -cdxtail, &temp8[0])
+				temp16alen = scale_expansion_zeroelim(temp8len, &temp8[0], bdytail, &temp16a[0])
+				finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp16alen, &temp16a[0], finother)
 				finswap = finnow
 				finnow = finother
 				finother = finswap
-			temp32alen = scale_expansion_zeroelim(cxtabtlen, &w.cxtabt[0], cdxtail, &w.temp32a[0])
-			cxtabttlen = scale_expansion_zeroelim(abttlen, &w.abtt[0], cdxtail, &w.cxtabtt[0])
-			temp16alen = scale_expansion_zeroelim(cxtabttlen, &w.cxtabtt[0], 2.0 * cdx, &w.temp16a[0])
-			temp16blen = scale_expansion_zeroelim(cxtabttlen, &w.cxtabtt[0], cdxtail, &w.temp16b[0])
-			temp32blen = fast_expansion_sum_zeroelim(temp16alen, &w.temp16a[0], temp16blen, &w.temp16b[0], &w.temp32b[0])
-			temp64len = fast_expansion_sum_zeroelim(temp32alen, &w.temp32a[0], temp32blen, &w.temp32b[0], &w.temp64[0])
-			finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp64len, &w.temp64[0], finother)
+			temp32alen = scale_expansion_zeroelim(cxtabtlen, &cxtabt[0], cdxtail, &temp32a[0])
+			cxtabttlen = scale_expansion_zeroelim(abttlen, &abtt[0], cdxtail, &cxtabtt[0])
+			temp16alen = scale_expansion_zeroelim(cxtabttlen, &cxtabtt[0], 2.0 * cdx, &temp16a[0])
+			temp16blen = scale_expansion_zeroelim(cxtabttlen, &cxtabtt[0], cdxtail, &temp16b[0])
+			temp32blen = fast_expansion_sum_zeroelim(temp16alen, &temp16a[0], temp16blen, &temp16b[0], &temp32b[0])
+			temp64len = fast_expansion_sum_zeroelim(temp32alen, &temp32a[0], temp32blen, &temp32b[0], &temp64[0])
+			finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp64len, &temp64[0], finother)
 			finswap = finnow
 			finnow = finother
 			finother = finswap
 		if cdytail != 0.0:
-			temp16alen = scale_expansion_zeroelim(cytablen, &w.cytab[0], cdytail, &w.temp16a[0])
-			cytabtlen = scale_expansion_zeroelim(abtlen, &w.abt[0], cdytail, &w.cytabt[0])
-			temp32alen = scale_expansion_zeroelim(cytabtlen, &w.cytabt[0], 2.0 * cdy, &w.temp32a[0])
-			temp48len = fast_expansion_sum_zeroelim(temp16alen, &w.temp16a[0], temp32alen, &w.temp32a[0], &w.temp48[0])
-			finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp48len, &w.temp48[0], finother)
+			temp16alen = scale_expansion_zeroelim(cytablen, &cytab[0], cdytail, &temp16a[0])
+			cytabtlen = scale_expansion_zeroelim(abtlen, &abt[0], cdytail, &cytabt[0])
+			temp32alen = scale_expansion_zeroelim(cytabtlen, &cytabt[0], 2.0 * cdy, &temp32a[0])
+			temp48len = fast_expansion_sum_zeroelim(temp16alen, &temp16a[0], temp32alen, &temp32a[0], &temp48[0])
+			finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp48len, &temp48[0], finother)
 			finswap = finnow
 			finnow = finother
 			finother = finswap
-			temp32alen = scale_expansion_zeroelim(cytabtlen, &w.cytabt[0], cdytail, &w.temp32a[0])
-			cytabttlen = scale_expansion_zeroelim(abttlen, &w.abtt[0], cdytail, &w.cytabtt[0])
-			temp16alen = scale_expansion_zeroelim(cytabttlen, &w.cytabtt[0], 2.0 * cdy, &w.temp16a[0])
-			temp16blen = scale_expansion_zeroelim(cytabttlen, &w.cytabtt[0], cdytail, &w.temp16b[0])
-			temp32blen = fast_expansion_sum_zeroelim(temp16alen, &w.temp16a[0], temp16blen, &w.temp16b[0], &w.temp32b[0])
-			temp64len = fast_expansion_sum_zeroelim(temp32alen, &w.temp32a[0], temp32blen, &w.temp32b[0], &w.temp64[0])
-			finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp64len, &w.temp64[0], finother)
+			temp32alen = scale_expansion_zeroelim(cytabtlen, &cytabt[0], cdytail, &temp32a[0])
+			cytabttlen = scale_expansion_zeroelim(abttlen, &abtt[0], cdytail, &cytabtt[0])
+			temp16alen = scale_expansion_zeroelim(cytabttlen, &cytabtt[0], 2.0 * cdy, &temp16a[0])
+			temp16blen = scale_expansion_zeroelim(cytabttlen, &cytabtt[0], cdytail, &temp16b[0])
+			temp32blen = fast_expansion_sum_zeroelim(temp16alen, &temp16a[0], temp16blen, &temp16b[0], &temp32b[0])
+			temp64len = fast_expansion_sum_zeroelim(temp32alen, &temp32a[0], temp32blen, &temp32b[0], &temp64[0])
+			finlength = fast_expansion_sum_zeroelim(finlength, finnow, temp64len, &temp64[0], finother)
 			finswap = finnow
 			finnow = finother
 			finother = finswap
 	ret finnow[finlength - 1]
 
-F incircle(pa: *f64, pb: *f64, pc: *f64, pd: *f64, w: *CircleWork) -> f64:
+F incircle(pa: *f64, pb: *f64, pc: *f64, pd: *f64) -> f64:
 	let adx: f64 = 0.0
 	let bdx: f64 = 0.0
 	let cdx: f64 = 0.0
@@ -3132,9 +3069,9 @@ F incircle(pa: *f64, pb: *f64, pc: *f64, pd: *f64, w: *CircleWork) -> f64:
 	errbound = iccerrboundA * permanent
 	if det > errbound || -det > errbound:
 		ret det
-	ret incircleadapt(pa, pb, pc, pd, permanent, w)
+	ret incircleadapt(pa, pb, pc, pd, permanent)
 
-F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork) -> f64:
+F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64) -> f64:
 	let aex: f64 = 0.0
 	let bex: f64 = 0.0
 	let cex: f64 = 0.0
@@ -3173,45 +3110,99 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	let axdy7: f64 = 0.0
 	let cxay7: f64 = 0.0
 	let dxby7: f64 = 0.0
+	let axby = uninit([8]f64)
+	let bxcy = uninit([8]f64)
+	let cxdy = uninit([8]f64)
+	let dxay = uninit([8]f64)
+	let axcy = uninit([8]f64)
+	let bxdy = uninit([8]f64)
+	let bxay = uninit([8]f64)
+	let cxby = uninit([8]f64)
+	let dxcy = uninit([8]f64)
+	let axdy = uninit([8]f64)
+	let cxay = uninit([8]f64)
+	let dxby = uninit([8]f64)
+	let ab = uninit([16]f64)
+	let bc = uninit([16]f64)
+	let cd = uninit([16]f64)
+	let da = uninit([16]f64)
+	let ac = uninit([16]f64)
+	let bd = uninit([16]f64)
 	let ablen: i64 = 0
 	let bclen: i64 = 0
 	let cdlen: i64 = 0
 	let dalen: i64 = 0
 	let aclen: i64 = 0
 	let bdlen: i64 = 0
+	let temp32a = uninit([32]f64)
+	let temp32b = uninit([32]f64)
+	let temp64a = uninit([64]f64)
+	let temp64b = uninit([64]f64)
+	let temp64c = uninit([64]f64)
 	let temp32alen: i64 = 0
 	let temp32blen: i64 = 0
 	let temp64alen: i64 = 0
 	let temp64blen: i64 = 0
 	let temp64clen: i64 = 0
+	let temp128 = uninit([128]f64)
+	let temp192 = uninit([192]f64)
 	let temp128len: i64 = 0
 	let temp192len: i64 = 0
+	let detx = uninit([384]f64)
+	let detxx = uninit([768]f64)
+	let detxt = uninit([384]f64)
+	let detxxt = uninit([768]f64)
+	let detxtxt = uninit([768]f64)
 	let xlen: i64 = 0
 	let xxlen: i64 = 0
 	let xtlen: i64 = 0
 	let xxtlen: i64 = 0
 	let xtxtlen: i64 = 0
+	let x1 = uninit([1536]f64)
+	let x2 = uninit([2304]f64)
 	let x1len: i64 = 0
 	let x2len: i64 = 0
+	let dety = uninit([384]f64)
+	let detyy = uninit([768]f64)
+	let detyt = uninit([384]f64)
+	let detyyt = uninit([768]f64)
+	let detytyt = uninit([768]f64)
 	let ylen: i64 = 0
 	let yylen: i64 = 0
 	let ytlen: i64 = 0
 	let yytlen: i64 = 0
 	let ytytlen: i64 = 0
+	let y1 = uninit([1536]f64)
+	let y2 = uninit([2304]f64)
 	let y1len: i64 = 0
 	let y2len: i64 = 0
+	let detz = uninit([384]f64)
+	let detzz = uninit([768]f64)
+	let detzt = uninit([384]f64)
+	let detzzt = uninit([768]f64)
+	let detztzt = uninit([768]f64)
 	let zlen: i64 = 0
 	let zzlen: i64 = 0
 	let ztlen: i64 = 0
 	let zztlen: i64 = 0
 	let ztztlen: i64 = 0
+	let z1 = uninit([1536]f64)
+	let z2 = uninit([2304]f64)
 	let z1len: i64 = 0
 	let z2len: i64 = 0
+	let detxy = uninit([4608]f64)
 	let xylen: i64 = 0
+	let adet = uninit([6912]f64)
+	let bdet = uninit([6912]f64)
+	let cdet = uninit([6912]f64)
+	let ddet = uninit([6912]f64)
 	let alen: i64 = 0
 	let blen: i64 = 0
 	let clen: i64 = 0
 	let dlen: i64 = 0
+	let abdet = uninit([13824]f64)
+	let cddet = uninit([13824]f64)
+	let deter = uninit([27648]f64)
 	let deterlen: i64 = 0
 	let i: i64 = 0
 	let bvirt: f64 = 0.0
@@ -3322,7 +3313,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	err1 = _i - a0hi * bhi
 	err2 = err1 - a0lo * bhi
 	err3 = err2 - a0hi * blo
-	w.axby[0] = a0lo * blo - err3
+	axby[0] = a0lo * blo - err3
 	c = splitter * aex
 	abig = c - aex
 	a1hi = c - abig
@@ -3355,7 +3346,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _k - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.axby[1] = around + bround
+	axby[1] = around + bround
 	_j = _2 + _k
 	bvirt = _j - _2
 	avirt = _j - bvirt
@@ -3384,7 +3375,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _i - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.axby[2] = around + bround
+	axby[2] = around + bround
 	_k = _2 + _i
 	bvirt = _k - _2
 	avirt = _k - bvirt
@@ -3408,7 +3399,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _j - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.axby[3] = around + bround
+	axby[3] = around + bround
 	_i = _2 + _j
 	bvirt = _i - _2
 	avirt = _i - bvirt
@@ -3426,20 +3417,20 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _i - bvirt
 	bround = _k - bvirt
 	around = _1 - avirt
-	w.axby[4] = around + bround
+	axby[4] = around + bround
 	_k = _2 + _i
 	bvirt = _k - _2
 	avirt = _k - bvirt
 	bround = _i - bvirt
 	around = _2 - avirt
-	w.axby[5] = around + bround
+	axby[5] = around + bround
 	axby7 = _m + _k
 	bvirt = axby7 - _m
 	avirt = axby7 - bvirt
 	bround = _k - bvirt
 	around = _m - avirt
-	w.axby[6] = around + bround
-	w.axby[7] = axby7
+	axby[6] = around + bround
+	axby[7] = axby7
 	negate = -aey
 	negatetail = -aeytail
 	c = splitter * bextail
@@ -3454,7 +3445,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	err1 = _i - a0hi * bhi
 	err2 = err1 - a0lo * bhi
 	err3 = err2 - a0hi * blo
-	w.bxay[0] = a0lo * blo - err3
+	bxay[0] = a0lo * blo - err3
 	c = splitter * bex
 	abig = c - bex
 	a1hi = c - abig
@@ -3487,7 +3478,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _k - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.bxay[1] = around + bround
+	bxay[1] = around + bround
 	_j = _2 + _k
 	bvirt = _j - _2
 	avirt = _j - bvirt
@@ -3516,7 +3507,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _i - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.bxay[2] = around + bround
+	bxay[2] = around + bround
 	_k = _2 + _i
 	bvirt = _k - _2
 	avirt = _k - bvirt
@@ -3540,7 +3531,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _j - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.bxay[3] = around + bround
+	bxay[3] = around + bround
 	_i = _2 + _j
 	bvirt = _i - _2
 	avirt = _i - bvirt
@@ -3558,21 +3549,21 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _i - bvirt
 	bround = _k - bvirt
 	around = _1 - avirt
-	w.bxay[4] = around + bround
+	bxay[4] = around + bround
 	_k = _2 + _i
 	bvirt = _k - _2
 	avirt = _k - bvirt
 	bround = _i - bvirt
 	around = _2 - avirt
-	w.bxay[5] = around + bround
+	bxay[5] = around + bround
 	bxay7 = _m + _k
 	bvirt = bxay7 - _m
 	avirt = bxay7 - bvirt
 	bround = _k - bvirt
 	around = _m - avirt
-	w.bxay[6] = around + bround
-	w.bxay[7] = bxay7
-	ablen = fast_expansion_sum_zeroelim(8, &w.axby[0], 8, &w.bxay[0], &w.ab[0])
+	bxay[6] = around + bround
+	bxay[7] = bxay7
+	ablen = fast_expansion_sum_zeroelim(8, &axby[0], 8, &bxay[0], &ab[0])
 	c = splitter * bextail
 	abig = c - bextail
 	a0hi = c - abig
@@ -3585,7 +3576,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	err1 = _i - a0hi * bhi
 	err2 = err1 - a0lo * bhi
 	err3 = err2 - a0hi * blo
-	w.bxcy[0] = a0lo * blo - err3
+	bxcy[0] = a0lo * blo - err3
 	c = splitter * bex
 	abig = c - bex
 	a1hi = c - abig
@@ -3618,7 +3609,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _k - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.bxcy[1] = around + bround
+	bxcy[1] = around + bround
 	_j = _2 + _k
 	bvirt = _j - _2
 	avirt = _j - bvirt
@@ -3647,7 +3638,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _i - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.bxcy[2] = around + bround
+	bxcy[2] = around + bround
 	_k = _2 + _i
 	bvirt = _k - _2
 	avirt = _k - bvirt
@@ -3671,7 +3662,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _j - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.bxcy[3] = around + bround
+	bxcy[3] = around + bround
 	_i = _2 + _j
 	bvirt = _i - _2
 	avirt = _i - bvirt
@@ -3689,20 +3680,20 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _i - bvirt
 	bround = _k - bvirt
 	around = _1 - avirt
-	w.bxcy[4] = around + bround
+	bxcy[4] = around + bround
 	_k = _2 + _i
 	bvirt = _k - _2
 	avirt = _k - bvirt
 	bround = _i - bvirt
 	around = _2 - avirt
-	w.bxcy[5] = around + bround
+	bxcy[5] = around + bround
 	bxcy7 = _m + _k
 	bvirt = bxcy7 - _m
 	avirt = bxcy7 - bvirt
 	bround = _k - bvirt
 	around = _m - avirt
-	w.bxcy[6] = around + bround
-	w.bxcy[7] = bxcy7
+	bxcy[6] = around + bround
+	bxcy[7] = bxcy7
 	negate = -bey
 	negatetail = -beytail
 	c = splitter * cextail
@@ -3717,7 +3708,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	err1 = _i - a0hi * bhi
 	err2 = err1 - a0lo * bhi
 	err3 = err2 - a0hi * blo
-	w.cxby[0] = a0lo * blo - err3
+	cxby[0] = a0lo * blo - err3
 	c = splitter * cex
 	abig = c - cex
 	a1hi = c - abig
@@ -3750,7 +3741,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _k - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.cxby[1] = around + bround
+	cxby[1] = around + bround
 	_j = _2 + _k
 	bvirt = _j - _2
 	avirt = _j - bvirt
@@ -3779,7 +3770,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _i - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.cxby[2] = around + bround
+	cxby[2] = around + bround
 	_k = _2 + _i
 	bvirt = _k - _2
 	avirt = _k - bvirt
@@ -3803,7 +3794,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _j - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.cxby[3] = around + bround
+	cxby[3] = around + bround
 	_i = _2 + _j
 	bvirt = _i - _2
 	avirt = _i - bvirt
@@ -3821,21 +3812,21 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _i - bvirt
 	bround = _k - bvirt
 	around = _1 - avirt
-	w.cxby[4] = around + bround
+	cxby[4] = around + bround
 	_k = _2 + _i
 	bvirt = _k - _2
 	avirt = _k - bvirt
 	bround = _i - bvirt
 	around = _2 - avirt
-	w.cxby[5] = around + bround
+	cxby[5] = around + bround
 	cxby7 = _m + _k
 	bvirt = cxby7 - _m
 	avirt = cxby7 - bvirt
 	bround = _k - bvirt
 	around = _m - avirt
-	w.cxby[6] = around + bround
-	w.cxby[7] = cxby7
-	bclen = fast_expansion_sum_zeroelim(8, &w.bxcy[0], 8, &w.cxby[0], &w.bc[0])
+	cxby[6] = around + bround
+	cxby[7] = cxby7
+	bclen = fast_expansion_sum_zeroelim(8, &bxcy[0], 8, &cxby[0], &bc[0])
 	c = splitter * cextail
 	abig = c - cextail
 	a0hi = c - abig
@@ -3848,7 +3839,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	err1 = _i - a0hi * bhi
 	err2 = err1 - a0lo * bhi
 	err3 = err2 - a0hi * blo
-	w.cxdy[0] = a0lo * blo - err3
+	cxdy[0] = a0lo * blo - err3
 	c = splitter * cex
 	abig = c - cex
 	a1hi = c - abig
@@ -3881,7 +3872,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _k - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.cxdy[1] = around + bround
+	cxdy[1] = around + bround
 	_j = _2 + _k
 	bvirt = _j - _2
 	avirt = _j - bvirt
@@ -3910,7 +3901,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _i - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.cxdy[2] = around + bround
+	cxdy[2] = around + bround
 	_k = _2 + _i
 	bvirt = _k - _2
 	avirt = _k - bvirt
@@ -3934,7 +3925,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _j - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.cxdy[3] = around + bround
+	cxdy[3] = around + bround
 	_i = _2 + _j
 	bvirt = _i - _2
 	avirt = _i - bvirt
@@ -3952,20 +3943,20 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _i - bvirt
 	bround = _k - bvirt
 	around = _1 - avirt
-	w.cxdy[4] = around + bround
+	cxdy[4] = around + bround
 	_k = _2 + _i
 	bvirt = _k - _2
 	avirt = _k - bvirt
 	bround = _i - bvirt
 	around = _2 - avirt
-	w.cxdy[5] = around + bround
+	cxdy[5] = around + bround
 	cxdy7 = _m + _k
 	bvirt = cxdy7 - _m
 	avirt = cxdy7 - bvirt
 	bround = _k - bvirt
 	around = _m - avirt
-	w.cxdy[6] = around + bround
-	w.cxdy[7] = cxdy7
+	cxdy[6] = around + bround
+	cxdy[7] = cxdy7
 	negate = -cey
 	negatetail = -ceytail
 	c = splitter * dextail
@@ -3980,7 +3971,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	err1 = _i - a0hi * bhi
 	err2 = err1 - a0lo * bhi
 	err3 = err2 - a0hi * blo
-	w.dxcy[0] = a0lo * blo - err3
+	dxcy[0] = a0lo * blo - err3
 	c = splitter * dex
 	abig = c - dex
 	a1hi = c - abig
@@ -4013,7 +4004,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _k - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.dxcy[1] = around + bround
+	dxcy[1] = around + bround
 	_j = _2 + _k
 	bvirt = _j - _2
 	avirt = _j - bvirt
@@ -4042,7 +4033,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _i - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.dxcy[2] = around + bround
+	dxcy[2] = around + bround
 	_k = _2 + _i
 	bvirt = _k - _2
 	avirt = _k - bvirt
@@ -4066,7 +4057,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _j - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.dxcy[3] = around + bround
+	dxcy[3] = around + bround
 	_i = _2 + _j
 	bvirt = _i - _2
 	avirt = _i - bvirt
@@ -4084,21 +4075,21 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _i - bvirt
 	bround = _k - bvirt
 	around = _1 - avirt
-	w.dxcy[4] = around + bround
+	dxcy[4] = around + bround
 	_k = _2 + _i
 	bvirt = _k - _2
 	avirt = _k - bvirt
 	bround = _i - bvirt
 	around = _2 - avirt
-	w.dxcy[5] = around + bround
+	dxcy[5] = around + bround
 	dxcy7 = _m + _k
 	bvirt = dxcy7 - _m
 	avirt = dxcy7 - bvirt
 	bround = _k - bvirt
 	around = _m - avirt
-	w.dxcy[6] = around + bround
-	w.dxcy[7] = dxcy7
-	cdlen = fast_expansion_sum_zeroelim(8, &w.cxdy[0], 8, &w.dxcy[0], &w.cd[0])
+	dxcy[6] = around + bround
+	dxcy[7] = dxcy7
+	cdlen = fast_expansion_sum_zeroelim(8, &cxdy[0], 8, &dxcy[0], &cd[0])
 	c = splitter * dextail
 	abig = c - dextail
 	a0hi = c - abig
@@ -4111,7 +4102,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	err1 = _i - a0hi * bhi
 	err2 = err1 - a0lo * bhi
 	err3 = err2 - a0hi * blo
-	w.dxay[0] = a0lo * blo - err3
+	dxay[0] = a0lo * blo - err3
 	c = splitter * dex
 	abig = c - dex
 	a1hi = c - abig
@@ -4144,7 +4135,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _k - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.dxay[1] = around + bround
+	dxay[1] = around + bround
 	_j = _2 + _k
 	bvirt = _j - _2
 	avirt = _j - bvirt
@@ -4173,7 +4164,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _i - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.dxay[2] = around + bround
+	dxay[2] = around + bround
 	_k = _2 + _i
 	bvirt = _k - _2
 	avirt = _k - bvirt
@@ -4197,7 +4188,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _j - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.dxay[3] = around + bround
+	dxay[3] = around + bround
 	_i = _2 + _j
 	bvirt = _i - _2
 	avirt = _i - bvirt
@@ -4215,20 +4206,20 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _i - bvirt
 	bround = _k - bvirt
 	around = _1 - avirt
-	w.dxay[4] = around + bround
+	dxay[4] = around + bround
 	_k = _2 + _i
 	bvirt = _k - _2
 	avirt = _k - bvirt
 	bround = _i - bvirt
 	around = _2 - avirt
-	w.dxay[5] = around + bround
+	dxay[5] = around + bround
 	dxay7 = _m + _k
 	bvirt = dxay7 - _m
 	avirt = dxay7 - bvirt
 	bround = _k - bvirt
 	around = _m - avirt
-	w.dxay[6] = around + bround
-	w.dxay[7] = dxay7
+	dxay[6] = around + bround
+	dxay[7] = dxay7
 	negate = -dey
 	negatetail = -deytail
 	c = splitter * aextail
@@ -4243,7 +4234,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	err1 = _i - a0hi * bhi
 	err2 = err1 - a0lo * bhi
 	err3 = err2 - a0hi * blo
-	w.axdy[0] = a0lo * blo - err3
+	axdy[0] = a0lo * blo - err3
 	c = splitter * aex
 	abig = c - aex
 	a1hi = c - abig
@@ -4276,7 +4267,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _k - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.axdy[1] = around + bround
+	axdy[1] = around + bround
 	_j = _2 + _k
 	bvirt = _j - _2
 	avirt = _j - bvirt
@@ -4305,7 +4296,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _i - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.axdy[2] = around + bround
+	axdy[2] = around + bround
 	_k = _2 + _i
 	bvirt = _k - _2
 	avirt = _k - bvirt
@@ -4329,7 +4320,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _j - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.axdy[3] = around + bround
+	axdy[3] = around + bround
 	_i = _2 + _j
 	bvirt = _i - _2
 	avirt = _i - bvirt
@@ -4347,21 +4338,21 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _i - bvirt
 	bround = _k - bvirt
 	around = _1 - avirt
-	w.axdy[4] = around + bround
+	axdy[4] = around + bround
 	_k = _2 + _i
 	bvirt = _k - _2
 	avirt = _k - bvirt
 	bround = _i - bvirt
 	around = _2 - avirt
-	w.axdy[5] = around + bround
+	axdy[5] = around + bround
 	axdy7 = _m + _k
 	bvirt = axdy7 - _m
 	avirt = axdy7 - bvirt
 	bround = _k - bvirt
 	around = _m - avirt
-	w.axdy[6] = around + bround
-	w.axdy[7] = axdy7
-	dalen = fast_expansion_sum_zeroelim(8, &w.dxay[0], 8, &w.axdy[0], &w.da[0])
+	axdy[6] = around + bround
+	axdy[7] = axdy7
+	dalen = fast_expansion_sum_zeroelim(8, &dxay[0], 8, &axdy[0], &da[0])
 	c = splitter * aextail
 	abig = c - aextail
 	a0hi = c - abig
@@ -4374,7 +4365,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	err1 = _i - a0hi * bhi
 	err2 = err1 - a0lo * bhi
 	err3 = err2 - a0hi * blo
-	w.axcy[0] = a0lo * blo - err3
+	axcy[0] = a0lo * blo - err3
 	c = splitter * aex
 	abig = c - aex
 	a1hi = c - abig
@@ -4407,7 +4398,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _k - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.axcy[1] = around + bround
+	axcy[1] = around + bround
 	_j = _2 + _k
 	bvirt = _j - _2
 	avirt = _j - bvirt
@@ -4436,7 +4427,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _i - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.axcy[2] = around + bround
+	axcy[2] = around + bround
 	_k = _2 + _i
 	bvirt = _k - _2
 	avirt = _k - bvirt
@@ -4460,7 +4451,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _j - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.axcy[3] = around + bround
+	axcy[3] = around + bround
 	_i = _2 + _j
 	bvirt = _i - _2
 	avirt = _i - bvirt
@@ -4478,20 +4469,20 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _i - bvirt
 	bround = _k - bvirt
 	around = _1 - avirt
-	w.axcy[4] = around + bround
+	axcy[4] = around + bround
 	_k = _2 + _i
 	bvirt = _k - _2
 	avirt = _k - bvirt
 	bround = _i - bvirt
 	around = _2 - avirt
-	w.axcy[5] = around + bround
+	axcy[5] = around + bround
 	axcy7 = _m + _k
 	bvirt = axcy7 - _m
 	avirt = axcy7 - bvirt
 	bround = _k - bvirt
 	around = _m - avirt
-	w.axcy[6] = around + bround
-	w.axcy[7] = axcy7
+	axcy[6] = around + bround
+	axcy[7] = axcy7
 	negate = -aey
 	negatetail = -aeytail
 	c = splitter * cextail
@@ -4506,7 +4497,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	err1 = _i - a0hi * bhi
 	err2 = err1 - a0lo * bhi
 	err3 = err2 - a0hi * blo
-	w.cxay[0] = a0lo * blo - err3
+	cxay[0] = a0lo * blo - err3
 	c = splitter * cex
 	abig = c - cex
 	a1hi = c - abig
@@ -4539,7 +4530,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _k - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.cxay[1] = around + bround
+	cxay[1] = around + bround
 	_j = _2 + _k
 	bvirt = _j - _2
 	avirt = _j - bvirt
@@ -4568,7 +4559,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _i - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.cxay[2] = around + bround
+	cxay[2] = around + bround
 	_k = _2 + _i
 	bvirt = _k - _2
 	avirt = _k - bvirt
@@ -4592,7 +4583,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _j - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.cxay[3] = around + bround
+	cxay[3] = around + bround
 	_i = _2 + _j
 	bvirt = _i - _2
 	avirt = _i - bvirt
@@ -4610,21 +4601,21 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _i - bvirt
 	bround = _k - bvirt
 	around = _1 - avirt
-	w.cxay[4] = around + bround
+	cxay[4] = around + bround
 	_k = _2 + _i
 	bvirt = _k - _2
 	avirt = _k - bvirt
 	bround = _i - bvirt
 	around = _2 - avirt
-	w.cxay[5] = around + bround
+	cxay[5] = around + bround
 	cxay7 = _m + _k
 	bvirt = cxay7 - _m
 	avirt = cxay7 - bvirt
 	bround = _k - bvirt
 	around = _m - avirt
-	w.cxay[6] = around + bround
-	w.cxay[7] = cxay7
-	aclen = fast_expansion_sum_zeroelim(8, &w.axcy[0], 8, &w.cxay[0], &w.ac[0])
+	cxay[6] = around + bround
+	cxay[7] = cxay7
+	aclen = fast_expansion_sum_zeroelim(8, &axcy[0], 8, &cxay[0], &ac[0])
 	c = splitter * bextail
 	abig = c - bextail
 	a0hi = c - abig
@@ -4637,7 +4628,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	err1 = _i - a0hi * bhi
 	err2 = err1 - a0lo * bhi
 	err3 = err2 - a0hi * blo
-	w.bxdy[0] = a0lo * blo - err3
+	bxdy[0] = a0lo * blo - err3
 	c = splitter * bex
 	abig = c - bex
 	a1hi = c - abig
@@ -4670,7 +4661,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _k - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.bxdy[1] = around + bround
+	bxdy[1] = around + bround
 	_j = _2 + _k
 	bvirt = _j - _2
 	avirt = _j - bvirt
@@ -4699,7 +4690,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _i - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.bxdy[2] = around + bround
+	bxdy[2] = around + bround
 	_k = _2 + _i
 	bvirt = _k - _2
 	avirt = _k - bvirt
@@ -4723,7 +4714,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _j - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.bxdy[3] = around + bround
+	bxdy[3] = around + bround
 	_i = _2 + _j
 	bvirt = _i - _2
 	avirt = _i - bvirt
@@ -4741,20 +4732,20 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _i - bvirt
 	bround = _k - bvirt
 	around = _1 - avirt
-	w.bxdy[4] = around + bround
+	bxdy[4] = around + bround
 	_k = _2 + _i
 	bvirt = _k - _2
 	avirt = _k - bvirt
 	bround = _i - bvirt
 	around = _2 - avirt
-	w.bxdy[5] = around + bround
+	bxdy[5] = around + bround
 	bxdy7 = _m + _k
 	bvirt = bxdy7 - _m
 	avirt = bxdy7 - bvirt
 	bround = _k - bvirt
 	around = _m - avirt
-	w.bxdy[6] = around + bround
-	w.bxdy[7] = bxdy7
+	bxdy[6] = around + bround
+	bxdy[7] = bxdy7
 	negate = -bey
 	negatetail = -beytail
 	c = splitter * dextail
@@ -4769,7 +4760,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	err1 = _i - a0hi * bhi
 	err2 = err1 - a0lo * bhi
 	err3 = err2 - a0hi * blo
-	w.dxby[0] = a0lo * blo - err3
+	dxby[0] = a0lo * blo - err3
 	c = splitter * dex
 	abig = c - dex
 	a1hi = c - abig
@@ -4802,7 +4793,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _k - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.dxby[1] = around + bround
+	dxby[1] = around + bround
 	_j = _2 + _k
 	bvirt = _j - _2
 	avirt = _j - bvirt
@@ -4831,7 +4822,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _i - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.dxby[2] = around + bround
+	dxby[2] = around + bround
 	_k = _2 + _i
 	bvirt = _k - _2
 	avirt = _k - bvirt
@@ -4855,7 +4846,7 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _j - bvirt
 	bround = _0 - bvirt
 	around = _1 - avirt
-	w.dxby[3] = around + bround
+	dxby[3] = around + bround
 	_i = _2 + _j
 	bvirt = _i - _2
 	avirt = _i - bvirt
@@ -4873,209 +4864,209 @@ F insphereslow(pa: *f64, pb: *f64, pc: *f64, pd: *f64, pe: *f64, w: *SphereWork)
 	avirt = _i - bvirt
 	bround = _k - bvirt
 	around = _1 - avirt
-	w.dxby[4] = around + bround
+	dxby[4] = around + bround
 	_k = _2 + _i
 	bvirt = _k - _2
 	avirt = _k - bvirt
 	bround = _i - bvirt
 	around = _2 - avirt
-	w.dxby[5] = around + bround
+	dxby[5] = around + bround
 	dxby7 = _m + _k
 	bvirt = dxby7 - _m
 	avirt = dxby7 - bvirt
 	bround = _k - bvirt
 	around = _m - avirt
-	w.dxby[6] = around + bround
-	w.dxby[7] = dxby7
-	bdlen = fast_expansion_sum_zeroelim(8, &w.bxdy[0], 8, &w.dxby[0], &w.bd[0])
-	temp32alen = scale_expansion_zeroelim(cdlen, &w.cd[0], -bez, &w.temp32a[0])
-	temp32blen = scale_expansion_zeroelim(cdlen, &w.cd[0], -beztail, &w.temp32b[0])
-	temp64alen = fast_expansion_sum_zeroelim(temp32alen, &w.temp32a[0], temp32blen, &w.temp32b[0], &w.temp64a[0])
-	temp32alen = scale_expansion_zeroelim(bdlen, &w.bd[0], cez, &w.temp32a[0])
-	temp32blen = scale_expansion_zeroelim(bdlen, &w.bd[0], ceztail, &w.temp32b[0])
-	temp64blen = fast_expansion_sum_zeroelim(temp32alen, &w.temp32a[0], temp32blen, &w.temp32b[0], &w.temp64b[0])
-	temp32alen = scale_expansion_zeroelim(bclen, &w.bc[0], -dez, &w.temp32a[0])
-	temp32blen = scale_expansion_zeroelim(bclen, &w.bc[0], -deztail, &w.temp32b[0])
-	temp64clen = fast_expansion_sum_zeroelim(temp32alen, &w.temp32a[0], temp32blen, &w.temp32b[0], &w.temp64c[0])
-	temp128len = fast_expansion_sum_zeroelim(temp64alen, &w.temp64a[0], temp64blen, &w.temp64b[0], &w.temp128[0])
-	temp192len = fast_expansion_sum_zeroelim(temp64clen, &w.temp64c[0], temp128len, &w.temp128[0], &w.temp192[0])
-	xlen = scale_expansion_zeroelim(temp192len, &w.temp192[0], aex, &w.detx[0])
-	xxlen = scale_expansion_zeroelim(xlen, &w.detx[0], aex, &w.detxx[0])
-	xtlen = scale_expansion_zeroelim(temp192len, &w.temp192[0], aextail, &w.detxt[0])
-	xxtlen = scale_expansion_zeroelim(xtlen, &w.detxt[0], aex, &w.detxxt[0])
+	dxby[6] = around + bround
+	dxby[7] = dxby7
+	bdlen = fast_expansion_sum_zeroelim(8, &bxdy[0], 8, &dxby[0], &bd[0])
+	temp32alen = scale_expansion_zeroelim(cdlen, &cd[0], -bez, &temp32a[0])
+	temp32blen = scale_expansion_zeroelim(cdlen, &cd[0], -beztail, &temp32b[0])
+	temp64alen = fast_expansion_sum_zeroelim(temp32alen, &temp32a[0], temp32blen, &temp32b[0], &temp64a[0])
+	temp32alen = scale_expansion_zeroelim(bdlen, &bd[0], cez, &temp32a[0])
+	temp32blen = scale_expansion_zeroelim(bdlen, &bd[0], ceztail, &temp32b[0])
+	temp64blen = fast_expansion_sum_zeroelim(temp32alen, &temp32a[0], temp32blen, &temp32b[0], &temp64b[0])
+	temp32alen = scale_expansion_zeroelim(bclen, &bc[0], -dez, &temp32a[0])
+	temp32blen = scale_expansion_zeroelim(bclen, &bc[0], -deztail, &temp32b[0])
+	temp64clen = fast_expansion_sum_zeroelim(temp32alen, &temp32a[0], temp32blen, &temp32b[0], &temp64c[0])
+	temp128len = fast_expansion_sum_zeroelim(temp64alen, &temp64a[0], temp64blen, &temp64b[0], &temp128[0])
+	temp192len = fast_expansion_sum_zeroelim(temp64clen, &temp64c[0], temp128len, &temp128[0], &temp192[0])
+	xlen = scale_expansion_zeroelim(temp192len, &temp192[0], aex, &detx[0])
+	xxlen = scale_expansion_zeroelim(xlen, &detx[0], aex, &detxx[0])
+	xtlen = scale_expansion_zeroelim(temp192len, &temp192[0], aextail, &detxt[0])
+	xxtlen = scale_expansion_zeroelim(xtlen, &detxt[0], aex, &detxxt[0])
 	i = 0
 	while i < xxtlen:
-		w.detxxt[cvt(usize, i)] = w.detxxt[cvt(usize, i)] * 2.0
+		detxxt[cvt(usize, i)] = detxxt[cvt(usize, i)] * 2.0
 		i = i + 1
-	xtxtlen = scale_expansion_zeroelim(xtlen, &w.detxt[0], aextail, &w.detxtxt[0])
-	x1len = fast_expansion_sum_zeroelim(xxlen, &w.detxx[0], xxtlen, &w.detxxt[0], &w.x1[0])
-	x2len = fast_expansion_sum_zeroelim(x1len, &w.x1[0], xtxtlen, &w.detxtxt[0], &w.x2[0])
-	ylen = scale_expansion_zeroelim(temp192len, &w.temp192[0], aey, &w.dety[0])
-	yylen = scale_expansion_zeroelim(ylen, &w.dety[0], aey, &w.detyy[0])
-	ytlen = scale_expansion_zeroelim(temp192len, &w.temp192[0], aeytail, &w.detyt[0])
-	yytlen = scale_expansion_zeroelim(ytlen, &w.detyt[0], aey, &w.detyyt[0])
+	xtxtlen = scale_expansion_zeroelim(xtlen, &detxt[0], aextail, &detxtxt[0])
+	x1len = fast_expansion_sum_zeroelim(xxlen, &detxx[0], xxtlen, &detxxt[0], &x1[0])
+	x2len = fast_expansion_sum_zeroelim(x1len, &x1[0], xtxtlen, &detxtxt[0], &x2[0])
+	ylen = scale_expansion_zeroelim(temp192len, &temp192[0], aey, &dety[0])
+	yylen = scale_expansion_zeroelim(ylen, &dety[0], aey, &detyy[0])
+	ytlen = scale_expansion_zeroelim(temp192len, &temp192[0], aeytail, &detyt[0])
+	yytlen = scale_expansion_zeroelim(ytlen, &detyt[0], aey, &detyyt[0])
 	i = 0
 	while i < yytlen:
-		w.detyyt[cvt(usize, i)] = w.detyyt[cvt(usize, i)] * 2.0
+		detyyt[cvt(usize, i)] = detyyt[cvt(usize, i)] * 2.0
 		i = i + 1
-	ytytlen = scale_expansion_zeroelim(ytlen, &w.detyt[0], aeytail, &w.detytyt[0])
-	y1len = fast_expansion_sum_zeroelim(yylen, &w.detyy[0], yytlen, &w.detyyt[0], &w.y1[0])
-	y2len = fast_expansion_sum_zeroelim(y1len, &w.y1[0], ytytlen, &w.detytyt[0], &w.y2[0])
-	zlen = scale_expansion_zeroelim(temp192len, &w.temp192[0], aez, &w.detz[0])
-	zzlen = scale_expansion_zeroelim(zlen, &w.detz[0], aez, &w.detzz[0])
-	ztlen = scale_expansion_zeroelim(temp192len, &w.temp192[0], aeztail, &w.detzt[0])
-	zztlen = scale_expansion_zeroelim(ztlen, &w.detzt[0], aez, &w.detzzt[0])
+	ytytlen = scale_expansion_zeroelim(ytlen, &detyt[0], aeytail, &detytyt[0])
+	y1len = fast_expansion_sum_zeroelim(yylen, &detyy[0], yytlen, &detyyt[0], &y1[0])
+	y2len = fast_expansion_sum_zeroelim(y1len, &y1[0], ytytlen, &detytyt[0], &y2[0])
+	zlen = scale_expansion_zeroelim(temp192len, &temp192[0], aez, &detz[0])
+	zzlen = scale_expansion_zeroelim(zlen, &detz[0], aez, &detzz[0])
+	ztlen = scale_expansion_zeroelim(temp192len, &temp192[0], aeztail, &detzt[0])
+	zztlen = scale_expansion_zeroelim(ztlen, &detzt[0], aez, &detzzt[0])
 	i = 0
 	while i < zztlen:
-		w.detzzt[cvt(usize, i)] = w.detzzt[cvt(usize, i)] * 2.0
+		detzzt[cvt(usize, i)] = detzzt[cvt(usize, i)] * 2.0
 		i = i + 1
-	ztztlen = scale_expansion_zeroelim(ztlen, &w.detzt[0], aeztail, &w.detztzt[0])
-	z1len = fast_expansion_sum_zeroelim(zzlen, &w.detzz[0], zztlen, &w.detzzt[0], &w.z1[0])
-	z2len = fast_expansion_sum_zeroelim(z1len, &w.z1[0], ztztlen, &w.detztzt[0], &w.z2[0])
-	xylen = fast_expansion_sum_zeroelim(x2len, &w.x2[0], y2len, &w.y2[0], &w.detxy[0])
-	alen = fast_expansion_sum_zeroelim(z2len, &w.z2[0], xylen, &w.detxy[0], &w.adet[0])
-	temp32alen = scale_expansion_zeroelim(dalen, &w.da[0], cez, &w.temp32a[0])
-	temp32blen = scale_expansion_zeroelim(dalen, &w.da[0], ceztail, &w.temp32b[0])
-	temp64alen = fast_expansion_sum_zeroelim(temp32alen, &w.temp32a[0], temp32blen, &w.temp32b[0], &w.temp64a[0])
-	temp32alen = scale_expansion_zeroelim(aclen, &w.ac[0], dez, &w.temp32a[0])
-	temp32blen = scale_expansion_zeroelim(aclen, &w.ac[0], deztail, &w.temp32b[0])
-	temp64blen = fast_expansion_sum_zeroelim(temp32alen, &w.temp32a[0], temp32blen, &w.temp32b[0], &w.temp64b[0])
-	temp32alen = scale_expansion_zeroelim(cdlen, &w.cd[0], aez, &w.temp32a[0])
-	temp32blen = scale_expansion_zeroelim(cdlen, &w.cd[0], aeztail, &w.temp32b[0])
-	temp64clen = fast_expansion_sum_zeroelim(temp32alen, &w.temp32a[0], temp32blen, &w.temp32b[0], &w.temp64c[0])
-	temp128len = fast_expansion_sum_zeroelim(temp64alen, &w.temp64a[0], temp64blen, &w.temp64b[0], &w.temp128[0])
-	temp192len = fast_expansion_sum_zeroelim(temp64clen, &w.temp64c[0], temp128len, &w.temp128[0], &w.temp192[0])
-	xlen = scale_expansion_zeroelim(temp192len, &w.temp192[0], bex, &w.detx[0])
-	xxlen = scale_expansion_zeroelim(xlen, &w.detx[0], bex, &w.detxx[0])
-	xtlen = scale_expansion_zeroelim(temp192len, &w.temp192[0], bextail, &w.detxt[0])
-	xxtlen = scale_expansion_zeroelim(xtlen, &w.detxt[0], bex, &w.detxxt[0])
+	ztztlen = scale_expansion_zeroelim(ztlen, &detzt[0], aeztail, &detztzt[0])
+	z1len = fast_expansion_sum_zeroelim(zzlen, &detzz[0], zztlen, &detzzt[0], &z1[0])
+	z2len = fast_expansion_sum_zeroelim(z1len, &z1[0], ztztlen, &detztzt[0], &z2[0])
+	xylen = fast_expansion_sum_zeroelim(x2len, &x2[0], y2len, &y2[0], &detxy[0])
+	alen = fast_expansion_sum_zeroelim(z2len, &z2[0], xylen, &detxy[0], &adet[0])
+	temp32alen = scale_expansion_zeroelim(dalen, &da[0], cez, &temp32a[0])
+	temp32blen = scale_expansion_zeroelim(dalen, &da[0], ceztail, &temp32b[0])
+	temp64alen = fast_expansion_sum_zeroelim(temp32alen, &temp32a[0], temp32blen, &temp32b[0], &temp64a[0])
+	temp32alen = scale_expansion_zeroelim(aclen, &ac[0], dez, &temp32a[0])
+	temp32blen = scale_expansion_zeroelim(aclen, &ac[0], deztail, &temp32b[0])
+	temp64blen = fast_expansion_sum_zeroelim(temp32alen, &temp32a[0], temp32blen, &temp32b[0], &temp64b[0])
+	temp32alen = scale_expansion_zeroelim(cdlen, &cd[0], aez, &temp32a[0])
+	temp32blen = scale_expansion_zeroelim(cdlen, &cd[0], aeztail, &temp32b[0])
+	temp64clen = fast_expansion_sum_zeroelim(temp32alen, &temp32a[0], temp32blen, &temp32b[0], &temp64c[0])
+	temp128len = fast_expansion_sum_zeroelim(temp64alen, &temp64a[0], temp64blen, &temp64b[0], &temp128[0])
+	temp192len = fast_expansion_sum_zeroelim(temp64clen, &temp64c[0], temp128len, &temp128[0], &temp192[0])
+	xlen = scale_expansion_zeroelim(temp192len, &temp192[0], bex, &detx[0])
+	xxlen = scale_expansion_zeroelim(xlen, &detx[0], bex, &detxx[0])
+	xtlen = scale_expansion_zeroelim(temp192len, &temp192[0], bextail, &detxt[0])
+	xxtlen = scale_expansion_zeroelim(xtlen, &detxt[0], bex, &detxxt[0])
 	i = 0
 	while i < xxtlen:
-		w.detxxt[cvt(usize, i)] = w.detxxt[cvt(usize, i)] * 2.0
+		detxxt[cvt(usize, i)] = detxxt[cvt(usize, i)] * 2.0
 		i = i + 1
-	xtxtlen = scale_expansion_zeroelim(xtlen, &w.detxt[0], bextail, &w.detxtxt[0])
-	x1len = fast_expansion_sum_zeroelim(xxlen, &w.detxx[0], xxtlen, &w.detxxt[0], &w.x1[0])
-	x2len = fast_expansion_sum_zeroelim(x1len, &w.x1[0], xtxtlen, &w.detxtxt[0], &w.x2[0])
-	ylen = scale_expansion_zeroelim(temp192len, &w.temp192[0], bey, &w.dety[0])
-	yylen = scale_expansion_zeroelim(ylen, &w.dety[0], bey, &w.detyy[0])
-	ytlen = scale_expansion_zeroelim(temp192len, &w.temp192[0], beytail, &w.detyt[0])
-	yytlen = scale_expansion_zeroelim(ytlen, &w.detyt[0], bey, &w.detyyt[0])
+	xtxtlen = scale_expansion_zeroelim(xtlen, &detxt[0], bextail, &detxtxt[0])
+	x1len = fast_expansion_sum_zeroelim(xxlen, &detxx[0], xxtlen, &detxxt[0], &x1[0])
+	x2len = fast_expansion_sum_zeroelim(x1len, &x1[0], xtxtlen, &detxtxt[0], &x2[0])
+	ylen = scale_expansion_zeroelim(temp192len, &temp192[0], bey, &dety[0])
+	yylen = scale_expansion_zeroelim(ylen, &dety[0], bey, &detyy[0])
+	ytlen = scale_expansion_zeroelim(temp192len, &temp192[0], beytail, &detyt[0])
+	yytlen = scale_expansion_zeroelim(ytlen, &detyt[0], bey, &detyyt[0])
 	i = 0
 	while i < yytlen:
-		w.detyyt[cvt(usize, i)] = w.detyyt[cvt(usize, i)] * 2.0
+		detyyt[cvt(usize, i)] = detyyt[cvt(usize, i)] * 2.0
 		i = i + 1
-	ytytlen = scale_expansion_zeroelim(ytlen, &w.detyt[0], beytail, &w.detytyt[0])
-	y1len = fast_expansion_sum_zeroelim(yylen, &w.detyy[0], yytlen, &w.detyyt[0], &w.y1[0])
-	y2len = fast_expansion_sum_zeroelim(y1len, &w.y1[0], ytytlen, &w.detytyt[0], &w.y2[0])
-	zlen = scale_expansion_zeroelim(temp192len, &w.temp192[0], bez, &w.detz[0])
-	zzlen = scale_expansion_zeroelim(zlen, &w.detz[0], bez, &w.detzz[0])
-	ztlen = scale_expansion_zeroelim(temp192len, &w.temp192[0], beztail, &w.detzt[0])
-	zztlen = scale_expansion_zeroelim(ztlen, &w.detzt[0], bez, &w.detzzt[0])
+	ytytlen = scale_expansion_zeroelim(ytlen, &detyt[0], beytail, &detytyt[0])
+	y1len = fast_expansion_sum_zeroelim(yylen, &detyy[0], yytlen, &detyyt[0], &y1[0])
+	y2len = fast_expansion_sum_zeroelim(y1len, &y1[0], ytytlen, &detytyt[0], &y2[0])
+	zlen = scale_expansion_zeroelim(temp192len, &temp192[0], bez, &detz[0])
+	zzlen = scale_expansion_zeroelim(zlen, &detz[0], bez, &detzz[0])
+	ztlen = scale_expansion_zeroelim(temp192len, &temp192[0], beztail, &detzt[0])
+	zztlen = scale_expansion_zeroelim(ztlen, &detzt[0], bez, &detzzt[0])
 	i = 0
 	while i < zztlen:
-		w.detzzt[cvt(usize, i)] = w.detzzt[cvt(usize, i)] * 2.0
+		detzzt[cvt(usize, i)] = detzzt[cvt(usize, i)] * 2.0
 		i = i + 1
-	ztztlen = scale_expansion_zeroelim(ztlen, &w.detzt[0], beztail, &w.detztzt[0])
-	z1len = fast_expansion_sum_zeroelim(zzlen, &w.detzz[0], zztlen, &w.detzzt[0], &w.z1[0])
-	z2len = fast_expansion_sum_zeroelim(z1len, &w.z1[0], ztztlen, &w.detztzt[0], &w.z2[0])
-	xylen = fast_expansion_sum_zeroelim(x2len, &w.x2[0], y2len, &w.y2[0], &w.detxy[0])
-	blen = fast_expansion_sum_zeroelim(z2len, &w.z2[0], xylen, &w.detxy[0], &w.bdet[0])
-	temp32alen = scale_expansion_zeroelim(ablen, &w.ab[0], -dez, &w.temp32a[0])
-	temp32blen = scale_expansion_zeroelim(ablen, &w.ab[0], -deztail, &w.temp32b[0])
-	temp64alen = fast_expansion_sum_zeroelim(temp32alen, &w.temp32a[0], temp32blen, &w.temp32b[0], &w.temp64a[0])
-	temp32alen = scale_expansion_zeroelim(bdlen, &w.bd[0], -aez, &w.temp32a[0])
-	temp32blen = scale_expansion_zeroelim(bdlen, &w.bd[0], -aeztail, &w.temp32b[0])
-	temp64blen = fast_expansion_sum_zeroelim(temp32alen, &w.temp32a[0], temp32blen, &w.temp32b[0], &w.temp64b[0])
-	temp32alen = scale_expansion_zeroelim(dalen, &w.da[0], -bez, &w.temp32a[0])
-	temp32blen = scale_expansion_zeroelim(dalen, &w.da[0], -beztail, &w.temp32b[0])
-	temp64clen = fast_expansion_sum_zeroelim(temp32alen, &w.temp32a[0], temp32blen, &w.temp32b[0], &w.temp64c[0])
-	temp128len = fast_expansion_sum_zeroelim(temp64alen, &w.temp64a[0], temp64blen, &w.temp64b[0], &w.temp128[0])
-	temp192len = fast_expansion_sum_zeroelim(temp64clen, &w.temp64c[0], temp128len, &w.temp128[0], &w.temp192[0])
-	xlen = scale_expansion_zeroelim(temp192len, &w.temp192[0], cex, &w.detx[0])
-	xxlen = scale_expansion_zeroelim(xlen, &w.detx[0], cex, &w.detxx[0])
-	xtlen = scale_expansion_zeroelim(temp192len, &w.temp192[0], cextail, &w.detxt[0])
-	xxtlen = scale_expansion_zeroelim(xtlen, &w.detxt[0], cex, &w.detxxt[0])
+	ztztlen = scale_expansion_zeroelim(ztlen, &detzt[0], beztail, &detztzt[0])
+	z1len = fast_expansion_sum_zeroelim(zzlen, &detzz[0], zztlen, &detzzt[0], &z1[0])
+	z2len = fast_expansion_sum_zeroelim(z1len, &z1[0], ztztlen, &detztzt[0], &z2[0])
+	xylen = fast_expansion_sum_zeroelim(x2len, &x2[0], y2len, &y2[0], &detxy[0])
+	blen = fast_expansion_sum_zeroelim(z2len, &z2[0], xylen, &detxy[0], &bdet[0])
+	temp32alen = scale_expansion_zeroelim(ablen, &ab[0], -dez, &temp32a[0])
+	temp32blen = scale_expansion_zeroelim(ablen, &ab[0], -deztail, &temp32b[0])
+	temp64alen = fast_expansion_sum_zeroelim(temp32alen, &temp32a[0], temp32blen, &temp32b[0], &temp64a[0])
+	temp32alen = scale_expansion_zeroelim(bdlen, &bd[0], -aez, &temp32a[0])
+	temp32blen = scale_expansion_zeroelim(bdlen, &bd[0], -aeztail, &temp32b[0])
+	temp64blen = fast_expansion_sum_zeroelim(temp32alen, &temp32a[0], temp32blen, &temp32b[0], &temp64b[0])
+	temp32alen = scale_expansion_zeroelim(dalen, &da[0], -bez, &temp32a[0])
+	temp32blen = scale_expansion_zeroelim(dalen, &da[0], -beztail, &temp32b[0])
+	temp64clen = fast_expansion_sum_zeroelim(temp32alen, &temp32a[0], temp32blen, &temp32b[0], &temp64c[0])
+	temp128len = fast_expansion_sum_zeroelim(temp64alen, &temp64a[0], temp64blen, &temp64b[0], &temp128[0])
+	temp192len = fast_expansion_sum_zeroelim(temp64clen, &temp64c[0], temp128len, &temp128[0], &temp192[0])
+	xlen = scale_expansion_zeroelim(temp192len, &temp192[0], cex, &detx[0])
+	xxlen = scale_expansion_zeroelim(xlen, &detx[0], cex, &detxx[0])
+	xtlen = scale_expansion_zeroelim(temp192len, &temp192[0], cextail, &detxt[0])
+	xxtlen = scale_expansion_zeroelim(xtlen, &detxt[0], cex, &detxxt[0])
 	i = 0
 	while i < xxtlen:
-		w.detxxt[cvt(usize, i)] = w.detxxt[cvt(usize, i)] * 2.0
+		detxxt[cvt(usize, i)] = detxxt[cvt(usize, i)] * 2.0
 		i = i + 1
-	xtxtlen = scale_expansion_zeroelim(xtlen, &w.detxt[0], cextail, &w.detxtxt[0])
-	x1len = fast_expansion_sum_zeroelim(xxlen, &w.detxx[0], xxtlen, &w.detxxt[0], &w.x1[0])
-	x2len = fast_expansion_sum_zeroelim(x1len, &w.x1[0], xtxtlen, &w.detxtxt[0], &w.x2[0])
-	ylen = scale_expansion_zeroelim(temp192len, &w.temp192[0], cey, &w.dety[0])
-	yylen = scale_expansion_zeroelim(ylen, &w.dety[0], cey, &w.detyy[0])
-	ytlen = scale_expansion_zeroelim(temp192len, &w.temp192[0], ceytail, &w.detyt[0])
-	yytlen = scale_expansion_zeroelim(ytlen, &w.detyt[0], cey, &w.detyyt[0])
+	xtxtlen = scale_expansion_zeroelim(xtlen, &detxt[0], cextail, &detxtxt[0])
+	x1len = fast_expansion_sum_zeroelim(xxlen, &detxx[0], xxtlen, &detxxt[0], &x1[0])
+	x2len = fast_expansion_sum_zeroelim(x1len, &x1[0], xtxtlen, &detxtxt[0], &x2[0])
+	ylen = scale_expansion_zeroelim(temp192len, &temp192[0], cey, &dety[0])
+	yylen = scale_expansion_zeroelim(ylen, &dety[0], cey, &detyy[0])
+	ytlen = scale_expansion_zeroelim(temp192len, &temp192[0], ceytail, &detyt[0])
+	yytlen = scale_expansion_zeroelim(ytlen, &detyt[0], cey, &detyyt[0])
 	i = 0
 	while i < yytlen:
-		w.detyyt[cvt(usize, i)] = w.detyyt[cvt(usize, i)] * 2.0
+		detyyt[cvt(usize, i)] = detyyt[cvt(usize, i)] * 2.0
 		i = i + 1
-	ytytlen = scale_expansion_zeroelim(ytlen, &w.detyt[0], ceytail, &w.detytyt[0])
-	y1len = fast_expansion_sum_zeroelim(yylen, &w.detyy[0], yytlen, &w.detyyt[0], &w.y1[0])
-	y2len = fast_expansion_sum_zeroelim(y1len, &w.y1[0], ytytlen, &w.detytyt[0], &w.y2[0])
-	zlen = scale_expansion_zeroelim(temp192len, &w.temp192[0], cez, &w.detz[0])
-	zzlen = scale_expansion_zeroelim(zlen, &w.detz[0], cez, &w.detzz[0])
-	ztlen = scale_expansion_zeroelim(temp192len, &w.temp192[0], ceztail, &w.detzt[0])
-	zztlen = scale_expansion_zeroelim(ztlen, &w.detzt[0], cez, &w.detzzt[0])
+	ytytlen = scale_expansion_zeroelim(ytlen, &detyt[0], ceytail, &detytyt[0])
+	y1len = fast_expansion_sum_zeroelim(yylen, &detyy[0], yytlen, &detyyt[0], &y1[0])
+	y2len = fast_expansion_sum_zeroelim(y1len, &y1[0], ytytlen, &detytyt[0], &y2[0])
+	zlen = scale_expansion_zeroelim(temp192len, &temp192[0], cez, &detz[0])
+	zzlen = scale_expansion_zeroelim(zlen, &detz[0], cez, &detzz[0])
+	ztlen = scale_expansion_zeroelim(temp192len, &temp192[0], ceztail, &detzt[0])
+	zztlen = scale_expansion_zeroelim(ztlen, &detzt[0], cez, &detzzt[0])
 	i = 0
 	while i < zztlen:
-		w.detzzt[cvt(usize, i)] = w.detzzt[cvt(usize, i)] * 2.0
+		detzzt[cvt(usize, i)] = detzzt[cvt(usize, i)] * 2.0
 		i = i + 1
-	ztztlen = scale_expansion_zeroelim(ztlen, &w.detzt[0], ceztail, &w.detztzt[0])
-	z1len = fast_expansion_sum_zeroelim(zzlen, &w.detzz[0], zztlen, &w.detzzt[0], &w.z1[0])
-	z2len = fast_expansion_sum_zeroelim(z1len, &w.z1[0], ztztlen, &w.detztzt[0], &w.z2[0])
-	xylen = fast_expansion_sum_zeroelim(x2len, &w.x2[0], y2len, &w.y2[0], &w.detxy[0])
-	clen = fast_expansion_sum_zeroelim(z2len, &w.z2[0], xylen, &w.detxy[0], &w.cdet[0])
-	temp32alen = scale_expansion_zeroelim(bclen, &w.bc[0], aez, &w.temp32a[0])
-	temp32blen = scale_expansion_zeroelim(bclen, &w.bc[0], aeztail, &w.temp32b[0])
-	temp64alen = fast_expansion_sum_zeroelim(temp32alen, &w.temp32a[0], temp32blen, &w.temp32b[0], &w.temp64a[0])
-	temp32alen = scale_expansion_zeroelim(aclen, &w.ac[0], -bez, &w.temp32a[0])
-	temp32blen = scale_expansion_zeroelim(aclen, &w.ac[0], -beztail, &w.temp32b[0])
-	temp64blen = fast_expansion_sum_zeroelim(temp32alen, &w.temp32a[0], temp32blen, &w.temp32b[0], &w.temp64b[0])
-	temp32alen = scale_expansion_zeroelim(ablen, &w.ab[0], cez, &w.temp32a[0])
-	temp32blen = scale_expansion_zeroelim(ablen, &w.ab[0], ceztail, &w.temp32b[0])
-	temp64clen = fast_expansion_sum_zeroelim(temp32alen, &w.temp32a[0], temp32blen, &w.temp32b[0], &w.temp64c[0])
-	temp128len = fast_expansion_sum_zeroelim(temp64alen, &w.temp64a[0], temp64blen, &w.temp64b[0], &w.temp128[0])
-	temp192len = fast_expansion_sum_zeroelim(temp64clen, &w.temp64c[0], temp128len, &w.temp128[0], &w.temp192[0])
-	xlen = scale_expansion_zeroelim(temp192len, &w.temp192[0], dex, &w.detx[0])
-	xxlen = scale_expansion_zeroelim(xlen, &w.detx[0], dex, &w.detxx[0])
-	xtlen = scale_expansion_zeroelim(temp192len, &w.temp192[0], dextail, &w.detxt[0])
-	xxtlen = scale_expansion_zeroelim(xtlen, &w.detxt[0], dex, &w.detxxt[0])
+	ztztlen = scale_expansion_zeroelim(ztlen, &detzt[0], ceztail, &detztzt[0])
+	z1len = fast_expansion_sum_zeroelim(zzlen, &detzz[0], zztlen, &detzzt[0], &z1[0])
+	z2len = fast_expansion_sum_zeroelim(z1len, &z1[0], ztztlen, &detztzt[0], &z2[0])
+	xylen = fast_expansion_sum_zeroelim(x2len, &x2[0], y2len, &y2[0], &detxy[0])
+	clen = fast_expansion_sum_zeroelim(z2len, &z2[0], xylen, &detxy[0], &cdet[0])
+	temp32alen = scale_expansion_zeroelim(bclen, &bc[0], aez, &temp32a[0])
+	temp32blen = scale_expansion_zeroelim(bclen, &bc[0], aeztail, &temp32b[0])
+	temp64alen = fast_expansion_sum_zeroelim(temp32alen, &temp32a[0], temp32blen, &temp32b[0], &temp64a[0])
+	temp32alen = scale_expansion_zeroelim(aclen, &ac[0], -bez, &temp32a[0])
+	temp32blen = scale_expansion_zeroelim(aclen, &ac[0], -beztail, &temp32b[0])
+	temp64blen = fast_expansion_sum_zeroelim(temp32alen, &temp32a[0], temp32blen, &temp32b[0], &temp64b[0])
+	temp32alen = scale_expansion_zeroelim(ablen, &ab[0], cez, &temp32a[0])
+	temp32blen = scale_expansion_zeroelim(ablen, &ab[0], ceztail, &temp32b[0])
+	temp64clen = fast_expansion_sum_zeroelim(temp32alen, &temp32a[0], temp32blen, &temp32b[0], &temp64c[0])
+	temp128len = fast_expansion_sum_zeroelim(temp64alen, &temp64a[0], temp64blen, &temp64b[0], &temp128[0])
+	temp192len = fast_expansion_sum_zeroelim(temp64clen, &temp64c[0], temp128len, &temp128[0], &temp192[0])
+	xlen = scale_expansion_zeroelim(temp192len, &temp192[0], dex, &detx[0])
+	xxlen = scale_expansion_zeroelim(xlen, &detx[0], dex, &detxx[0])
+	xtlen = scale_expansion_zeroelim(temp192len, &temp192[0], dextail, &detxt[0])
+	xxtlen = scale_expansion_zeroelim(xtlen, &detxt[0], dex, &detxxt[0])
 	i = 0
 	while i < xxtlen:
-		w.detxxt[cvt(usize, i)] = w.detxxt[cvt(usize, i)] * 2.0
+		detxxt[cvt(usize, i)] = detxxt[cvt(usize, i)] * 2.0
 		i = i + 1
-	xtxtlen = scale_expansion_zeroelim(xtlen, &w.detxt[0], dextail, &w.detxtxt[0])
-	x1len = fast_expansion_sum_zeroelim(xxlen, &w.detxx[0], xxtlen, &w.detxxt[0], &w.x1[0])
-	x2len = fast_expansion_sum_zeroelim(x1len, &w.x1[0], xtxtlen, &w.detxtxt[0], &w.x2[0])
-	ylen = scale_expansion_zeroelim(temp192len, &w.temp192[0], dey, &w.dety[0])
-	yylen = scale_expansion_zeroelim(ylen, &w.dety[0], dey, &w.detyy[0])
-	ytlen = scale_expansion_zeroelim(temp192len, &w.temp192[0], deytail, &w.detyt[0])
-	yytlen = scale_expansion_zeroelim(ytlen, &w.detyt[0], dey, &w.detyyt[0])
+	xtxtlen = scale_expansion_zeroelim(xtlen, &detxt[0], dextail, &detxtxt[0])
+	x1len = fast_expansion_sum_zeroelim(xxlen, &detxx[0], xxtlen, &detxxt[0], &x1[0])
+	x2len = fast_expansion_sum_zeroelim(x1len, &x1[0], xtxtlen, &detxtxt[0], &x2[0])
+	ylen = scale_expansion_zeroelim(temp192len, &temp192[0], dey, &dety[0])
+	yylen = scale_expansion_zeroelim(ylen, &dety[0], dey, &detyy[0])
+	ytlen = scale_expansion_zeroelim(temp192len, &temp192[0], deytail, &detyt[0])
+	yytlen = scale_expansion_zeroelim(ytlen, &detyt[0], dey, &detyyt[0])
 	i = 0
 	while i < yytlen:
-		w.detyyt[cvt(usize, i)] = w.detyyt[cvt(usize, i)] * 2.0
+		detyyt[cvt(usize, i)] = detyyt[cvt(usize, i)] * 2.0
 		i = i + 1
-	ytytlen = scale_expansion_zeroelim(ytlen, &w.detyt[0], deytail, &w.detytyt[0])
-	y1len = fast_expansion_sum_zeroelim(yylen, &w.detyy[0], yytlen, &w.detyyt[0], &w.y1[0])
-	y2len = fast_expansion_sum_zeroelim(y1len, &w.y1[0], ytytlen, &w.detytyt[0], &w.y2[0])
-	zlen = scale_expansion_zeroelim(temp192len, &w.temp192[0], dez, &w.detz[0])
-	zzlen = scale_expansion_zeroelim(zlen, &w.detz[0], dez, &w.detzz[0])
-	ztlen = scale_expansion_zeroelim(temp192len, &w.temp192[0], deztail, &w.detzt[0])
-	zztlen = scale_expansion_zeroelim(ztlen, &w.detzt[0], dez, &w.detzzt[0])
+	ytytlen = scale_expansion_zeroelim(ytlen, &detyt[0], deytail, &detytyt[0])
+	y1len = fast_expansion_sum_zeroelim(yylen, &detyy[0], yytlen, &detyyt[0], &y1[0])
+	y2len = fast_expansion_sum_zeroelim(y1len, &y1[0], ytytlen, &detytyt[0], &y2[0])
+	zlen = scale_expansion_zeroelim(temp192len, &temp192[0], dez, &detz[0])
+	zzlen = scale_expansion_zeroelim(zlen, &detz[0], dez, &detzz[0])
+	ztlen = scale_expansion_zeroelim(temp192len, &temp192[0], deztail, &detzt[0])
+	zztlen = scale_expansion_zeroelim(ztlen, &detzt[0], dez, &detzzt[0])
 	i = 0
 	while i < zztlen:
-		w.detzzt[cvt(usize, i)] = w.detzzt[cvt(usize, i)] * 2.0
+		detzzt[cvt(usize, i)] = detzzt[cvt(usize, i)] * 2.0
 		i = i + 1
-	ztztlen = scale_expansion_zeroelim(ztlen, &w.detzt[0], deztail, &w.detztzt[0])
-	z1len = fast_expansion_sum_zeroelim(zzlen, &w.detzz[0], zztlen, &w.detzzt[0], &w.z1[0])
-	z2len = fast_expansion_sum_zeroelim(z1len, &w.z1[0], ztztlen, &w.detztzt[0], &w.z2[0])
-	xylen = fast_expansion_sum_zeroelim(x2len, &w.x2[0], y2len, &w.y2[0], &w.detxy[0])
-	dlen = fast_expansion_sum_zeroelim(z2len, &w.z2[0], xylen, &w.detxy[0], &w.ddet[0])
-	ablen = fast_expansion_sum_zeroelim(alen, &w.adet[0], blen, &w.bdet[0], &w.abdet[0])
-	cdlen = fast_expansion_sum_zeroelim(clen, &w.cdet[0], dlen, &w.ddet[0], &w.cddet[0])
-	deterlen = fast_expansion_sum_zeroelim(ablen, &w.abdet[0], cdlen, &w.cddet[0], &w.deter[0])
-	ret w.deter[cvt(usize, deterlen - 1)]
+	ztztlen = scale_expansion_zeroelim(ztlen, &detzt[0], deztail, &detztzt[0])
+	z1len = fast_expansion_sum_zeroelim(zzlen, &detzz[0], zztlen, &detzzt[0], &z1[0])
+	z2len = fast_expansion_sum_zeroelim(z1len, &z1[0], ztztlen, &detztzt[0], &z2[0])
+	xylen = fast_expansion_sum_zeroelim(x2len, &x2[0], y2len, &y2[0], &detxy[0])
+	dlen = fast_expansion_sum_zeroelim(z2len, &z2[0], xylen, &detxy[0], &ddet[0])
+	ablen = fast_expansion_sum_zeroelim(alen, &adet[0], blen, &bdet[0], &abdet[0])
+	cdlen = fast_expansion_sum_zeroelim(clen, &cdet[0], dlen, &ddet[0], &cddet[0])
+	deterlen = fast_expansion_sum_zeroelim(ablen, &abdet[0], cdlen, &cddet[0], &deter[0])
+	ret deter[cvt(usize, deterlen - 1)]
 
 F next(s: *u64) -> u64 attr(inline):
 	let x = *s
@@ -5098,7 +5089,6 @@ F add_bits(h: u64, x: f64) -> u64 attr(inline):
 F b_orient3d(m: *u8) -> u64 export "b_orient3d":
 	exactinit()
 	let p = ptrcast(*f64, m)
-	let w = ptrcast(*OrientWork, offset(m, 4096))
 	let seed: u64 = 88172645463325252
 	let h: u64 = 0
 	let i: i64 = 0
@@ -5111,7 +5101,7 @@ F b_orient3d(m: *u8) -> u64 export "b_orient3d":
 		while k < 3:
 			p[9 + k] = p[k] * 0.25 + p[3 + k] * 0.3125 + p[6 + k] * 0.4375
 			k = k + 1
-		h = inline add_bits(h, orient3d(p, offset(p, 3), offset(p, 6), offset(p, 9), w))
+		h = inline add_bits(h, orient3d(p, offset(p, 3), offset(p, 6), offset(p, 9)))
 		i = i + 1
 	ret h
 
@@ -5120,7 +5110,6 @@ F b_orient3d(m: *u8) -> u64 export "b_orient3d":
 F b_incircle(m: *u8) -> u64 export "b_incircle":
 	exactinit()
 	let p = ptrcast(*f64, m)
-	let w = ptrcast(*CircleWork, offset(m, 4096))
 	let seed: u64 = 88172645463325252
 	let h: u64 = 0
 	let i: i64 = 0
@@ -5139,7 +5128,7 @@ F b_incircle(m: *u8) -> u64 export "b_incircle":
 			p[5] = p[1]
 			p[6] = -p[1]
 			p[7] = -p[0]
-		h = inline add_bits(h, incircle(p, offset(p, 2), offset(p, 4), offset(p, 6), w))
+		h = inline add_bits(h, incircle(p, offset(p, 2), offset(p, 4), offset(p, 6)))
 		i = i + 1
 	ret h
 
@@ -5147,7 +5136,6 @@ F b_incircle(m: *u8) -> u64 export "b_incircle":
 F b_insphere(m: *u8) -> u64 export "b_insphere":
 	exactinit()
 	let p = ptrcast(*f64, m)
-	let w = ptrcast(*SphereWork, offset(m, 4096))
 	let seed: u64 = 88172645463325252
 	let h: u64 = 0
 	let i: i64 = 0
@@ -5156,6 +5144,6 @@ F b_insphere(m: *u8) -> u64 export "b_insphere":
 		while k < 15:
 			p[k] = inline fraction(&seed)
 			k = k + 1
-		h = inline add_bits(h, insphereslow(p, offset(p, 3), offset(p, 6), offset(p, 9), offset(p, 12), w))
+		h = inline add_bits(h, insphereslow(p, offset(p, 3), offset(p, 6), offset(p, 9), offset(p, 12)))
 		i = i + 1
 	ret h

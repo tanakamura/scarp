@@ -771,7 +771,10 @@ pub F graph_task(w: *Worker, job: *BuildJob):
 	cache_mkdir(w.lasting, path_join(w.lasting, dir, "objects"))
 	cache_mkdir(w.lasting, path_join(w.lasting, dir, "graphs"))
 	job.compiler_fp = cache_compiler_fp()
-	job.graph_path = cache_graph_path(w.lasting, dir, job.compiler_fp, str_cat(w.lasting, job.program.target.name, job.program.target.features), job.entry)
+	let made_for = str_cat(w.lasting, job.program.target.name, job.program.target.features)
+	if job.program.target.fill_uninit:
+		made_for = str_cat(w.lasting, made_for, "fill-uninit,")
+	job.graph_path = cache_graph_path(w.lasting, dir, job.compiler_fp, made_for, job.entry)
 	job.graph = cache_read_graph(w.lasting, job.graph_path)
 	if job.graph.count == 0:
 		sched_red(job.scheduler, FEW_WORKERS)

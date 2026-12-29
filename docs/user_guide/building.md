@@ -56,6 +56,7 @@ clang --target=wasm32 -nostdlib -Wl,--no-entry -Wl,--export=f prog.o -o prog.was
 |---|---|
 | `--target NAME` | コードを作る対象（[target](#target)） |
 | `--features LIST` | x86-64 で使ってよい命令の拡張（`popcnt,bmi2` など。`x86-64-v2`・`x86-64-v3` はその水準の全部）。既定はなし（[機械語命令](../language_v2/machine.md)） |
+| `--fill-uninit` | [`uninit(T)`](../language_v2/uninit.md) の変数を、宣言のたびに `0xA5` で埋める。書く前に読む誤りを、目立つ値として見つけやすくする |
 | `--jobs N` | 使う thread の数。既定は CPU の数。cache があるときは 8 本までで始め、作り直す関数が多ければ残りも使う |
 | `--cache-dir DIR` | compile cache の置き場所。既定は `$XDG_CACHE_HOME/scarpc`、なければ `~/.cache/scarpc` |
 | `--no-cache` | cache を読まず、書かない |
