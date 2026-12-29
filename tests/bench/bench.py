@@ -4,7 +4,7 @@
 bench.py [--compiler out/scarpc] [--base OLD-SCARPC] [--cpu N] [--turns N] [--layouts N] [--only NAME,...]
          [--ssh HOST --ndk TOOLCHAIN]
 
-Each kernel of compute and mixed is there in SCARP and in C. The C is compiled twice: low, -O2 without the vectors, the
+Each kernel of compute, mixed and geometry is there in SCARP and in C. The C is compiled twice: low, -O2 without the vectors, the
 unrolling, the tail calls and the memset and memcpy that clang makes of loops, which SCARP does not do either; and O2 as
 it is. A table shows the milliseconds of the SCARP code, and its time over each other one's: below 1 is faster. How code
 falls on addresses moves a time by as much as a tenth, so each is the median of programs that start at other addresses.
@@ -22,7 +22,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-FILES = 'compute', 'mixed'
+FILES = 'compute', 'mixed', 'geometry'
 C = ['-std=c11', '-O2', '-ffp-contract=off', '-fno-math-errno', '-Wno-unused']
 LOW = ['-fno-vectorize', '-fno-slp-vectorize', '-fno-unroll-loops', '-fno-optimize-sibling-calls', '-fno-builtin-memset',
        '-fno-builtin-memcpy', '-finline-hint-functions']

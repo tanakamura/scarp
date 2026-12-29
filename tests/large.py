@@ -5,7 +5,8 @@ large.py [--compiler out/scarpc] [--lines N] [--seed SEED-COMPILER] [--show]
 
 Each shape is one function of so many lines, made here. A compile over the limits fails; they are far above what one
 takes (--show), and far below what it took where a pass walked the whole function for each loop, block or variable. With
---seed the programs run too, and must do what the seed's do.
+--seed the programs run too, and must do what the seed's do. The kernels of tests/bench, some of them large functions in
+use elsewhere, must give what their C gives.
 """
 import argparse
 import os
@@ -17,7 +18,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from support import BOOTSTRAP, run
+from support import BOOTSTRAP, ROOT, run
 
 TARGETS = 'x86_64-linux', 'aarch64-linux', 'wasm32'
 SECONDS, MEGABYTES = 8, 1200
@@ -147,6 +148,22 @@ def compiled(compiler, source, out, *options):
     return used.ru_utime, used.ru_maxrss // 1024
 
 
+def kernels(compiler, work):
+    """The results of the kernels of tests/bench in SCARP and in C."""
+    bench = ROOT / 'tests/bench'
+    files = 'compute', 'mixed', 'geometry'
+    run('cc', '-O1', '-c', bench / 'main.c', '-o', work / 'main.o')
+    for file in files:
+        run(compiler, bench / f'{file}.scarp', '-o', work / f'{file}.scarp.o', '--no-cache')
+        run('cc', '-std=c11', '-O2', '-ffp-contract=off', '-w', '-c', bench / f'{file}.c', '-o', work / f'{file}.c.o')
+    results = []
+    for which in 'scarp', 'c':
+        run('cc', work / 'main.o', *(work / f'{file}.{which}.o' for file in files), '-lm', '-o', work / which)
+        results.append([line.split()[::2] for line in run(work / which, 1).stdout.decode().splitlines()])
+    assert results[0] == results[1], [pair for pair in zip(*results) if pair[0] != pair[1]]
+    return len(results[0])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--compiler', type=Path, default=BOOTSTRAP)
@@ -187,12 +204,13 @@ def main():
         took = dict(zip(jobs, pool.map(one, jobs)))
         if options.seed and not failed:
             list(pool.map(same, SHAPES))
+        count = 0 if failed else kernels(compiler, work)
     if options.show:
         for shape in SHAPES:
             print(f'{shape.__name__:9}' + '  '.join('{:6.2f}s {:5}M'.format(*took[shape, target]) for target in TARGETS))
     if failed:
         sys.exit('\n'.join(failed))
-    print(f'large functions: {len(SHAPES)} shapes of {options.lines} lines on {len(TARGETS)} targets PASS')
+    print(f'large functions: {len(SHAPES)} shapes of {options.lines} lines on {len(TARGETS)} targets, {count} kernels as in C PASS')
 
 
 if __name__ == '__main__':
