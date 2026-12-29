@@ -1,6 +1,7 @@
 unit x86_64
 
-# x86-64 code: ABI, instruction selection, register allocation, emission, encoding, assembly text and debug information.
+# x86-64 code: ABI, instruction selection, emission, encoding, assembly text and debug information. The registers are
+# given by backend/lir.
 
 source abi
 source mir

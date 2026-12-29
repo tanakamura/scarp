@@ -163,15 +163,20 @@ size 型より小さい型の演算は size 型で計算するので、wasm32 �
 
 | 場所 | 役割 |
 |---|---|
+| `scarpc/base`、`scarpc/ast`、`scarpc/syntax` | 文字列・表・arena・thread、構文木と診断、構文解析と整形。`target` は性質だけを使う |
 | `scarpc/target` | target の一覧と性質（pointer の幅、IR の最適化が仮定してよいこと） |
 | `scarpc/check`、`scarpc/ir` | target の性質だけを見る。命令・register・object 形式は知らない |
+| `scarpc/ir/ssa.scarp` | 最適化の順番（`ssa_optimize`）。target で行うかどうかが変わるものは、`Target` の性質（`mul_high`、`induction`、`selects`、`wide_copies`、`short_divide`、`wide_images`）で決める |
 | `scarpc/ir/abi.scarp` | 引数と結果の置き場所の表現（`AbiPlan`）。中身は backend が決める |
-| `scarpc/backend/fragment.scarp` | 関数ごとのコードの共通の形（`CodeFragment`）。並列の生成と compile cache はこれだけを扱う |
+| `scarpc/build` | 並列の task と compile cache。扱うコードは `CodeFragment` だけ |
+| `scarpc/link/fragment.scarp` | 関数ごとのコードの共通の形（`CodeFragment`） |
+| `scarpc/backend/fragment.scarp` | 関数 1 つの `CodeFragment` を作る |
 | `scarpc/backend/dispatch.scarp` | target の backend を選ぶ唯一の場所 |
-| `scarpc/backend/lir` | register を持つ機械に共通の部分：命令の表現（`LInst`）、register 割り当て、block の並べ方。機械の違いは `LirMachine` の関数で渡す |
+| `scarpc/backend/lir` | register を持つ機械に共通の部分：命令の表現（`LInst`）、命令選択の共通部分、register 割り当て、退避した値の読み直しの削減、block の並べ方。機械の違いは `LirMachine` の値と関数で渡す |
 | `scarpc/backend/x86_64`、`scarpc/backend/aarch64`、`scarpc/backend/wasm` | architecture ごとの ABI・命令選択・符号化・assembly（wasm は object も）。wasm のほかは `--builtin-start` のコードも |
 | `scarpc/link` | 配置と relocation。機械ごとの relocation は `x86_64.scarp` と `aarch64.scarp`。関数の断片と ELF file の section を同じ `LinkPiece` として並べる。object も実行ファイルもここを通り、link は 1 回 |
 | `scarpc/elf` | ELF の読み（object・archive・shared library）と書き（object・実行ファイル・動的リンカ用の表） |
+| `scarpc/query` | `refs`・`stmt`・`debug` の問い合わせ。`debug` は debug 情報のある x86-64 だけ |
 | `scarpc/driver.scarp` | `scarp-driver`。file を探して並べ、scarpc を起動するだけで、`base` のほかの module は使わない |
 
 architecture を足すときは、`target` に項目を、`backend/` に module を 1 つ加え、`dispatch.scarp` の各関数に分岐を足す。

@@ -1,7 +1,7 @@
 unit elf
 
-# The ELF64 files of x86-64: the relocatable and the executable the compiler writes, and the objects, archives and
-# shared libraries a link reads.
+# The ELF64 files of x86-64 and AArch64: the relocatable and the executable the compiler writes, and the objects,
+# archives and shared libraries a link reads.
 
 source format
 source object

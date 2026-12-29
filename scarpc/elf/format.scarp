@@ -1,6 +1,6 @@
 unit
 
-# The numbers of ELF64 for x86-64, and the reading and writing of its fields.
+# The numbers of ELF64, and the reading and writing of its fields.
 
 pub C ELF_TYPE_REL: isize = 1
 pub C ELF_TYPE_EXEC: isize = 2
