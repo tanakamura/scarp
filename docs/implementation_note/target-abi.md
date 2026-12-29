@@ -124,7 +124,9 @@ size / alignment・外部 ABI・別 module 間の共有表現をその profile �
   16 byte を超えるものは、呼び出し側が作った copy の address で渡す。
 - 結果は同じ register で返す。16 byte を超える aggregate の置き場所は `x8` で渡す。
 - 32 bit より狭い整数の上位 bit には依存しない。`...` に続く引数の置き方は、名前のある引数と同じ。
-- `x16`・`x17` は link の中継に、`x18` は platform に空けておく。
+- `x16` は命令の組み立てに、`x18` は platform に空けておく。`x17` と `x30` は、呼び出しで失われる register として値を持つ（link の中継が
+  `x17` を変えるのも、`x30` に戻り先が入るのも呼び出しのとき）。`x30` を使う関数は frame を作って戻り先を保存する。
+- `v8`–`v15` は下位 64 bit だけが呼び出しを越えて残る。8 byte までの値だけを置き、使う関数は `d8`–`d15` を保存する。
 - 整数の除算の 0 と overflow、範囲外の `cvt` は、命令が trap しないので検査して `udf`（SIGILL）で止める。
 - `rmb` は `dmb ishld`、`wmb` は `dmb ishst`、`mb` は `dmb ish`。
 - 実行ファイルの page は、`aarch64-linux` は 64 KiB、`aarch64-android` は 16 KiB。これより小さい page の機械でも動く。

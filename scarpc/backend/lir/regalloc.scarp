@@ -134,6 +134,16 @@ pub F ra_build(a: *Allocator):
 		if ra_in_class(a, r0):
 			inline bits_set(&mask, r0)
 		r0 = r0 + 1
+	if a.class == 1 && lf.machine.half != 0:
+		# Those keep 8 bytes across a call, and get no value of more.
+		r0 = LREG_VIRTUAL
+		while r0 < lf.nregs:
+			let h: isize = 0
+			while h < LREG_VIRTUAL && lf.size.data[r0] > 8 && ra_in_class(a, r0):
+				if (lf.machine.half >> cvt(u64, h)) & 1 != 0:
+					ra_add_edge(a, r0, h)
+				h = h + 1
+			r0 = r0 + 1
 	let bi: isize = 0
 	while bi < lf.blocks.len:
 		let b = lf.blocks.data[bi]
@@ -970,7 +980,6 @@ pub F ra_free(a: *Allocator):
 	a.arena = null
 	ret
 
-# lfunc_allocate gives every virtual register a physical one.
 # ra_drop_dead_marks removes the debugger's marks of registers not live after them: a register whose value is no
 # longer needed may hold another one there.
 pub F ra_drop_dead_marks(lf: *LFunc):
@@ -1014,9 +1023,10 @@ pub F ra_drop_dead_marks(lf: *LFunc):
 			b.insts = out
 	ret
 
-# ra_split_calls keeps the floating-point values live across a call in registers on both sides of it: none of those
-# registers keeps its value across a call (System V; of the 8 AArch64 keeps in part, the allocator uses none), so such a value would live in the frame everywhere. A value the block uses
-# after the call is stored to a slot of its own before the call and loaded back after it.
+# ra_split_calls keeps the floating-point values live across a call in registers on both sides of it. A call keeps none
+# (System V) or a few of those registers (AArch64, the half ones), so such values would live in the frame everywhere. When
+# there are more than it keeps, a value the block uses after the call is stored to a slot of its own before the call and
+# loaded back after it.
 pub F ra_split_calls(lf: *LFunc):
 	lfunc_live(lf)
 	let defs: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
@@ -1041,8 +1051,15 @@ pub F ra_split_calls(lf: *LFunc):
 				# After the call: the loads back, in reverse (out is built backwards).
 				let r: isize = LREG_VIRTUAL
 				saves.len = 0
+				let kept = lf.machine.half
+				while kept != 0 && r < lf.nregs:
+					if lf.class.data[r] == 1 && lf.size.data[r] <= 8 && inline bits_has(&live, r):
+						# One of them less.
+						kept = kept & (kept - 1)
+					r = r + 1
+				r = LREG_VIRTUAL
 				while r < lf.nregs:
-					if lf.class.data[r] == 1 && inline bits_has(&live, r) && inline bits_has(&read, r):
+					if (kept == 0 || lf.size.data[r] > 8) && lf.class.data[r] == 1 && inline bits_has(&live, r) && inline bits_has(&read, r):
 						let s = ra_split_slot(lf, &lf.split_slots, r)
 						let load = ra_split_move(lf, inst, lreg(lf.arena, r, lf.size.data[r]), ra_slot_mem(lf, s, lf.size.data[r]))
 						vec_push(&out, &load)
@@ -1101,6 +1118,7 @@ pub F ra_split_move(lf: *LFunc, at: *LInst, a: *LOp, b: *LOp) -> *LInst:
 	i.ctx = at.ctx
 	ret i
 
+# lfunc_allocate gives every virtual register a physical one.
 pub F lfunc_allocate(lf: *LFunc):
 	let p = lf.ir.program
 	let t = clock_ns()
@@ -1144,6 +1162,9 @@ pub F lfunc_allocate(lf: *LFunc):
 			t = clock_ns()
 			ra_drop_dead_marks(lf)
 			t = span_mark(p, "ra.dead_marks", t)
+			if round > 1:
+				ra_keep_loaded(lf, &color)
+				t = span_mark(p, "ra.keep_loaded", t)
 			ra_apply(lf, &color)
 			span_mark(p, "ra.apply", t)
 			ret

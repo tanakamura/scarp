@@ -1,0 +1,252 @@
+unit
+
+# The loads of spilled registers done once for several uses. The allocator gives a spilled register a short-lived one
+# at each use, loaded from its slot. Once every register has its color, a color nothing else has from one of those to the
+# next can keep the value between: the later load goes.
+
+# The most instructions between two uses of a slot that are looked at.
+C RL_REACH: isize = 400
+
+# RlUse is a load or a store of all of a spilled register's slot at the instruction at, through the short-lived register
+# temp; next is the block's next use of the slot, or -1; ends the slot's value here: a write of another kind.
+R RlUse:
+	at: isize
+	temp: isize
+	slot: *IrSlot
+	next: isize
+	store: bool
+	ends: bool
+
+# Reload is the work on a function: for each short-lived register where it is first written and last used in its block and
+# how often it is written; the colors that registers of class 0 and 1 have anywhere (allowed); for a block what each instruction leaves in the colors, a bit each (after). count is, of each
+# color, the registers live at the point rl_colors is at. kept marks a register whose color must stay: one in a chain (it may
+# be loaded from one slot and stored to another).
+R Reload:
+	lf: *LFunc
+	color: *Vec[isize]
+	own: *Arena
+	first: Vec[isize]
+	last: Vec[isize]
+	writes: Vec[isize]
+	kept: Vec[bool]
+	after: Vec[u64]
+	uses: Vec[RlUse]
+	recent: Vec[isize]
+	allowed: [2]u64
+	live: Vec[u64]
+	count: Vec[isize]
+
+# ra_keep_loaded takes out the loads whose value a register can keep. The registers are colored, and the live sets those of the
+# instructions.
+pub F ra_keep_loaded(lf: *LFunc, color: *Vec[isize]):
+	let own = arena_new(MEM_TASK)
+	let int = cvt(isize, sizeof(isize))
+	let w = Reload{lf: lf, color: color, own: own, first: vec_make_zero(own, int, lf.nregs), last: vec_make_zero(own, int, lf.nregs),
+		writes: vec_make_zero(own, int, lf.nregs), kept: vec_make_zero(own, cvt(isize, sizeof(bool)), lf.nregs), after: vec_new(own, cvt(isize, sizeof(u64))), uses: vec_new(own, cvt(isize, sizeof(RlUse))),
+		recent: vec_make_zero(own, int, lf.ir.slots.len), allowed: zero([2]u64), live: bits_new(own, lf.nregs), count: vec_make_zero(own, int, LREG_VIRTUAL)}
+	let r: isize = LREG_VIRTUAL
+	while r < lf.nregs:
+		# A color no register has may be one the function would have to save.
+		if color.data[r] >= 0:
+			let to = &w.allowed[cvt(usize, lf.class.data[r])]
+			*to = *to | cvt(u64, 1) << cvt(u64, color.data[r])
+		r = r + 1
+	let bi: isize = 0
+	while bi < lf.blocks.len:
+		let b = lf.blocks.data[bi]
+		bi = bi + 1
+		rl_find(&w, b)
+		if w.uses.len > 1:
+			rl_colors(&w, b)
+			let i: isize = 0
+			while i < w.uses.len:
+				if w.uses.data[i].temp >= 0:
+					rl_chain(&w, b, i)
+				i = i + 1
+	arena_free(own)
+	ret
+
+# rl_find lists the uses of the slots in b.
+F rl_find(w: *Reload, b: *LBlock):
+	w.uses.len = 0
+	let k: isize = 0
+	while k < b.insts.len:
+		let i = b.insts.data[k]
+		if i.a != null && i.b != null && i.c == null && i.a.k == LO_REG && rl_slot(w, i.b) && rl_temp(w, i.a) && i.op == ra_move_op(w.lf, i.a.r):
+			rl_add(w, RlUse{at: k, temp: i.a.r, slot: i.b.slot, next: -1, store: false, ends: false})
+		elif i.a != null && i.b != null && i.c == null && i.b.k == LO_REG && rl_slot(w, i.a) && rl_temp(w, i.b) && i.op == ra_move_op(w.lf, i.b.r):
+			rl_add(w, RlUse{at: k, temp: i.b.r, slot: i.a.slot, next: -1, store: true, ends: false})
+		else:
+			rl_other(w, i.a, k)
+			if i.insn != null:
+				rl_other(w, i.insn.rm, k)
+		k = k + 1
+	ret
+
+# rl_slot reports that o is all of the slot of a spilled register, as the allocator itself reads and writes it.
+F rl_slot(w: *Reload, o: *LOp) -> bool:
+	ret o.k == LO_MEM && o.slot != null && o.slot.id < w.recent.len && o.index < 0 && o.disp == 0 && o.base == w.lf.machine.frame && flag_get_of(&w.lf.spill_slots, &o.slot)
+
+F rl_temp(w: *Reload, o: *LOp) -> bool:
+	ret o.r >= LREG_VIRTUAL && w.lf.no_spill.data[o.r] && w.color.data[o.r] >= 0
+
+# rl_other notes an operand that may write to a slot otherwise.
+F rl_other(w: *Reload, o: *LOp, at: isize):
+	if o != null && o.k == LO_MEM && o.slot != null && o.slot.id < w.recent.len:
+		rl_add(w, RlUse{at: at, temp: -1, slot: o.slot, next: -1, store: true, ends: true})
+	ret
+
+F rl_add(w: *Reload, use_: RlUse):
+	let n = w.uses.len
+	vec_push(&w.uses, &use_)
+	# recent holds the slot's last use, of whatever block.
+	let before = w.recent.data[use_.slot.id]
+	if before < n && w.uses.data[before].slot == use_.slot && w.uses.data[before].next < 0:
+		w.uses.data[before].next = n
+	w.recent.data[use_.slot.id] = n
+	ret
+
+# rl_colors finds what each instruction of b leaves in the colors, and the range of each short-lived register.
+F rl_colors(w: *Reload, b: *LBlock):
+	let lf = w.lf
+	let n: isize = 0
+	while n < w.count.len:
+		w.count.data[n] = 0
+		n = n + 1
+	let mask: u64 = 0
+	let live = &w.live
+	bits_copy(live, &b.live_out)
+	let word: isize = 0
+	while word < live.len:
+		let bits = live.data[word]
+		let r = word * 64
+		while bits != 0:
+			if bits & 1 != 0:
+				mask = rl_count(w, mask, r, 1)
+			bits = bits >> 1
+			r = r + 1
+		word = word + 1
+	w.after.len = 0
+	let none: u64 = 0
+	let k: isize = 0
+	while k < b.insts.len:
+		vec_push(&w.after, &none)
+		k = k + 1
+	let defs: Vec[isize] = vec_new(w.own, cvt(isize, sizeof(isize)))
+	let uses: Vec[isize] = vec_new(w.own, cvt(isize, sizeof(isize)))
+	k = b.insts.len - 1
+	while k >= 0:
+		lir_effects(lf, b.insts.data[k], &defs, &uses)
+		let all = mask
+		let d: isize = 0
+		while d < defs.len:
+			let r = defs.data[d]
+			d = d + 1
+			let c = rl_color(w, r)
+			if c >= 0:
+				all = all | cvt(u64, 1) << cvt(u64, c)
+			if inline bits_has(live, r):
+				inline bits_clear(live, r)
+				mask = rl_count(w, mask, r, -1)
+			w.writes.data[r] = w.writes.data[r] + 1
+			w.first.data[r] = k
+			if w.last.data[r] < k:
+				w.last.data[r] = k
+		w.after.data[k] = all
+		let u: isize = 0
+		while u < uses.len:
+			let r = uses.data[u]
+			u = u + 1
+			if w.last.data[r] < k:
+				w.last.data[r] = k
+			if !inline bits_has(live, r):
+				inline bits_set(live, r)
+				mask = rl_count(w, mask, r, 1)
+		k = k - 1
+	ret
+
+F rl_color(w: *Reload, r: isize) -> isize:
+	if r < LREG_VIRTUAL:
+		ret r
+	ret w.color.data[r]
+
+# rl_count adds by to the live registers of the color of r, and gives the colors that have one.
+F rl_count(w: *Reload, mask: u64, r: isize, by: isize) -> u64:
+	let c = rl_color(w, r)
+	if c < 0:
+		ret mask
+	let n = w.count.data[c] + by
+	w.count.data[c] = n
+	if n > 0:
+		ret mask | cvt(u64, 1) << cvt(u64, c)
+	ret mask & ~(cvt(u64, 1) << cvt(u64, c))
+
+# rl_taken is the colors that others than the register temp have after an instruction from from up to, not including, to.
+F rl_taken(w: *Reload, from: isize, to: isize, temp: isize) -> u64:
+	let taken: u64 = 0
+	let k = from
+	while k < to:
+		taken = taken | w.after.data[k]
+		k = k + 1
+	if temp >= 0:
+		taken = taken & ~(cvt(u64, 1) << cvt(u64, w.color.data[temp]))
+	ret taken
+
+# rl_chain keeps the value of the slot use i loads or stores in one register for as many of the loads after it as it can.
+F rl_chain(w: *Reload, b: *LBlock, i: isize):
+	let head = w.uses.data[i]
+	let t = head.temp
+	let from = head.at
+	if head.store:
+		from = w.first.data[t]
+		if w.last.data[t] > head.at && w.writes.data[t] != 1:
+			# It may be written again.
+			ret
+	elif w.writes.data[t] != 1:
+		ret
+	let to = w.last.data[t]
+	let free = w.allowed[cvt(usize, w.lf.class.data[t])] & ~rl_taken(w, from, to, t)
+	if w.lf.size.data[t] > 8:
+		free = free & ~w.lf.machine.half
+	if w.kept.data[t]:
+		free = free & (cvt(u64, 1) << cvt(u64, w.color.data[t]))
+	let last = i
+	let n = head.next
+	while n >= 0 && free != 0:
+		let next = w.uses.data[n]
+		if next.store || w.kept.data[next.temp] || w.writes.data[next.temp] != 1 || next.at - to > RL_REACH:
+			break
+		let end = w.last.data[next.temp]
+		let left = free & ~rl_taken(w, to, next.at, -1) & ~rl_taken(w, next.at, end, next.temp)
+		if left == 0:
+			break
+		free = left
+		to = inline imax(to, end)
+		last = n
+		n = next.next
+	if last == i:
+		ret
+	# The color the first one has, when it may stay.
+	let c = w.color.data[t]
+	if (free >> cvt(u64, c)) & 1 == 0:
+		c = 0
+		while (free >> cvt(u64, c)) & 1 == 0:
+			c = c + 1
+	w.color.data[t] = c
+	w.kept.data[t] = true
+	n = i
+	while n != last:
+		n = w.uses.data[n].next
+		let use_ = &w.uses.data[n]
+		w.color.data[use_.temp] = c
+		w.kept.data[use_.temp] = true
+		# A copy of a register to itself, which ra_apply drops.
+		b.insts.data[use_.at].b = lreg(w.lf.arena, t, w.lf.size.data[t])
+		b.insts.data[use_.at].move = true
+		# It starts no chain of its own.
+		use_.temp = -1
+	let k = from
+	while k < to:
+		w.after.data[k] = w.after.data[k] | cvt(u64, 1) << cvt(u64, c)
+		k = k + 1
+	ret

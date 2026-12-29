@@ -268,6 +268,9 @@ pub F iv_loop(il: *IvLoop) -> bool:
 		if next.op == IR_ADD && inline ir_arg(next, 0) == phi && inline ir_arg(next, 1).op == IR_CONST:
 			step = inline ir_arg(next, 1).aux
 			ok = true
+		if next.op == IR_SUB && inline ir_arg(next, 0) == phi && inline ir_arg(next, 1).op == IR_CONST:
+			step = -inline ir_arg(next, 1).aux
+			ok = true
 		if next.op == IR_OFF_PTR && inline ir_arg(next, 0) == phi:
 			step = next.aux
 			ok = true
@@ -375,6 +378,7 @@ pub F iv_reduce(f: *IrFunc, l: *Loop, w: *IvWork) -> bool:
 		let x = iv_index(&il, a.iv)
 		let init = il.inits.data[x]
 		let step = il.steps.data[x]
+		let bits = iv_index_scale(f, a, v)
 		# The start: the terms, init * scale and c0, in the preheader.
 		let acc: *IrValue = null
 		let t: isize = 0
@@ -386,6 +390,11 @@ pub F iv_reduce(f: *IrFunc, l: *Loop, w: *IvWork) -> bool:
 				acc = iv_sum(f, pre, v, acc, term)
 			elif coef != 0:
 				acc = iv_sum(f, pre, v, acc, iv_emit2(f, pre, v, IR_MUL, IK_U64, term, iv_const(f, v, cvt(u64, coef))))
+		if bits >= 0:
+			iv_indexed(f, v, acc, a, bits)
+			let none: *IrValue = null
+			vec_push(&made, &none)
+			continue
 		acc = iv_sum(f, pre, v, acc, iv_emit2(f, pre, v, IR_MUL, IK_U64, init, iv_const(f, v, cvt(u64, a.scale))))
 		if a.c0 != 0:
 			acc = iv_sum(f, pre, v, acc, iv_const(f, v, cvt(u64, a.c0)))
@@ -400,6 +409,40 @@ pub F iv_reduce(f: *IrFunc, l: *Loop, w: *IvWork) -> bool:
 	iv_work_grow(f, w)
 	iv_count_loop(&il, 1)
 	ret true
+
+# iv_index_scale is the shift of the induction variable of the address v, of the form a, that a memory operand can make
+# beside what does not change (Target.index_scales), or -1: then the address needs no variable of its own.
+F iv_index_scale(f: *IrFunc, a: *Form, v: *IrValue) -> isize:
+	if !f.target.index_scales || v.kind != IK_PTR || a.terms.len == 0 || !ir_fits32(a.c0):
+		ret -1
+	let bits: isize = 0
+	while bits < 4:
+		if a.scale == cvt(i64, 1) << cvt(u64, bits):
+			ret bits
+		bits = bits + 1
+	ret -1
+
+# iv_indexed makes the address v of the form a the sum of base, its terms made before the loop, its induction variable
+# shifted left by bits, and its constant.
+F iv_indexed(f: *IrFunc, v: *IrValue, base: *IrValue, a: *Form, bits: isize):
+	let b = v.block
+	let old = b.values
+	b.values = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	let i: isize = 0
+	while i < old.len:
+		let w = old.data[i]
+		i = i + 1
+		if w == v:
+			let index = a.iv
+			if bits > 0:
+				index = iv_emit2(f, b, v, IR_SHL, IK_U64, index, iv_const(f, v, cvt(u64, bits)))
+			let sum = iv_emit2(f, b, v, IR_ADD, IK_PTR, base, index)
+			opt_copy(v, sum)
+			if a.c0 != 0:
+				v.op = IR_OFF_PTR
+				v.aux = a.c0
+		vec_push(&b.values, &w)
+	ret
 
 # iv_used_inside counts a use of x inside the loop.
 pub F iv_used_inside(il: *IvLoop, x: *IrValue):

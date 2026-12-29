@@ -93,7 +93,8 @@ pub F ae_const(e: *A64Emitter, d: isize, v: u64):
 		ae_word(e, a64_move_wide(opc, d, 0, 0))
 	ret
 
-# ae_add is d = n + imm; either may be sp. A large imm goes through x17.
+# ae_add is d = n + imm; either may be sp. A large imm goes through d where it is neither, else through x16, which n is
+# not then.
 pub F ae_add(e: *A64Emitter, d: isize, n: isize, imm: i64):
 	if imm == 0 && d == n:
 		ret
@@ -112,8 +113,11 @@ pub F ae_add(e: *A64Emitter, d: isize, n: isize, imm: i64):
 		ae_word(e, a64_arith_imm(0, 8, d, n, high, 0))
 		ae_word(e, a64_arith_imm(0, 8, d, d, low, 0))
 		ret
-	ae_const(e, A64_TEMP2, cvt(u64, imm))
-	ae_word(e, a64_add_stack(d, n, A64_TEMP2, 0))
+	let t = d
+	if d == n || d == A64_SP:
+		t = A64_TEMP
+	ae_const(e, t, cvt(u64, imm))
+	ae_word(e, a64_add_stack(d, n, t, 0))
 	ret
 
 pub F ae_scale(o: *LOp) -> isize:
@@ -147,6 +151,11 @@ pub F ae_address(e: *A64Emitter, d: isize, o: *LOp):
 			ret
 		ae_add(e, d, o.base, disp)
 		ret
+	if d == A64_TEMP && disp != 0:
+		# The sum of the first two leaves no register for a large third.
+		ae_add(e, d, o.base, disp)
+		ae_word(e, a64_add_stack(d, d, o.index, ae_scale(o)))
+		ret
 	ae_word(e, a64_add_stack(d, o.base, o.index, ae_scale(o)))
 	ae_add(e, d, d, disp)
 	ret
@@ -178,6 +187,11 @@ pub F ae_memory(e: *A64Emitter, opc: u64, o: *LOp, t: isize, single: bool):
 				scaled = 4096
 			ae_word(e, a64_memory(A64_INDEXED, opc, w, t, base) | (cvt(u64, o.index) << 16) | scaled)
 			ret
+		if disp >= 16777216 || disp <= -16777216:
+			# No register would be left for it after the sum.
+			ae_add(e, A64_TEMP, base, disp)
+			base = A64_TEMP
+			disp = 0
 		ae_word(e, a64_add_stack(A64_TEMP, base, o.index, shift))
 		base = A64_TEMP
 	if !single && w == 8 && ae_pair(e, opc, t, base, disp):
@@ -367,13 +381,14 @@ pub F ae_float_const(e: *A64Emitter, d: isize, w: isize, bits: u64):
 	ret
 
 # ae_convert makes a conversion to a float, in the rounding mode c when it is given: the control register holds it, in
-# bits 22 and 23, for that instruction.
+# bits 22 and 23, for that instruction, and v30 what it held.
 pub F ae_convert(e: *A64Emitter, i: *LInst):
 	if i.c != null:
 		let codes = []u64{0, 0, 3, 2, 1}
-		# mrs x17, fpcr
-		ae_word(e, 3577431057)
-		ae_word(e, a64_logic_imm(0, 8, A64_TEMP, A64_TEMP2, a64_logic_field(18446744073696968703, 8)))
+		# mrs x16, fpcr; fmov d30, x16
+		ae_word(e, 3577431056)
+		ae_word(e, a64_fields(2657550336, A64_VTEMP, A64_TEMP, 0))
+		ae_word(e, a64_logic_imm(0, 8, A64_TEMP, A64_TEMP, a64_logic_field(18446744073696968703, 8)))
 		let code = codes[cvt(usize, i.c.imm)]
 		if code != 0:
 			ae_word(e, a64_logic_imm(1, 8, A64_TEMP, A64_TEMP, a64_logic_field(code << 22, 8)))
@@ -390,8 +405,9 @@ pub F ae_convert(e: *A64Emitter, i: *LInst):
 			word = word | 65536
 	ae_word(e, word)
 	if i.c != null:
-		# msr fpcr, x17
-		ae_word(e, 3575333905)
+		# fmov x16, d30; msr fpcr, x16
+		ae_word(e, a64_fields(2657484800, A64_TEMP, A64_VTEMP, 0))
+		ae_word(e, 3575333904)
 	ret
 
 # ae_inst emits one instruction that is no jump.
@@ -443,7 +459,13 @@ pub F ae_inst(e: *A64Emitter, i: *LInst):
 		let other: isize = 31
 		if i.d.k == LO_REG:
 			other = i.d.r
-		ae_word(e, a64_three(cvt(u64, op - A_MADD), a.w, a.r, b.r, c.r, other))
+		let word = a64_three(cvt(u64, op - A_MADD), a.w, a.r, b.r, c.r, other)
+		if a.w == 8 && b.w == 4:
+			# umaddl and umsubl, or, of a second factor of 8 bytes, smaddl and smsubl.
+			word = word | 2097152
+			if c.w == 4:
+				word = word | 8388608
+		ae_word(e, word)
 	elif op == A_SXT:
 		ae_word(e, a64_bitfield(1, 8, a.r, b.r, 0, b.w * 8 - 1))
 	elif op == A_UXT:
@@ -565,7 +587,7 @@ pub F ae_note(used: *u64, o: *LOp) -> bool:
 	elif o.k != LO_REG:
 		ret false
 	while k < 2:
-		if r >= 19 && r <= 28:
+		if r >= 19 && r <= 30 || r >= A64_V0 + 8 && r < A64_V0 + 16:
 			*used = *used | (cvt(u64, 1) << cvt(u64, r))
 		if o.k != LO_MEM:
 			ret false
@@ -595,8 +617,19 @@ pub F ae_layout(e: *A64Emitter):
 			ae_note(&used, i.c)
 			ae_note(&used, i.d)
 			e.frame = e.frame || a || bb || i.op == A_BL
+	# The frame keeps x30.
+	e.frame = e.frame || (used >> cvt(u64, A64_LR)) & 1 != 0
 	let r: isize = 19
 	while r <= 28:
+		if (used >> cvt(u64, r)) & 1 != 0:
+			inline vec_push_isize(&e.saved, r)
+			e.frame = true
+		r = r + 1
+	if e.saved.len % 2 != 0:
+		# A pair is of one class.
+		inline vec_push_isize(&e.saved, 31)
+	r = A64_V0 + 8
+	while r < A64_V0 + 16:
 		if (used >> cvt(u64, r)) & 1 != 0:
 			inline vec_push_isize(&e.saved, r)
 			e.frame = true
@@ -644,8 +677,7 @@ pub F ae_prologue(e: *A64Emitter):
 	if aligned <= 16:
 		ae_add(e, A64_SP, A64_SP, cvt(i64, 0 - e.rest))
 		ret
-	ae_word(e, a64_arith_imm(0, 8, A64_TEMP, A64_SP, 0, 0))
-	ae_add(e, A64_TEMP, A64_TEMP, cvt(i64, 0 - e.rest))
+	ae_add(e, A64_TEMP, A64_SP, cvt(i64, 0 - e.rest))
 	ae_word(e, a64_logic_imm(0, 8, A64_SP, A64_TEMP, a64_logic_field(cvt(u64, 0 - aligned), 8)))
 	ret
 

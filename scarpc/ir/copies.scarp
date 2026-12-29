@@ -1,0 +1,172 @@
+unit
+
+# Copies of memory in wider pieces: two loads of 8 bytes side by side that are only stored, side by side too, become one
+# load and one store of 16 (Target.wide_copies). Not where the bytes may just have been written in halves: a load that takes
+# its bytes from two stores waits for both to reach the cache. So it is done for the elements of an array, which were
+# written a while ago as a rule, and not for one record, which may be an argument made just before.
+
+# CopyHalf is a store of 8 bytes that a load of the block made and nothing else uses, at the index at; loaded and stored
+# are their places.
+R CopyHalf:
+	load: *IrValue
+	store: *IrValue
+	at: isize
+	loaded: MemPlace
+	stored: MemPlace
+
+pub F opt_wide_copies(f: *IrFunc):
+	let uses: Vec[isize] = vec_make_zero(f.arena, cvt(isize, sizeof(isize)), f.next_id)
+	let k: isize = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		let i: isize = 0
+		while i < b.values.len:
+			let v = b.values.data[i]
+			i = i + 1
+			let a: isize = 0
+			while a < v.args.len:
+				let n = &uses.data[ssa_resolve(inline ir_arg(v, a)).id]
+				*n = *n + 1
+				a = a + 1
+		if b.control != null:
+			let n = &uses.data[ssa_resolve(b.control).id]
+			*n = *n + 1
+		i = 0
+		while i < b.rets.len:
+			let n = &uses.data[ssa_resolve(b.rets.data[i]).id]
+			*n = *n + 1
+			i = i + 1
+	# The origins of what the function writes in small pieces, but for the copies themselves.
+	let written: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	k = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		let i: isize = 0
+		while i < b.values.len:
+			let v = b.values.data[i]
+			i = i + 1
+			if v.op == IR_STORE && v.aux2 <= 8 && ssa_resolve(inline ir_arg(v, 1)).op != IR_LOAD:
+				let place = mem_place(null, inline ir_arg(v, 0), v.aux, v.aux2)
+				if written.len == 0 || written.data[written.len - 1] != place.origin:
+					vec_push(&written, &place.origin)
+	k = 0
+	while k < f.blocks.len:
+		cp_block(f, f.blocks.data[k], &uses, &written)
+		k = k + 1
+	ret
+
+# cp_settled reports that place is in an array, of which the function writes nothing in small pieces.
+F cp_settled(place: *MemPlace, written: *Vec[*IrValue]) -> bool:
+	let origin = place.origin
+	if origin.op == IR_SLOT_ADDR || (place.index == null && origin.op != IR_PHI):
+		ret false
+	let i: isize = 0
+	while i < written.len:
+		if mem_same_origin(written.data[i], origin):
+			ret false
+		i = i + 1
+	ret true
+
+F cp_block(f: *IrFunc, b: *IrBlock, uses: *Vec[isize], written: *Vec[*IrValue]):
+	let last = zero(CopyHalf)
+	let i: isize = 0
+	while i < b.values.len:
+		let v = b.values.data[i]
+		if v.op == IR_STORE:
+			let half = zero(CopyHalf)
+			let x = ssa_resolve(inline ir_arg(v, 1))
+			if v.aux2 == 8 && x.op == IR_LOAD && x.block == b && ik_width(x.kind) == 8 && uses.data[x.id] == 1:
+				half = CopyHalf{load: x, store: v, at: i, loaded: mem_place(null, inline ir_arg(x, 0), x.aux, 8), stored: mem_place(null, inline ir_arg(v, 0), v.aux, 8)}
+				if last.load != null && cp_next(&last.loaded, &half.loaded) && cp_next(&last.stored, &half.stored) && cp_together(b, &last, &half) && cp_settled(&half.loaded, written):
+					cp_join(f, b, &last, &half)
+					half = zero(CopyHalf)
+			last = half
+		elif cp_touches(v) && v.op != IR_LOAD:
+			last = zero(CopyHalf)
+		elif v.op == IR_LOAD && last.load != null:
+			let place = mem_place(null, inline ir_arg(v, 0), v.aux, ik_width(v.kind))
+			if !mem_apart(&place, &last.stored):
+				last = zero(CopyHalf)
+		i = i + 1
+	ret
+
+# cp_touches reports an operation that may read or write memory.
+F cp_touches(v: *IrValue) -> bool:
+	let op = v.op
+	ret (op == IR_LOAD || op == IR_STORE || op == IR_CALL || op == IR_CALL_RESULT || op == IR_MEMCPY || op == IR_MEMZERO || op == IR_FENCE || op == IR_FCONV ||
+			op == IR_MMIO_READ || op == IR_MMIO_WRITE || op == IR_INSN || op == IR_TRAP_IF || op == IR_TRAP)
+
+# cp_next reports that the place y begins where x ends.
+F cp_next(x: *MemPlace, y: *MemPlace) -> bool:
+	ret y.from == x.to && mem_same_origin(x.origin, y.origin) && mem_same_index(x.index, y.index)
+
+# cp_together reports that nothing between the two loads writes what the later one reads.
+F cp_together(b: *IrBlock, x: *CopyHalf, y: *CopyHalf) -> bool:
+	let later: *MemPlace = null
+	let i = y.at - 1
+	while i >= 0:
+		let v = b.values.data[i]
+		i = i - 1
+		if later == null:
+			if v == x.load:
+				later = &x.loaded
+			elif v == y.load:
+				later = &y.loaded
+			continue
+		if v == x.load || v == y.load:
+			ret true
+		if v.op == IR_STORE:
+			let place = mem_place(null, inline ir_arg(v, 0), v.aux, v.aux2)
+			if !mem_apart(&place, later):
+				ret false
+		elif cp_touches(v) && v.op != IR_LOAD:
+			ret false
+	ret false
+
+# cp_join makes the first of the two loads, and the second store, those of all 16 bytes.
+F cp_join(f: *IrFunc, b: *IrBlock, x: *CopyHalf, y: *CopyHalf):
+	let i: isize = 0
+	while b.values.data[i] != x.load && b.values.data[i] != y.load:
+		i = i + 1
+	let first = b.values.data[i]
+	if first == y.load && !cp_reaches(b, x.load, i):
+		# The address of the lower half is not there yet.
+		ret
+	first.args.data[0] = x.load.args.data[0]
+	first.aux = x.load.aux
+	first.kind = ig_piece_kind(16)
+	first.results.len = 0
+	y.store.args.data[0] = x.store.args.data[0]
+	y.store.args.data[1] = first
+	y.store.aux = x.store.aux
+	y.store.aux2 = 16
+	cp_drop(x.store)
+	if first == x.load:
+		cp_drop(y.load)
+	else:
+		cp_drop(x.load)
+	ret
+
+# cp_reaches reports that the address load reads from is made before the index at of its block.
+F cp_reaches(b: *IrBlock, load: *IrValue, at: isize) -> bool:
+	let address = inline ir_arg(load, 0)
+	if address.block != b || opt_location(address):
+		ret true
+	let i: isize = 0
+	while i < at:
+		if b.values.data[i] == address:
+			ret true
+		i = i + 1
+	ret false
+
+# cp_drop makes v nothing, a constant no one uses.
+F cp_drop(v: *IrValue):
+	v.op = IR_CONST
+	v.kind = IK_U64
+	v.aux = 0
+	v.aux2 = 0
+	v.args.len = 0
+	v.results.len = 0
+	ret

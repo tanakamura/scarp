@@ -17,6 +17,7 @@ pub C LREG_VIRTUAL: isize = 64
 pub R LirMachine:
 	frame: isize
 	reserved: u64
+	half: u64
 	gp: Vec[isize]
 	fp: Vec[isize]
 	move: isize

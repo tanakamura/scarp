@@ -71,11 +71,11 @@ def measure(options, work, programs):
     """What each program prints, one program after the other on one processor."""
     mask = f'{1 << options.cpu:x}'
     if not options.ssh:
-        return {key: run('taskset', mask, path, options.turns).decode() for key, path in programs.items()}
+        return {key: run('taskset', mask, path, options.turns, *options.only).decode() for key, path in programs.items()}
     names = {path.name: key for key, path in programs.items()}
     packed = run('tar', 'cf', '-', '-C', work, *names)
     script = (f'd=$(mktemp -d) && cd "$d" && tar xf - && chmod 700 b.* && for b in {" ".join(names)}; do echo "= $b"; '
-              f'taskset {mask} ./$b {options.turns} || echo failed; done; cd /; rm -rf "$d"')
+              f'taskset {mask} ./$b {options.turns} {" ".join(options.only)} || echo failed; done; cd /; rm -rf "$d"')
     parts = run('ssh', '-T', '-o', 'BatchMode=yes', options.ssh, script, data=packed, timeout=900).decode().split('= ')[1:]
     return {names[part.split('\n', 1)[0]]: part.split('\n', 1)[1] for part in parts}
 
@@ -88,7 +88,7 @@ def main():
     parser.add_argument('--cpu', type=int, default=4)
     parser.add_argument('--turns', type=int, default=5)
     parser.add_argument('--layouts', type=int, default=3)
-    parser.add_argument('--only', help='the kernels to show')
+    parser.add_argument('--only', type=lambda names: names.split(','), default=[], help='the kernels to run')
     parser.add_argument('--ssh')
     options = parser.parse_args()
     if options.ssh and not options.ndk:
@@ -109,8 +109,6 @@ def main():
     print(f'{"":10}{"ms":>9}' + ''.join(f'{other:>8}' for other in others))
     logs = {other: [] for other in others}
     for kernel, by in times.items():
-        if options.only and kernel not in options.only.split(','):
-            continue
         middle = {version: statistics.median(values) for version, values in by.items()}
         ratios = [middle['scarp'] / middle[other] for other in others]
         for other, ratio in zip(others, ratios):

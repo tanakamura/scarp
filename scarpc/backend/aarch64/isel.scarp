@@ -617,12 +617,36 @@ pub F a64_binary(s: *ISel, v: *IrValue):
 			code = A_SUB
 		right = a64_arith_operand(s, y, w)
 	right.w = w
+	if w == 8 && (code == A_MADD || code == A_MSUB):
+		let product = v
+		if op != IR_MUL:
+			product = y
+		a64_factors(ssa_resolve(inline ir_arg(product, 0)), ssa_resolve(inline ir_arg(product, 1)), left, right)
 	let d = isel_def(s, v)
 	let i = a64_emit(s, code, lreg(ar, d, w), left, right)
 	i.d = added
 	if v.kind != IK_U32:
 		a64_canon(s, d, v.kind)
 	ret
+
+# a64_factors narrows the factors left and right of an 8-byte product to their low halves where those tell x and y:
+# umaddl (both of 4 bytes) and smaddl (the first alone) are quicker than madd.
+F a64_factors(x: *IrValue, y: *IrValue, left: *LOp, right: *LOp):
+	if opt_upper(x, 0) <= 4294967295 && opt_upper(y, 0) <= 4294967295:
+		left.w = 4
+		right.w = 4
+	elif a64_low_signed(x) && a64_low_signed(y):
+		left.w = 4
+	ret
+
+# a64_low_signed reports a value that is its low half widened with the sign.
+F a64_low_signed(x0: *IrValue) -> bool:
+	let x = x0
+	while x.op == IR_EXT && ik_width(x.kind) == 8 && !ik_float(inline ir_arg(x, 0).kind):
+		x = ssa_resolve(inline ir_arg(x, 0))
+	if opt_const(x):
+		ret x.aux >= -2147483648 && x.aux <= 2147483647
+	ret x.kind == IK_I32 || x.kind == IK_I16 || x.kind == IK_I8 || opt_upper(x, 0) <= 2147483647
 
 # a64_convert makes a conversion with a float side. To an integer, the operand is rounded to an integer first, still a
 # float: all of the bounds of the integer kinds are floats, so the comparisons with them are exact, and a NaN fails
@@ -706,6 +730,10 @@ pub F a64_call(s: *ISel, v: *IrValue):
 	while call.twice && k <= 28:
 		# A later return restores the callee-saved registers as the call saw them, whatever was kept in them since:
 		# what lives across the call lives in the frame (SPEC-attribute-returns-twice).
+		inline vec_push_isize(&lc.defs, k)
+		k = k + 1
+	k = A64_V0 + 8
+	while call.twice && k < A64_V0 + 16:
 		inline vec_push_isize(&lc.defs, k)
 		k = k + 1
 	let floats = a64_lost(ar, 1)

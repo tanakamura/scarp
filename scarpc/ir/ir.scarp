@@ -125,6 +125,7 @@ pub C IR_BITCAST: isize = 34
 pub C IR_ITOF: isize = 35
 pub C IR_FTOI: isize = 36
 pub C IR_F2F: isize = 37
+# IR_MUL has aux 1 when it scales an index: the place it leads to is in memory, so the product did not wrap.
 # IR_MULHU and IR_MULHS are the high 64 bits of the 128-bit product of args[0] and args[1], unsigned or signed (a
 # division by a constant, opt_divide).
 pub C IR_MULHU: isize = 38

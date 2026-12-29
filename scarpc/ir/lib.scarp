@@ -14,6 +14,8 @@ source select
 source narrow
 source ivopt
 source carry
+source copies
+source divide
 
 use super::base::Arena
 use super::base::Str

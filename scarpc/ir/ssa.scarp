@@ -70,6 +70,10 @@ pub F ssa_optimize(f: *IrFunc):
 		opt_simplify(f)
 	if f.target.selects && opt_select(f):
 		opt_simplify(f)
+	if f.target.wide_copies:
+		opt_wide_copies(f)
+	if f.target.short_divide:
+		opt_short_divide(f)
 	ssa_dce(f)
 	opt_merge(f)
 	if f.target.wide_images:

@@ -248,6 +248,7 @@ use super::super::ir::abi_location_new
 use super::super::ir::abi_piece
 use super::super::ir::abi_plan_new
 use super::super::ir::copy_width
+use super::super::ir::div_short
 use super::super::ir::ik_float
 use super::super::ir::ik_signed
 use super::super::ir::ik_width

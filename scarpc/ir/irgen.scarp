@@ -568,6 +568,7 @@ pub F ig_element(g: *IrGen, data: *IrValue, index: *IrValue, k: isize, size: isi
 	if g.f.target.leaf_copies && at.op == IR_CONST:
 		ret ig_off(g, data, cvt(isize, at.aux) * size)
 	let scaled = ig_op2(g, IR_MUL, g.f.word, at, ig_const(g, g.f.word, cvt(u64, size)))
+	scaled.aux = 1
 	ret ig_op2(g, IR_ADD, g.f.pointer, data, scaled)
 
 pub F ig_expr(g: *IrGen, n: *Node) -> *IrValue:

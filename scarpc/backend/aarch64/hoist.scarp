@@ -24,10 +24,11 @@ pub R A64Shared:
 	cost: isize
 	reg: isize
 
-# How many registers a loop may fill, of the 26 and the 22 there are; and of those that survive a call.
+# How many registers a loop may fill, of the 28 and the 30 there are; and of the 10 and the 8 that survive a call.
 pub C A64_HOIST_GP: isize = 22
-pub C A64_HOIST_FP: isize = 18
+pub C A64_HOIST_FP: isize = 26
 pub C A64_HOIST_KEPT: isize = 7
+pub C A64_HOIST_KEPT_FP: isize = 5
 
 # a64_const_cost is the number of instructions ae_const makes.
 pub F a64_const_cost(v: u64) -> isize:
@@ -204,7 +205,7 @@ pub F a64_hoist_loop(h: *A64Hoist, l: *LLoop):
 	let fp_most = A64_HOIST_FP
 	if calls:
 		gp_most = A64_HOIST_KEPT
-		fp_most = 0
+		fp_most = A64_HOIST_KEPT_FP
 	if gp >= gp_most && fp >= fp_most:
 		ret
 	let shared: Vec[A64Shared] = vec_new(lf.arena, cvt(isize, sizeof(A64Shared)))

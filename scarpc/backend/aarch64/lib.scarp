@@ -70,7 +70,9 @@ use super::super::ir::CC_GE
 use super::super::ir::CC_LT
 use super::super::ir::CC_NE
 use super::super::ir::IK_BOOL
+use super::super::ir::IK_I16
 use super::super::ir::IK_I32
+use super::super::ir::IK_I8
 use super::super::ir::IK_PTR
 use super::super::ir::IK_U32
 use super::super::ir::IK_U64
@@ -142,8 +144,11 @@ use super::super::ir::ik_xmm
 use super::super::ir::ir_arg
 use super::super::ir::ir_fits32
 use super::super::ir::ir_type_kind
+use super::super::ir::opt_const
 use super::super::ir::opt_ext_same
 use super::super::ir::opt_same_operand
+use super::super::ir::opt_upper
+use super::super::ir::ssa_resolve
 use super::super::link::CodeFragment
 use super::super::link::DataItem
 use super::super::link::OwnCode

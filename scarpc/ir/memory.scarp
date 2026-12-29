@@ -202,9 +202,50 @@ pub F mem_apart(x: *MemPlace, y: *MemPlace) -> bool:
 		ret y.origin.op == IR_SLOT_ADDR && (x.origin.op == IR_SYM_ADDR || mem_private(y.origin))
 	if (x.index == null && y.index == null) || x.index == y.index:
 		ret x.to <= y.from || y.to <= x.from
+	let step = mem_gcd(mem_stride(x.index, 0), mem_stride(y.index, 0))
+	if step > 0:
+		# Elements of one array, at one size apart: their fields are apart when they are in one element.
+		let gap = (y.from - x.from) % step
+		if gap < 0:
+			gap = gap + step
+		if gap >= x.to - x.from && step - gap >= y.to - y.from:
+			ret true
 	let end_x = mem_end(x)
 	let end_y = mem_end(y)
 	ret (end_x != MEM_NO_END && end_x <= y.from) || (end_y != MEM_NO_END && end_y <= x.from)
+
+# The largest size of an element mem_stride looks at: a greater factor is no size.
+pub C MEM_STRIDE: i64 = 1048576
+
+# mem_stride is a number the index x (null: none, 0) is a multiple of: 1 when nothing tells.
+pub F mem_stride(x0: *IrValue, depth: isize) -> i64:
+	if x0 == null:
+		ret 0
+	let x = ssa_resolve(x0)
+	if depth > 4 || x.args.len != 2:
+		ret 1
+	let y = ssa_resolve(inline ir_arg(x, 1))
+	if x.op == IR_ADD || x.op == IR_SUB:
+		ret mem_gcd(mem_stride(inline ir_arg(x, 0), depth + 1), mem_stride(y, depth + 1))
+	if !opt_const(y) || y.aux <= 0:
+		ret 1
+	if x.op == IR_MUL && y.aux <= MEM_STRIDE:
+		if x.aux == 1:
+			ret y.aux
+		# A product that may have wrapped is a multiple of the powers of two only.
+		ret y.aux & (0 - y.aux)
+	if x.op == IR_SHL && y.aux <= 20:
+		ret cvt(i64, cvt(u64, 1) << cvt(u64, y.aux))
+	ret 1
+
+pub F mem_gcd(x0: i64, y0: i64) -> i64:
+	let x = x0
+	let y = y0
+	while y != 0:
+		let r = x % y
+		x = y
+		y = r
+	ret x
 
 pub C MEM_NO_END: i64 = 9223372036854775807
 

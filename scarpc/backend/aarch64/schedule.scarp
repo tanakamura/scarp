@@ -45,6 +45,8 @@ pub F a64_latency(i: *LInst) -> isize:
 	if op == A_LDR || op == A_LDRS:
 		ret 3
 	if op == A_MADD || op == A_MSUB:
+		if i.b.w == 8:
+			ret 4
 		ret 3
 	if op == A_SMULH || op == A_UMULH:
 		ret 4

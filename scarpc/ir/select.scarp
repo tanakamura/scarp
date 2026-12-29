@@ -25,9 +25,27 @@ pub F opt_select(f: *IrFunc) -> bool:
 			opt_merge(f)
 	ret changed
 
-# sel_side reports that t, a side of block a's branch, is a block of its own that only goes on to another.
+# sel_side reports that t, a side of block a's branch, is a block that only goes on to another: one of its own, or an
+# empty one others go through too.
 F sel_side(a: *IrBlock, t: *IrBlock) -> bool:
-	ret t != a && t.kind == BK_PLAIN && t.preds.len == 1 && t.succs.len == 1
+	if t == a || t.kind != BK_PLAIN || t.succs.len != 1 || t.succs.data[0] == t:
+		ret false
+	let i: isize = 0
+	while t.preds.len > 1 && i < t.values.len:
+		if (t.values.data[i]).op != IR_COPY || (t.values.data[i]).results.len != 0:
+			ret false
+		i = i + 1
+	ret true
+
+# sel_leave takes the way from a through the side s to join away.
+F sel_leave(a: *IrBlock, s: *IrBlock, join: *IrBlock):
+	if s == join:
+		ssa_remove_pred(join, a)
+	elif s.preds.len == 1:
+		ssa_remove_pred(join, s)
+	else:
+		ssa_remove_pred(s, a)
+	ret
 
 # sel_branch replaces the branch that ends a: with sides that join in one block, one of which may be that block itself.
 F sel_branch(f: *IrFunc, a: *IrBlock) -> bool:
@@ -68,9 +86,9 @@ F sel_branch(f: *IrFunc, a: *IrBlock) -> bool:
 			cost = cost + 1
 	if cost > SEL_COST || sel_chases(f, join, at_t, at_e, c):
 		ret false
-	if t != join:
+	if t != join && t.preds.len == 1:
 		sel_take(a, t)
-	if e != join:
+	if e != join && e.preds.len == 1:
 		sel_take(a, e)
 	# What each phi gets from a, in the place of what came from the two sides.
 	let made: Vec[*IrValue] = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
@@ -81,8 +99,8 @@ F sel_branch(f: *IrFunc, a: *IrBlock) -> bool:
 		if phi.op == IR_PHI:
 			let v = sel_value(f, a, phi.kind, c, ssa_resolve(inline ir_arg(phi, at_t)), ssa_resolve(inline ir_arg(phi, at_e)))
 			vec_push(&made, &v)
-	ssa_remove_pred(join, from_t)
-	ssa_remove_pred(join, from_e)
+	sel_leave(a, t, join)
+	sel_leave(a, e, join)
 	let n: isize = 0
 	i = 0
 	while i < join.values.len:

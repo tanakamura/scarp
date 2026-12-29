@@ -6,6 +6,7 @@ unit lir
 source lir
 source select
 source regalloc
+source reload
 source order
 
 use super::super::base::Arena
@@ -18,6 +19,7 @@ use super::super::base::arena_free
 use super::super::base::arena_new
 use super::super::base::clock_ns
 use super::super::base::fatal
+use super::super::base::free
 use super::super::base::imax
 use super::super::base::imin
 use super::super::base::mem_give
@@ -36,6 +38,7 @@ use super::super::target::Insn
 use super::super::ast::vector_bytes
 use super::super::ast::vector_kind
 use super::super::check::Node
+use super::super::check::flag_get_of
 use super::super::check::flag_set_of
 use super::super::check::span_mark
 use super::super::ir::BK_IF

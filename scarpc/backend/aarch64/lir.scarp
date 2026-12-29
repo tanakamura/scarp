@@ -9,10 +9,9 @@ pub C A64_LR: isize = 30
 pub C A64_SP: isize = 31
 pub C A64_V0: isize = 32
 
-# The registers the emission takes for itself: x16 and x17, which a linker's stubs may also change, and v30 and v31.
+# The registers the emission takes for itself: x16, and v30 and v31. A linker's stubs change x16 and x17 at a call.
 # x18 is the platform's.
 pub C A64_TEMP: isize = 16
-pub C A64_TEMP2: isize = 17
 pub C A64_VTEMP: isize = 62
 
 # The opcodes that write their operand a, from b, c and d. A_MOV and the copies after it also store to a memory operand
@@ -127,6 +126,11 @@ pub F a64_machine(ar: *Arena) -> *LirMachine:
 		inline vec_push_isize(&m.gp, r)
 		r = r + 1
 	m.fp = a64_lost(ar, 1)
+	r = A64_V0 + 8
+	while r < A64_V0 + 16:
+		inline vec_push_isize(&m.fp, r)
+		m.half = m.half | (cvt(u64, 1) << cvt(u64, r))
+		r = r + 1
 	m.move = A_MOV
 	m.fp_move = A_FMOV
 	m.vector_move = A_VMOV
@@ -138,23 +142,25 @@ pub F a64_machine(ar: *Arena) -> *LirMachine:
 	m.value = &a64_reg
 	ret m
 
-# a64_reserved reports a register no value is given: x16 to x18, x29, x30, sp, v8 to v15 (whose low halves a function
-# would have to save) and the temporaries.
+# a64_reserved reports a register no value is given: x16, x18, x29, sp and the temporaries.
 pub F a64_reserved(r: isize) -> bool:
-	ret (r >= 16 && r <= 18) || (r >= A64_FP && r <= A64_SP) || (r >= A64_V0 + 8 && r < A64_V0 + 16) || r >= A64_VTEMP
+	ret r == A64_TEMP || r == 18 || r == A64_FP || r == A64_SP || r >= A64_VTEMP
 
-# a64_lost is the registers of a class that a call loses and that values are given.
+# a64_lost is the registers of a class that a call loses and that values are given. It keeps the low halves of v8 to v15.
 pub F a64_lost(ar: *Arena, class: isize) -> Vec[isize]:
 	let v: Vec[isize] = vec_new(ar, cvt(isize, sizeof(isize)))
 	let r: isize = 0
-	let end: isize = 16
+	let end: isize = 18
 	if class == 1:
 		r = A64_V0
 		end = LREG_VIRTUAL
 	while r < end:
-		if !a64_reserved(r):
+		if !a64_reserved(r) && (r < A64_V0 + 8 || r >= A64_V0 + 16):
 			inline vec_push_isize(&v, r)
 		r = r + 1
+	if class == 0:
+		# Every call writes the address to return to in it.
+		inline vec_push_isize(&v, A64_LR)
 	ret v
 
 pub F a64_push(out: *Vec[isize], r: isize) attr(inline):

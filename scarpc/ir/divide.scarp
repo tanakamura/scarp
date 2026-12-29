@@ -1,0 +1,122 @@
+unit
+
+# Short divisions. A division of 64 bits may take several times as long as one of 32, whatever its numbers are, and most
+# numbers are small: where nothing tells, the program looks (Target.short_divide).
+
+C DIV_TOP: u64 = 4294967295
+
+# div_short reports an integer / or % whose operands are known to be below 1 << 32: unsigned, 32 bits of them do.
+pub F div_short(v: *IrValue) -> bool:
+	ret v.aux == 32 || (opt_upper(inline ir_arg(v, 0), 0) <= DIV_TOP && opt_upper(inline ir_arg(v, 1), 0) <= DIV_TOP)
+
+# opt_short_divide makes each 64-bit / or % of operands nothing is known of a choice of two: one marked as short (aux is
+# 32) where both are below 1 << 32, and the one it was.
+pub F opt_short_divide(f: *IrFunc) -> bool:
+	let changed = false
+	let k: isize = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		let i: isize = 0
+		while i < b.values.len:
+			let v = b.values.data[i]
+			if div_long(v):
+				# What follows is in a block of its own, which comes later in the list.
+				div_split(f, b, i)
+				changed = true
+			i = i + 1
+	ret changed
+
+F div_long(v: *IrValue) -> bool:
+	if (v.op != IR_DIV && v.op != IR_REM) || ik_float(v.kind) || ik_width(v.kind) != 8 || v.aux != 0 || div_short(v):
+		ret false
+	# A product or a hash is large as a rule.
+	let x = ssa_resolve(inline ir_arg(v, 0))
+	if x.op == IR_MUL || x.op == IR_XOR || (opt_const(x) && opt_bits(x) > DIV_TOP):
+		ret false
+	let y = ssa_resolve(inline ir_arg(v, 1))
+	if opt_const(y) && opt_bits(y) > DIV_TOP:
+		ret false
+	ret true
+
+# div_split ends b before its value at, a long division, and takes the other of / and % of the same operands along.
+F div_split(f: *IrFunc, b: *IrBlock, at: isize):
+	let v = b.values.data[at]
+	let x = ssa_resolve(inline ir_arg(v, 0))
+	let y = ssa_resolve(inline ir_arg(v, 1))
+	let rest = ir_block_new(f)
+	let short = ir_block_new(f)
+	let long = ir_block_new(f)
+	rest.kind = b.kind
+	rest.control = b.control
+	rest.rets = b.rets
+	rest.ret_regs = b.ret_regs
+	rest.node = b.node
+	rest.ctx = b.ctx
+	rest.succs = b.succs
+	let s: isize = 0
+	while s < rest.succs.len:
+		let to = rest.succs.data[s]
+		s = s + 1
+		let p: isize = 0
+		while p < to.preds.len:
+			if to.preds.data[p] == b:
+				to.preds.data[p] = rest
+			p = p + 1
+	let partner: *IrValue = null
+	let i = at + 1
+	while i < b.values.len && partner == null:
+		let w = b.values.data[i]
+		i = i + 1
+		if (w.op == IR_DIV || w.op == IR_REM) && w.op != v.op && w.kind == v.kind && opt_same_operand(inline ir_arg(w, 0), x) && opt_same_operand(inline ir_arg(w, 1), y):
+			partner = w
+	short.kind = BK_PLAIN
+	short.ctx = b.ctx
+	long.kind = BK_PLAIN
+	long.ctx = b.ctx
+	ir_edge(short, rest)
+	ir_edge(long, rest)
+	let tail = b.values
+	b.values = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	i = 0
+	while i < at:
+		vec_push(&b.values, &tail.data[i])
+		i = i + 1
+	let high = th_value(f, b, v, IR_OR, IK_U64, x, y)
+	high = th_value(f, b, v, IR_SHR, IK_U64, high, th_const(f, v, IK_U64, 32))
+	let c = th_value(f, b, v, IR_CMP, IK_BOOL, high, th_const(f, v, IK_U64, 0))
+	c.aux = cvt(i64, CC_NE)
+	c.aux2 = IK_U64
+	b.kind = BK_IF
+	b.control = c
+	b.rets = vec_new(f.arena, cvt(isize, sizeof(*IrValue)))
+	b.ret_regs = vec_new(f.arena, cvt(isize, sizeof(isize)))
+	b.succs = vec_new(f.arena, cvt(isize, sizeof(*IrBlock)))
+	ir_edge(b, long)
+	ir_edge(b, short)
+	div_choose(f, short, long, rest, v, x, y)
+	if partner != null:
+		div_choose(f, short, long, rest, partner, x, y)
+	i = at + 1
+	while i < tail.len:
+		let w = tail.data[i]
+		i = i + 1
+		if w != partner:
+			w.block = rest
+			vec_push(&rest.values, &w)
+	ret
+
+# div_choose makes the division v of x by y the phi, in rest, of a short one and a long one.
+F div_choose(f: *IrFunc, short: *IrBlock, long: *IrBlock, rest: *IrBlock, v: *IrValue, x: *IrValue, y: *IrValue):
+	let quick = th_value(f, short, v, v.op, v.kind, x, y)
+	quick.aux = 32
+	let slow = th_value(f, long, v, v.op, v.kind, x, y)
+	# A mark that it was looked at: 64 bits.
+	slow.aux = 64
+	v.op = IR_PHI
+	v.block = rest
+	v.args.len = 0
+	vec_push(&v.args, &quick)
+	vec_push(&v.args, &slow)
+	vec_push(&rest.values, &v)
+	ret

@@ -1,0 +1,176 @@
+unit strength
+
+# What the optimizer makes cheaper, at the values where the cheaper way would differ.
+
+F printf(format: *const char, ...) -> i32 extern "printf"
+
+R Pair:
+	a: u64
+	b: u64
+	c: u64
+
+R Big:
+	bytes: [70000]u8
+	last: [4]f64
+
+F divide_u(x: u64, y: u64) -> u64:
+	ret (x / y) ^ (x % y * 3)
+
+F divide_i(x: i64, y: i64) -> i64:
+	ret (x / y) * 7 + x % y
+
+F gcd(a: u64, b: u64) -> u64:
+	let x = a
+	let y = b
+	while y != 0:
+		let r = x % y
+		x = y
+		y = r
+	ret x
+
+# A field of one element is written between two loads of another field of an element that may be the same.
+F fields(p: *Pair, i: usize, j: usize) -> u64:
+	let s = offset(p, i).a
+	offset(p, j).b = s + 1
+	s = s * 31 + offset(p, i).a
+	offset(p, j).a = s
+	ret s * 31 + offset(p, i).a + offset(p, i).b
+
+# Bytes at products that wrap: 24 * h is no multiple of 24 any more.
+F wrapped(p: *u8, h: u64, k: u64) -> u64:
+	let s = cvt(u64, *offset(p, h * 24))
+	*offset(offset(p, k * 24), 8) = 77
+	ret s * 256 + cvt(u64, *offset(p, h * 24))
+
+F turn(a: *Pair, n: usize):
+	let i: usize = 0
+	let j = n
+	while i < j:
+		j = j - 1
+		let t = *offset(a, i)
+		*offset(a, i) = *offset(a, j)
+		*offset(a, j) = t
+		i = i + 1
+	ret
+
+# Overlapping places: each element is read after the one before it was written.
+F slide(a: *Pair, n: usize):
+	let i: usize = 0
+	while i < n:
+		*offset(a, i + 1) = *offset(a, i)
+		i = i + 1
+	ret
+
+F down(a: []u32, n: isize) -> u64:
+	let s: u64 = 0
+	let i = n - 1
+	while i >= 0:
+		s = s * 5 + a[cvt(usize, i)]
+		i = i - 1
+	ret s
+
+F twice(x: f64) -> f64:
+	ret x * 2.0 + 2.0 * x
+
+F wide(x: u32, y: u32, a: i32, b: i32, u: u64) -> u64:
+	ret cvt(u64, x) * cvt(u64, y) + u + cvt(u64, cvt(i64, a) * cvt(i64, b))
+
+F half(x: f64) -> f64:
+	ret x * 0.5 + 1.0
+
+# More values than registers, some across the calls, integers and floats, in a frame that no short offset spans.
+F many(p: *f64, q: *u64, n: usize) -> f64:
+	let big = zero(Big)
+	let a = *offset(p, 0)
+	let b = *offset(p, 1)
+	let c = *offset(p, 2)
+	let d = *offset(p, 3)
+	let e = *offset(p, 4)
+	let f = *offset(p, 5)
+	let g = *offset(p, 6)
+	let h = *offset(p, 7)
+	let k = *offset(p, 8)
+	let l = *offset(p, 9)
+	let u0 = *offset(q, 0)
+	let u1 = *offset(q, 1)
+	let u2 = *offset(q, 2)
+	let u3 = *offset(q, 3)
+	let u4 = *offset(q, 4)
+	let u5 = *offset(q, 5)
+	let u6 = *offset(q, 6)
+	let u7 = *offset(q, 7)
+	let u8a = *offset(q, 8)
+	let u9 = *offset(q, 9)
+	let i: usize = 0
+	while i < n:
+		let x = half(a + b)
+		big.last[i % 4] = big.last[i % 4] + x
+		big.bytes[i * 1000] = cvt(u8, i)
+		a = b * c - x + cvt(f64, u0 & 7)
+		b = c + d * 0.25
+		c = d - e * 0.5 + k
+		d = e + f
+		e = f - g * 0.125
+		f = g + h
+		g = h - k * 0.75
+		h = k + l
+		k = l - a * 0.0625
+		l = l + 0.5
+		u0 = u0 * 3 + u1
+		u1 = u1 ^ u2 >> 3
+		u2 = u2 + u3 * u4
+		u3 = u3 - u5
+		u4 = u4 ^ u6 << 5
+		u5 = u5 + u7
+		u6 = u6 * u8a
+		u7 = u7 + u9
+		u8a = u8a ^ u0
+		u9 = u9 + divide_u(u1, cvt(u64, i + 1))
+		i = i + 1
+	let s = u0 ^ u1 ^ u2 ^ u3 ^ u4 ^ u5 ^ u6 ^ u7 ^ u8a ^ u9
+	ret a + b + c + d + e + f + g + h + k + l + big.last[0] + big.last[3] + cvt(f64, s >> 40) + cvt(f64, big.bytes[2000])
+
+pub F main() -> i32 export "main":
+	let edge = []u64{1, 2, 3, 7, 65535, 65536, 4294967295, 4294967296, 4294967297, 9223372036854775807, 9223372036854775808, 18446744073709551615}
+	let s: u64 = 0
+	let t: i64 = 0
+	let i: usize = 0
+	while i < 12:
+		let j: usize = 0
+		while j < 12:
+			s = s * 31 + divide_u(edge[i], edge[j]) + gcd(edge[i], edge[j])
+			let y = cvt(i64, edge[j])
+			if y != -1:
+				t = t ^ (divide_i(cvt(i64, edge[i]), y) + cvt(i64, i * j))
+			j = j + 1
+		i = i + 1
+	printf("%llu %lld\n\0".data, s, t)
+	printf("%llu %llu\n\0".data, divide_u(4294967296, 4294967295), divide_u(5, 4294967296))
+	printf("%lld %lld %lld\n\0".data, divide_i(-7, 2), divide_i(7, -2), divide_i(-4294967296, 3))
+	let p = zero([9]Pair)
+	i = 0
+	while i < 9:
+		p[i] = Pair{a: cvt(u64, i), b: cvt(u64, i * 10), c: cvt(u64, i * 100)}
+		i = i + 1
+	printf("%llu %llu\n\0".data, fields(&p[0], 2, 2), fields(&p[0], 3, 4))
+	turn(&p[0], 9)
+	slide(&p[0], 5)
+	i = 0
+	while i < 9:
+		printf("%llu %llu %llu\n\0".data, p[i].a, p[i].b, p[i].c)
+		i = i + 1
+	let bytes = zero([64]u8)
+	i = 0
+	while i < 64:
+		bytes[i] = cvt(u8, i)
+		i = i + 1
+	# 24 * 768614336404564651 is 8 more than 2^64.
+	printf("%llu %llu\n\0".data, wrapped(&bytes[0], 768614336404564651, 1), wrapped(&bytes[0], 768614336404564651, 0))
+	let words = []u32{1, 2, 3, 4, 5, 6, 4294967295}
+	printf("%llu %llu\n\0".data, down(words, 7), down(words, 0))
+	printf("%lld %lld\n\0".data, cvt(i64, twice(1.5)), cvt(i64, twice(-1.25) * 1000.0))
+	printf("%llu\n\0".data, wide(4294967295, 4294967295, -2147483648, 2147483647, 9))
+	let fs = []f64{1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0}
+	let us = []u64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
+	printf("%lld\n\0".data, cvt(i64, many(&fs[0], &us[0], 23) * 1000.0))
+	ret 0

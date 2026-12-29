@@ -672,7 +672,10 @@ pub F isel_value(s: *ISel, v: *IrValue):
 		let partner = isel_div_partner(s, v)
 		let divisor = isel_reg(s, inline ir_arg(v, 1))
 		isel_move(s, VM_REG_RAX, isel_reg(s, inline ir_arg(v, 0)))
-		if ik_signed(v.kind):
+		if div_short(v):
+			isel_emit(s, VM_XOR, lreg(s.lf.arena, VM_REG_RDX, 4), lreg(s.lf.arena, VM_REG_RDX, 4))
+			isel_emit(s, VM_DIV, lreg(s.lf.arena, divisor, 4), null)
+		elif ik_signed(v.kind):
 			isel_emit(s, VM_CQO, null, null)
 			isel_emit(s, VM_IDIV, lreg(s.lf.arena, divisor, 8), null)
 		else:
