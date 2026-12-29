@@ -1,7 +1,8 @@
 # scarp-driver の仕様
 
 この文書は、driver が何を受け取り、何をどこから取り、どう並べるかを決める。
-根拠にした実物の置き場所と、clang のやり方は [調べた結果](toolchain-layouts.md)。まだないものは[最後](#実装の状態)。
+根拠にした実物の置き場所と、clang のやり方は [調べた結果](toolchain-layouts.md)。使い方は [user guide](../user_guide/linking.md)。
+ssh の sysroot と Windows は、決めただけでまだ実装していない（[実装の状態](#実装の状態)）。
 
 ## 役割
 
@@ -36,17 +37,43 @@ driver は、C library と GCC の file を探し、入力の前後に並べ、s
 | `--arch A` | `x86_64`、`aarch64` |
 | `--libc L` | `glibc`、`musl`、`freebsd`、`android<API>`（`android35`）、`none`。`none` は[下](#libc-が-none-のとき) |
 | `--target TRIPLE` | `--arch` と `--libc` の別表記。`ARCH[-VENDOR]-linux[-gnu\|-musl\|-android<API>]`、`ARCH[-VENDOR]-freebsd[版]`。vendor は無視する。`-gnu`・`-musl` がなければ libc は書かなかったのと同じ。`--arch`・`--libc` と食い違えば誤り。`none` は書けない |
-| `--sysroot S` | directory、または `ssh://[USER@]HOST[:PORT][/PATH]` |
-| `--refresh-sysroot` | ssh の sysroot の一覧を取り直す。ほかの sysroot では誤り |
+| `--sysroot S` | directory、または `ssh://[USER@]HOST[:PORT][/PATH]`（ssh は未実装で、書くと誤り） |
+| `--refresh-sysroot` | ssh の sysroot の一覧を取り直す。ほかの sysroot では誤り（未実装） |
 | `--gcc-dir DIR` | `crtbeginS.o` と `libgcc.a` のある directory そのもの。Android では `libclang_rt.builtins-ARCH-android.a` のあるもの |
 | `--dynamic-linker PATH` | target の上の path。存在は確かめない。static では誤り |
 | `-L DIR`、`-l NAME`、`-l:FILE` | library。`-L=DIR` は sysroot の中の `DIR` |
-| `-Bstatic`、`-Bdynamic` | 以後の `-l` で `.a` だけを探すか、`.so` を先に探すか |
-| `-static` | 動的リンカを使わない実行ファイル。`-l` はいつも `.a` だけを探し、`-Bdynamic` は効かない |
+| `-Bstatic`、`-Bdynamic` | 以後の `-l` で `.a` だけを探すか、`.so` を先に探すか。driver が後ろに足す library には効かない |
+| `-static`、`--static` | 動的リンカを使わない実行ファイル。`-l` はいつも `.a` だけを探し、`-Bdynamic` は効かない |
 | `-o FILE`、`--scarpc PATH`、`-v`、`--dry-run` | 出力、起動する scarpc、選んだものと command を出す、出すだけ |
 
-ほかの `-` で始まる引数は、解釈せず順番のまま scarpc へ渡す。
+長い option の値は `--name VALUE` と `--name=VALUE` のどちらでも書ける。`--arch`・`--libc`・`--target` は、同じことなら何度書いてもよく、違えば誤り。
+ほかの `-` で始まる引数は、解釈せず順番のまま scarpc へ渡す。次の引数が値かどうかは知らないので、値は `=` で付ける。
 明示した option は、探して決めたものより常に優先する。
+
+## scarpc へ渡す command
+
+driver がすることは、すべてこの 1 つの command に現れる（`--dry-run` で見える）。
+
+```text
+scarpc [--target=T] --emit=exe --interp=PATH  <前>  <入力>  [--no-whole-archive --no-as-needed]  <後>
+scarpc [--target=T] --emit=static-exe         <前>  <入力>  [--no-whole-archive --no-as-needed]  <後>     # -static
+scarpc [--target=T] --emit=static-exe --builtin-start  <入力>                                            # libc が none
+```
+
+- scarpc は `--scarpc`、なければ driver 自身と同じ directory の `scarpc`。`PATH` は探さない。
+- `--target` は、scarpc が何も書かれないときに作るものと違うときだけ渡す。`<前>` と `<後>` は[下の表](#持っておく表)。
+- 入力は書かれた順のまま。`-lNAME` は見つけた file の path に置き換わる。ELF の library の前には、それが soname を持たないときの名前を
+  `--needed-name=` で渡す（`-lNAME` なら `libNAME.so`、`-l:FILE` なら path を除いた file の名前）。
+- 入力に `--as-needed` か `--whole-archive` があれば、`<後>` に効かないよう元に戻す。
+- `-lNAME` は、directory ごとに `libNAME.so`、なければ `libNAME.a` を見て、両方なければ次の directory へ進む。
+- `.scarp` が 2 つあるなど、入力の誤りは scarpc が断る。
+
+**linker script。** ELF でも archive でもない library と、command に書かれた `.so` は、linker script として中の file に開く。scarpc には渡さない。
+
+- `INPUT(…)` は中の file、`GROUP(…)` はそれを `--start-group` と `--end-group` で囲んだもの（group の中なら囲まない）、
+  `AS_NEEDED(…)` は `--as-needed` と `--no-as-needed` で囲んだもの（すでに効いていれば戻さない）になる。
+- `OUTPUT_FORMAT(…)`、`OUTPUT_ARCH(…)`、`;`、comment は読み飛ばす。ほかの命令は誤り。
+- 中の file がまた script なら同じように開く。深さは 8 まで。
 
 ## 持っておく表
 
@@ -145,22 +172,24 @@ scarp-driver --libc=musl --sysroot=ssh://pi@board main.scarp -o prog            
 
 名前で見つけた file の先頭を読み、target のものでなければ飛ばして次の directory へ進む（ld と同じ）。crt と GCC の file も同じ。
 
-- ELF は class と `e_machine`。`EI_OSABI` がほかの system のもの（GNU は 3、FreeBSD は 9）なら合わない。0 はどれにも合う。archive は、記号表を除いた最初の member。空の archive は合うものとする。
-- linker script は、中で最初に出てくる file。それが合わなければ script ごと飛ばす。
-- 飛ばしたものは `-v` で出す。全部飛ばして終わったら、誤りにその file を書く。
+- ELF は class と `e_machine`。`EI_OSABI` がほかの system のもの（GNU は 3、FreeBSD は 9）なら合わない。0 はどれにも合う。archive は、中で最初の ELF の member。それがない archive（空のもの、thin archive）は合うものとする。
+- linker script は、中で最初に出てくる file（`-lNAME` は数えない）。それが合わなければ script ごと飛ばす。
+- 飛ばしたものは `-v` で出す。`-l` の library が全部飛ばされて終わったら、誤りにその file を書く。
 - command に path で書かれた入力は確かめない。違っていれば scarpc が断る。
 - libc の違いは、ほかの library の file からはわからない。sysroot を 1 つに決め、4 の規則で directory を除くことで防ぐ。`-L` で書かれた directory は確かめない。
 
 ## sysroot の中の path
 
-sysroot の下で見つけた linker script と symbolic link の中の絶対 path は、sysroot の下の path として読む（link は 1 段ずつ）。
+sysroot の下で見つけた linker script と symbolic link の中の絶対 path は、sysroot の下の path として読む（link は 1 段ずつ、40 段まで）。
 `..` は sysroot より上へは行かない。そのまま開くと、host の同じ名前の file が黙って混ざる。
 
 - そこになく、path が sysroot の directory から始まっていればそのまま使う（Debian の cross package）。どちらでもなければ誤り。
 - sysroot の外で見つけたもの（`-L/opt/foo`、host の GCC）の中の絶対 path は、そのまま読む。
-- script の中の名前だけのものと `-lNAME` は、script と同じ directory、次に 6 の順で探す。`-lgcc` と `-lgcc_eh` は、いつも選んだ GCC のもの。
+- script の中の名前だけのものは、script と同じ directory、次に 6 の順で探す。`-lNAME` は 6 の順だけ。`-lgcc` と `-lgcc_eh` は、いつも選んだ GCC のもの。
 
 ## ssh の sysroot
+
+この節はまだ実装していない。
 
 sysroot の読み方が違うだけで、探す順は手元の directory と同じ。
 
@@ -199,9 +228,10 @@ host の名前が `-` で始まるものは断り、path は shell の 1 語に�
 ## 出力と終了状態
 
 - driver の誤りは `scarp-driver: …` を stderr に出し、終了状態 1。scarpc を起動した後は scarpc の診断と終了状態。
-- 見つからない誤りには、何を探し、どこを見て、どの option で場所を言えるかを書く。
+- 見つからない誤りには、何を探し、どこを見たかを書く。C library が見つからないときは、場所を言う option も書く。
+- 引数が 1 つもなければ使い方を出し、終了状態 1。
 - `-v` は、選んだ arch・libc・sysroot・GCC も出す。
-- `--dry-run` は起動する command だけを stdout に出す。ssh の file は、取らないと並びが決まらないので取る。
+- `-v` は command を stderr に出してから起動する。`--dry-run` は起動せず、command だけを stdout に出す。どちらも shell にそのまま貼れる形。ssh の file は、取らないと並びが決まらないので取る。
 
 ## Windows（msvcrt、ucrt）
 
@@ -247,7 +277,7 @@ scarpc は渡されていない名前を誤りにする。
 
 ## 実装の状態
 
-ssh の sysroot と `--refresh-sysroot` のほかは実装した。test は 3 つ。
+ssh の sysroot と `--refresh-sysroot`、Windows のほかは実装した（`--refresh-sysroot` は今は知らない option として scarpc へ渡り、scarpc が断る）。test は 3 つ。
 
 - `tests/link.py` の `layout_…`：[調べた結果](toolchain-layouts.md)の表の配置を小さい directory に作り、`chroot` の中で driver を動かして並びを確かめる。
 - `tests/freebsd.py`：FreeBSD の program を作り、仮想機械で動かして clang と lld のものと比べる。file を取ってくる必要があるので `make test` には入れない。
