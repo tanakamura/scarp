@@ -80,7 +80,7 @@ pub F frames_of(l: *Linker, p: *LinkPiece) -> bool:
 		let f = Frame{piece: p, at: at, size: length + 4, out: 0, cie: -1, from: 0, live: false}
 		# The relocations are in the order of their places.
 		while next < p.rela_count:
-			if !rela_at(p, next, &r):
+			if !rela_at(l, p, next, &r):
 				ret false
 			if r.at >= at:
 				break
@@ -128,7 +128,7 @@ pub F write_frames(l: *Linker):
 		if f.cie >= 0:
 			put_u32(offset(to, cvt(isize, f.out + 4)), cvt(u32, f.out + 4 - (l.frames.data[f.cie]).out))
 		let k = f.from
-		while k < f.piece.rela_count && rela_at(f.piece, k, &r) && r.at < f.at + f.size:
+		while k < f.piece.rela_count && rela_at(l, f.piece, k, &r) && r.at < f.at + f.size:
 			k = k + 1
 			if r.at < f.at:
 				link_error(l, piece_place(l, f.piece), "its relocations are not in order", "")

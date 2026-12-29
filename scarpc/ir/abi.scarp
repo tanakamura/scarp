@@ -13,7 +13,7 @@ pub R AbiPiece:
 	kind: isize
 
 # Where an argument travels: in registers (its pieces), in the caller's stack area at stack_offset, or as the address
-# of a copy the caller made (one piece, the address).
+# of a copy the caller made (one piece, the address; none when the address itself is in the stack area).
 pub C ABI_DIRECT: isize = 0
 pub C ABI_STACK: isize = 1
 pub C ABI_INDIRECT: isize = 2

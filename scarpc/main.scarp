@@ -66,6 +66,8 @@ use base::str_sub
 use base::str_trim_right
 use base::vec_new
 use base::vec_push
+use target::ARCH_WASM
+use target::Target
 use target::target_default
 use target::target_find
 use target::target_names

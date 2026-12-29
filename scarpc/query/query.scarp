@@ -1227,8 +1227,7 @@ pub F discover(s: *Query) -> Err:
 pub F query_add(s: *Query, path: Str) -> Err:
 	let abs = resolve_path(s, path, str_empty())
 	let info_is_dir = false
-	let st = zero([18]u64)
-	if stat_path(cstr(s.arena, abs), &st[0]) == 0 && (st[3] & 4294967295) & 61440 == 16384:
+	if is_directory(s.arena, abs):
 		info_is_dir = true
 	if info_is_dir:
 		abs = str_cat3(s.arena, abs, "/", "main.scarp")

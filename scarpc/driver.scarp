@@ -24,6 +24,7 @@ use base::err_is
 use base::err_none
 use base::exit
 use base::from_cstr
+use base::host_target
 use base::read_file
 use base::slen
 use base::stat_path
@@ -58,12 +59,14 @@ C LIBC_ANY: isize = 0
 C LIBC_GLIBC: isize = 1
 C LIBC_MUSL: isize = 2
 C LIBC_FREEBSD: isize = 3
-C LIBC_LAST: isize = 3
-C LIBC_NONE: isize = 4
+C LIBC_ANDROID: isize = 4
+C LIBC_LAST: isize = 4
+C LIBC_NONE: isize = 5
 
 # host is the machine the driver itself is for.
 F host() -> Str:
-	ret "x86_64"
+	let target = host_target()
+	ret str_sub(target, 0, str_index_byte(target, 45))
 
 F arch_count() -> isize:
 	ret 2
@@ -86,15 +89,22 @@ F libc_name(libc: isize) -> Str:
 		ret "musl"
 	if libc == LIBC_FREEBSD:
 		ret "freebsd"
+	if libc == LIBC_ANDROID:
+		ret "android"
 	ret "none"
 
-# libc_system is the system a C library is of. The name is scarpc's, and in the names of the directories of a machine.
+# libc_system is the system a C library is of. The name is scarpc's, and in the names of the directories of a machine
+# (for Android's, <arch>-linux-android, both are).
 F libc_system(libc: isize) -> Str:
 	if libc == LIBC_FREEBSD:
 		ret "freebsd"
+	if libc == LIBC_ANDROID:
+		ret "android"
 	ret "linux"
 
 F dynamic_linker(d: *Driver) -> Str:
+	if d.libc == LIBC_ANDROID:
+		ret "/system/bin/linker64"
 	if d.libc == LIBC_FREEBSD:
 		ret "/libexec/ld-elf.so.1"
 	if d.libc == LIBC_MUSL:
@@ -110,7 +120,7 @@ R Listing:
 	names: Vec[Str]
 
 # Driver is what the command line asks for and the command being made. arch and libc are the target: what the options
-# say, then what is found. sysroot is the directory that is / to the target, without its last slash (so empty for / itself),
+# say, then what is found. api is the version of Android whose C library is meant, or nothing. sysroot is the directory that is / to the target, without its last slash (so empty for / itself),
 # and given tells that the user named it. crt_dir is where the start files are, and the C library itself. gcc is the
 # directory of GCC's own files, gcc_fits whether that GCC is for the same C library. user are the directories of -L, own
 # those where the driver looks for what it adds, dirs where -l looks. passed are the files of other machines that a
@@ -125,6 +135,7 @@ R Driver:
 	listings: Vec[Listing]
 	arch: Str
 	libc: isize
+	api: Str
 	sysroot: Str
 	given: bool
 	crt_dir: Str
@@ -227,10 +238,13 @@ F take_options(d: *Driver, args: *Vec[Str], rest: *Vec[Str]):
 			set_arch(d, value, value)
 		elif value_of(d, args, &i, "--libc", &value):
 			let libc = LIBC_GLIBC
+			if take_android(d, value, value):
+				i = i + 1
+				continue
 			while libc < LIBC_NONE && !str_eq(value, libc_name(libc)):
 				libc = libc + 1
 			if !str_eq(value, libc_name(libc)):
-				stop(d.mem, str_cat(d.mem, value, ": no C library of a program; there are glibc, musl, freebsd and none"))
+				stop(d.mem, str_cat(d.mem, value, ": no C library of a program; there are glibc, musl, freebsd, android<API> and none"))
 			set_libc(d, libc, value)
 		elif value_of(d, args, &i, "--target", &value):
 			take_target(d, value)
@@ -269,8 +283,27 @@ F set_libc(d: *Driver, libc: isize, said: Str):
 	d.libc = libc
 	ret
 
+# take_android takes android<API> for the C library: each version has files of its own, and a program does not start on
+# an older one. It is false for any other name.
+F take_android(d: *Driver, name: Str, said: Str) -> bool:
+	if !str_has_prefix(name, "android"):
+		ret false
+	let api = str_from(name, 7)
+	let i: usize = 0
+	while i < api.len:
+		if api[i] < 48 || api[i] > 57:
+			ret false
+		i = i + 1
+	if slen(api) == 0:
+		stop(d.mem, str_cat(d.mem, said, ": the version of Android (API) the program is for is needed too, as in android35"))
+	if slen(d.api) > 0 && !str_eq(d.api, api):
+		stop(d.mem, str_cat(d.mem, said, str_cat(d.mem, ": the version of Android is already ", d.api)))
+	d.api = api
+	set_libc(d, LIBC_ANDROID, said)
+	ret true
+
 # take_target reads the other way to say the two: <arch>-linux or <arch>-freebsd, with a vendor between them; after linux
-# -gnu, -musl or nothing, after freebsd its version or nothing.
+# -gnu, -musl, -android<API> or nothing, after freebsd its version or nothing.
 F take_target(d: *Driver, target: Str):
 	let at = str_index(target, "-")
 	let linux = str_index(target, "-linux")
@@ -284,13 +317,16 @@ F take_target(d: *Driver, target: Str):
 			elif str_eq(libc, "-musl"):
 				set_libc(d, LIBC_MUSL, target)
 			ret
+		if str_has_prefix(libc, "-") && take_android(d, str_from(libc, 1), target):
+			set_arch(d, str_sub(target, 0, at), target)
+			ret
 	elif at > 0 && freebsd >= at:
 		let version = str_from(target, freebsd + 8)
 		if slen(version) == 0 || (version[0] >= 48 && version[0] <= 57):
 			set_arch(d, str_sub(target, 0, at), target)
 			set_libc(d, LIBC_FREEBSD, target)
 			ret
-	stop(d.mem, str_cat(d.mem, target, ": no target of a program; there are <arch>-linux, with -gnu or -musl, and <arch>-freebsd (scarpc makes objects for others)"))
+	stop(d.mem, str_cat(d.mem, target, ": no target of a program; there are <arch>-linux, with -gnu, -musl or -android<API>, and <arch>-freebsd (scarpc makes objects for others)"))
 	ret
 
 # is_machine tells whether name, of a directory, is that of a machine of the arch: <arch>-...linux... and the like.
@@ -299,7 +335,7 @@ F is_machine(d: *Driver, name: Str) -> bool:
 
 # is_machine_of asks for the C library of the target too.
 F is_machine_of(d: *Driver, name: Str) -> bool:
-	ret is_machine(d, name) && str_contains(name, libc_system(d.libc)) && str_contains(name, "musl") == (d.libc == LIBC_MUSL)
+	ret is_machine(d, name) && str_contains(name, libc_system(d.libc)) && str_contains(name, "musl") == (d.libc == LIBC_MUSL) && str_contains(name, "android") == (d.libc == LIBC_ANDROID)
 
 F exists(d: *Driver, path: Str) -> bool:
 	let info = zero([18]u64)
@@ -494,12 +530,21 @@ F take_file(d: *Driver, dir: Str, name: Str) -> Str:
 		say(d.mem, str_cat(d.mem, file, ": passed over, it is for another machine"))
 	ret str_empty()
 
-# libc_of tells whose C library a directory has. FreeBSD marks its files; the libc.so of glibc is a linker script and
+# start_file is the start file that a directory with those of a C library has.
+F start_file(d: *Driver, dir: Str) -> Str:
+	let file = locate(d, join(d, dir, "crt1.o"))
+	if slen(file) == 0 && slen(d.api) > 0:
+		file = locate(d, join(d, dir, "crtbegin_dynamic.o"))
+	ret file
+
+# libc_of tells whose C library a directory has. Android's has start files of its own; FreeBSD marks its files; the libc.so of glibc is a linker script and
 # that of musl is the library.
 F libc_of(d: *Driver, dir: Str) -> isize:
 	let file = locate(d, join(d, dir, "crt1.o"))
 	if slen(file) > 0 && head_of(d, file).system == 9:
 		ret LIBC_FREEBSD
+	if slen(locate(d, join(d, dir, "crtbegin_dynamic.o"))) > 0:
+		ret LIBC_ANDROID
 	file = locate(d, join(d, dir, "libc.so"))
 	if slen(file) > 0:
 		let h = head_of(d, file)
@@ -550,8 +595,11 @@ F find_target(d: *Driver):
 			break
 	let what = d.arch
 	if explicit:
-		what = str_cat3(d.mem, d.arch, " with ", libc_name(d.libc))
-	let text = str_cat3(d.mem, "no start files (crt1.o) of a C library for ", what, " in")
+		what = str_cat3(d.mem, d.arch, " with ", str_cat(d.mem, libc_name(d.libc), d.api))
+	let name = "crt1.o"
+	if d.libc == LIBC_ANDROID:
+		name = "crtbegin_dynamic.o"
+	let text = str_cat3(d.mem, str_cat3(d.mem, "no start files (", name, ") of a C library for "), what, " in")
 	let i: isize = 0
 	while i < places.len:
 		let place = places.data[i]
@@ -559,8 +607,25 @@ F find_target(d: *Driver):
 			place = "/"
 		text = str_cat3(d.mem, text, " ", place)
 		i = i + 1
+	d.sysroot = places.data[0]
+	let versions = android_versions(d)
+	if slen(versions) > 0:
+		stop(d.mem, str_cat3(d.mem, text, ": it has the files of Android, for the versions", str_cat(d.mem, versions, " (--libc says which)")))
 	stop(d.mem, str_cat(d.mem, text, ": the development files of the C library are needed (--sysroot DIR says where the system is that has them, --libc which C library; --libc=none does without)"))
 	ret
+
+# android_versions lists the versions of Android whose files the sysroot has for the machine.
+F android_versions(d: *Driver) -> Str:
+	let text = str_empty()
+	let top = str_cat(d.mem, d.sysroot, str_cat3(d.mem, "/usr/lib/", d.arch, "-linux-android"))
+	let names = list_dir(d, top, "")
+	sort(&names, true)
+	let i = names.len - 1
+	while i >= 0:
+		if slen(locate(d, join(d, join(d, top, names.data[i]), "crtbegin_dynamic.o"))) > 0:
+			text = str_cat3(d.mem, text, " android", names.data[i])
+		i = i - 1
+	ret text
 
 # crt_dir_of is the first directory of the sysroot with the start files of a C library. unsure takes the user's word for one that does not show which it is.
 F crt_dir_of(d: *Driver, libc: isize, unsure: bool) -> Str:
@@ -569,7 +634,7 @@ F crt_dir_of(d: *Driver, libc: isize, unsure: bool) -> Str:
 	while i < dirs.len:
 		let dir = dirs.data[i]
 		i = i + 1
-		let file = locate(d, join(d, dir, "crt1.o"))
+		let file = start_file(d, dir)
 		if slen(file) == 0 || !fits(d, file, 0):
 			continue
 		let found = libc_of(d, dir)
@@ -715,6 +780,10 @@ F make_command(d: *Driver, rest: *Vec[Str]):
 		first = "crt1.o"
 		begin = "crtbeginT.o"
 		end = "crtend.o"
+	if d.libc == LIBC_ANDROID:
+		first = "crtbegin_dynamic.o"
+		if d.static_libc:
+			first = "crtbegin_static.o"
 	if d.static_libc:
 		put(d, "--emit=static-exe")
 	else:
@@ -723,14 +792,28 @@ F make_command(d: *Driver, rest: *Vec[Str]):
 			d.interp = dynamic_linker(d)
 		put(d, str_cat(d.mem, "--interp=", d.interp))
 	put_own(d, d.crt_dir, first)
-	put_own(d, d.crt_dir, "crti.o")
-	if slen(d.gcc) > 0:
-		put_own(d, d.gcc, begin)
+	if d.libc != LIBC_ANDROID:
+		put_own(d, d.crt_dir, "crti.o")
+		if slen(d.gcc) > 0:
+			put_own(d, d.gcc, begin)
 	let modes = put_inputs(d, rest)
 	d.static_only = d.static_libc
 	if modes:
 		put(d, "--no-whole-archive")
 		put(d, "--no-as-needed")
+	if d.libc == LIBC_ANDROID:
+		if d.static_libc:
+			put(d, "--start-group")
+		put_android(d)
+		if d.static_libc:
+			put_libc(d)
+			put(d, "--end-group")
+		else:
+			put_library(d, &d.own, "dl")
+			put_libc(d)
+			put_android(d)
+		put_own(d, d.crt_dir, "crtend_android.o")
+		ret
 	if d.static_libc:
 		# These need each other.
 		put(d, "--start-group")
@@ -765,7 +848,7 @@ F make_command(d: *Driver, rest: *Vec[Str]):
 # put_target says the target to scarpc, when it is not the one it takes itself.
 F put_target(d: *Driver):
 	let target = str_cat3(d.mem, d.arch, "-", libc_system(d.libc))
-	if !str_eq(target, "x86_64-linux"):
+	if !str_eq(target, host_target()):
 		put(d, str_cat(d.mem, "--target=", target))
 	ret
 
@@ -783,10 +866,27 @@ F put_gcc_eh(d: *Driver):
 		put(d, file)
 	ret
 
-# put_libc puts the C library that is with the start files, whatever -L has.
+# put_android puts what clang has in place of libgcc.
+F put_android(d: *Driver):
+	if slen(d.gcc) == 0:
+		ret
+	put_own(d, d.gcc, builtins_name(d))
+	let unwind = take_file(d, join(d, d.gcc, d.arch), "libunwind.a")
+	if slen(unwind) > 0:
+		put(d, unwind)
+	ret
+
+F builtins_name(d: *Driver) -> Str:
+	ret str_cat3(d.mem, "libclang_rt.builtins-", d.arch, "-android.a")
+
+# put_libc puts the C library that is with the start files, whatever -L has. The static ones of Android are for all its
+# versions, in the directory above.
 F put_libc(d: *Driver):
 	let one: Vec[Str] = vec_new(d.mem, cvt(isize, sizeof(Str)))
 	vec_push(&one, &d.crt_dir)
+	if d.libc == LIBC_ANDROID:
+		let above = str_sub(d.crt_dir, 0, str_last_index_byte(d.crt_dir, 47))
+		vec_push(&one, &above)
 	put_library(d, &one, "c")
 	ret
 
@@ -828,7 +928,8 @@ F put_inputs(d: *Driver, rest: *Vec[Str]) -> bool:
 			put_file(d, arg, 0)
 	ret modes
 
-# system_dirs lists the directories of the sysroot where systems keep libraries: those with the name of a machine first.
+# system_dirs lists the directories of the sysroot where systems keep libraries: those with the name of a machine first. On
+# Android each version has a directory in that.
 F system_dirs(d: *Driver) -> Vec[Str]:
 	let found: Vec[Str] = vec_new(d.mem, cvt(isize, sizeof(Str)))
 	machine_dirs(d, &found, str_cat(d.mem, d.sysroot, "/usr/lib"))
@@ -847,6 +948,8 @@ F machine_dirs(d: *Driver, dirs: *Vec[Str], top: Str):
 	let names = machines_in(d, real)
 	let i: isize = 0
 	while i < names.len:
+		if slen(d.api) > 0:
+			add_dir(d, dirs, join(d, join(d, top, names.data[i]), d.api))
 		add_dir(d, dirs, join(d, top, names.data[i]))
 		i = i + 1
 	ret
@@ -860,6 +963,8 @@ F add_dir(d: *Driver, dirs: *Vec[Str], path: Str):
 # file of -l:file. Files for other machines are passed over. libgcc is always that of the GCC whose start files are used.
 F find_library(d: *Driver, dirs: *Vec[Str], name: Str) -> Str:
 	if slen(d.gcc) > 0 && (str_eq(name, "gcc") || str_eq(name, "gcc_eh")):
+		if d.libc == LIBC_ANDROID:
+			ret take_file(d, d.gcc, builtins_name(d))
 		ret take_file(d, d.gcc, str_cat3(d.mem, "lib", name, ".a"))
 	let i: isize = 0
 	while i < dirs.len:
@@ -1001,6 +1106,8 @@ F find_gcc(d: *Driver):
 		d.gcc = d.gcc_option
 		while str_has_suffix(d.gcc, "/"):
 			d.gcc = str_sub(d.gcc, 0, slen(d.gcc) - 1)
+		if !has_gcc(d, d.gcc) && d.libc == LIBC_ANDROID:
+			stop(d.mem, str_cat(d.mem, str_cat3(d.mem, d.gcc, ": no ", builtins_name(d)), " for the target there"))
 		if !has_gcc(d, d.gcc):
 			stop(d.mem, str_cat(d.mem, d.gcc, ": no GCC for the target there (crtbeginS.o and libgcc.a)"))
 		# lib/gcc/<machine>/<version> tells whose C library it is for; another directory is taken to be for the target's.
@@ -1012,9 +1119,29 @@ F find_gcc(d: *Driver):
 	if has_gcc(d, d.crt_dir):
 		d.gcc = d.crt_dir
 		ret
+	if d.libc == LIBC_ANDROID:
+		clang_beside(d)
+		ret
 	gcc_under(d, str_cat(d.mem, d.sysroot, "/usr"))
 	if slen(d.gcc) == 0 && slen(d.sysroot) > 0:
 		gcc_under(d, "/usr")
+	ret
+
+# clang_beside looks for the files of the newest clang of the NDK, which are beside its sysroot.
+F clang_beside(d: *Driver):
+	if slen(d.sysroot) == 0:
+		ret
+	let top = str_cat(d.mem, d.sysroot, "/../lib/clang")
+	if str_index_byte(d.sysroot, 47) >= 0 && !str_has_suffix(d.sysroot, ".."):
+		top = str_cat(d.mem, str_sub(d.sysroot, 0, str_last_index_byte(d.sysroot, 47)), "/lib/clang")
+	let versions = list_dir(d, top, "")
+	sort(&versions, true)
+	let i: isize = 0
+	while i < versions.len && slen(d.gcc) == 0:
+		let dir = str_cat3(d.mem, join(d, top, versions.data[i]), "/lib", "/linux")
+		if has_gcc(d, dir):
+			d.gcc = dir
+		i = i + 1
 	ret
 
 F max(a: isize, b: isize) -> isize:
@@ -1023,6 +1150,8 @@ F max(a: isize, b: isize) -> isize:
 	ret b
 
 F has_gcc(d: *Driver, dir: Str) -> bool:
+	if d.libc == LIBC_ANDROID:
+		ret slen(take_file(d, dir, builtins_name(d))) > 0
 	let begin = locate(d, join(d, dir, "crtbeginS.o"))
 	let library = locate(d, join(d, dir, "libgcc.a"))
 	ret slen(begin) > 0 && slen(library) > 0 && fits(d, begin, 0) && fits(d, library, 0)

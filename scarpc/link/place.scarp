@@ -25,7 +25,6 @@ pub C RANK_CODE: isize = 100
 pub C RANK_GUARDED: isize = 200
 pub C RANK_DATA: isize = 300
 pub C RANK_NONE: isize = 400
-pub C PAGE: u64 = 4096
 
 # output_name is the section of the output that an input's section goes to: .text.f goes to .text.
 pub F output_name(name: Str) -> Str:
@@ -239,7 +238,7 @@ pub F link_place(l: *Linker, headers: u64):
 			break
 		if s.rank / 100 != group:
 			group = s.rank / 100
-			here = align_up(here, PAGE)
+			here = align_up(here, l.page)
 		if (s.flags & SHF_TLS) != 0 && l.tls_end == 0:
 			# The threads' copies are aligned for all of it, .tbss too.
 			here = align_up(here, l.tls_align)

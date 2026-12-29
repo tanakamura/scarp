@@ -22,8 +22,10 @@ driver は、C library と GCC の file を探し、入力の前後に並べ、s
 | link の形 | 動的か static か | `-static` | 動的な PIE（libc が `none` ならいつも static） |
 
 - 機械が推測できることは受け取らない。探せばわかることは表に持たない。
-- OS は軸にしない。libc で決まる（glibc・musl は Linux、freebsd は FreeBSD）。`none` だけは決まらず、今は Linux とする。ほかの OS の `none` が要るときに軸を足す。
+- OS は軸にしない。libc で決まる（glibc・musl は Linux、freebsd は FreeBSD、android は Android）。`none` だけは決まらず、今は Linux とする。ほかの OS の `none` が要るときに軸を足す。
 - 避けられない依存が 2 つある。動的リンカの path は arch と libc の組で決まる。GCC の file は libc に合わせて作られている（「決める順」の 5）。
+- Android の版（API）は軸にせず、libc の名前に含める。版ごとに別の libc（start file と、library の記号の一覧）が置かれていて、ほかの libc には意味がないため。
+  古い Android で動くかどうかが変わるので推測せず、書いていなければ、sysroot にある版を並べて止まる。
 - triple（`aarch64-linux-gnu`）は軸を混ぜた名前なので、directory を探すときの名前としてだけ使う。
 - **C library の file は、必ず 1 つの sysroot から取る。** 別の場所から補うのは GCC の file だけ。host の C library に黙って落ちることはない。
 
@@ -32,11 +34,11 @@ driver は、C library と GCC の file を探し、入力の前後に並べ、s
 | option | 意味 |
 |---|---|
 | `--arch A` | `x86_64`、`aarch64` |
-| `--libc L` | `glibc`、`musl`、`freebsd`、`none`。`none` は[下](#libc-が-none-のとき) |
-| `--target TRIPLE` | `--arch` と `--libc` の別表記。`ARCH[-VENDOR]-linux[-gnu\|-musl]`、`ARCH[-VENDOR]-freebsd[版]`。vendor は無視する。`-gnu`・`-musl` がなければ libc は書かなかったのと同じ。`--arch`・`--libc` と食い違えば誤り。`none` は書けない |
+| `--libc L` | `glibc`、`musl`、`freebsd`、`android<API>`（`android35`）、`none`。`none` は[下](#libc-が-none-のとき) |
+| `--target TRIPLE` | `--arch` と `--libc` の別表記。`ARCH[-VENDOR]-linux[-gnu\|-musl\|-android<API>]`、`ARCH[-VENDOR]-freebsd[版]`。vendor は無視する。`-gnu`・`-musl` がなければ libc は書かなかったのと同じ。`--arch`・`--libc` と食い違えば誤り。`none` は書けない |
 | `--sysroot S` | directory、または `ssh://[USER@]HOST[:PORT][/PATH]` |
 | `--refresh-sysroot` | ssh の sysroot の一覧を取り直す。ほかの sysroot では誤り |
-| `--gcc-dir DIR` | `crtbeginS.o` と `libgcc.a` のある directory そのもの |
+| `--gcc-dir DIR` | `crtbeginS.o` と `libgcc.a` のある directory そのもの。Android では `libclang_rt.builtins-ARCH-android.a` のあるもの |
 | `--dynamic-linker PATH` | target の上の path。存在は確かめない。static では誤り |
 | `-L DIR`、`-l NAME`、`-l:FILE` | library。`-L=DIR` は sysroot の中の `DIR` |
 | `-Bstatic`、`-Bdynamic` | 以後の `-l` で `.a` だけを探すか、`.so` を先に探すか |
@@ -59,9 +61,11 @@ source の中の表で、外の file にはしない。
 | glibc | `libc.so` が linker script。`libc.so` がなく `libc.so.6` がある | `Scrt1.o`、`crti.o`、`crtbeginS.o` | `libgcc.a`、`libgcc_s`（as-needed）、libc、`libgcc.a`、`crtendS.o`、`crtn.o` |
 | musl | `libc.so` が ELF | 同じ | 同じ |
 | freebsd | `crt1.o` の `EI_OSABI` が 9。`libc.so.7` がある | 同じ | 同じ |
+| android | `crtbegin_dynamic.o` がある | `crtbegin_dynamic.o` | builtins、`libunwind.a`、`libdl`、libc、builtins、`libunwind.a`、`crtend_android.o` |
 | none | | なし | なし |
 
 `-static` では `crt1.o`・`crtbeginT.o`・`crtend.o` と、`libgcc_s` の代わりに `libgcc_eh.a`。互いに要るので、`libgcc.a`・`libgcc_eh.a`・libc は group にする。
+Android の `-static` は `crtbegin_static.o` で、後ろの builtins・`libunwind.a`・libc を group にし、`libdl` は入れない。builtins は `libclang_rt.builtins-ARCH-android.a` のことで、`-lgcc` もこれを指す。
 
 **arch と libc の組**：動的リンカと、scarpc へ渡す target。
 
@@ -71,13 +75,16 @@ source の中の表で、外の file にはしない。
 | `aarch64`、glibc | `/lib/ld-linux-aarch64.so.1` | `aarch64-linux` |
 | musl | `/lib/ld-musl-ARCH.so.1` | `ARCH-linux` |
 | freebsd | `/libexec/ld-elf.so.1` | `ARCH-freebsd` |
+| android | `/system/bin/linker64` | `ARCH-android` |
 
 **場所**（`<machine>` は `ARCH-*linux*`、`ARCH-*freebsd*`）
 
 ```text
 cross の sysroot   /usr/<machine>/{sys-root, sys-root/*, sysroot, libc, そのもの}
 sysroot の中       usr/lib/<machine>  lib/<machine>  usr/lib64  lib64  usr/lib  lib  usr/lib/musl/lib
+Android の sysroot  usr/lib/ARCH-linux-android/{API, そのもの}
 GCC                {lib,lib64}/gcc/<machine>/<版>   lib/gcc-cross/<machine>/<版>
+Android の builtins SYSROOT/../lib/clang/<版>/lib/linux、libunwind.a はその中の ARCH/
 ```
 
 名前の順に見る。版は、中の数の並びで新しいものから（`14.4.1` は `14.2.0` より、`fc45` は `fc44` より先）。同じなら名前の順。
@@ -100,7 +107,9 @@ machine が 2 つ以上あるか、1 つもなければ、`--arch` を求めて�
   package を足しただけで libc が変わらないようにするため。
 - どれにも当たらなければ、見た場所と、`--sysroot`・`--libc` を案内して止まる。
 
-crt と、driver が並べる libc は、当たった `crt1.o` と同じ directory から取る。`-L` は見ない。その directory が 2 つ以上あれば、表の順で最初のもの。
+Android では `crt1.o` の代わりに、書かれた版の directory の `crtbegin_dynamic.o` を探す。
+
+crt と、driver が並べる libc は、当たった `crt1.o` と同じ directory から取る（Android の `libc.a` は版によらず 1 つで、その上の directory にある）。`-L` は見ない。その directory が 2 つ以上あれば、表の順で最初のもの。
 
 **4. sysroot の中で見る directory。** 表の順。ただし、見分けた libc が target と違う directory は使わない。
 libc のない directory（Debian の `usr/lib` など）は使う。machine の違いは file ごとに確かめる。
@@ -108,6 +117,7 @@ libc のない directory（Debian の `usr/lib` など）は使う。machine の
 **5. GCC。** `--gcc-dir`。なければ、crt と同じ directory（FreeBSD）、sysroot の `/usr`、host の `/usr` の順で、先に見つかったほう。
 
 - それぞれの中では、arch の合うもののうち libc も同じものを先にし、その中で一番新しい版。GCC の libc は `<machine>` の名前で決める。Linux と FreeBSD の GCC は互いの代わりにしない。`--gcc-dir` も親の directory の名前で決め、`<machine>` の形でなければ target と同じとみなす。
+- Android には GCC の file がなく、代わりが NDK の clang の directory にある。`--gcc-dir`、なければ sysroot の隣の `lib/clang` の一番新しい版だけを見る（NDK の外の clang は、NDK の library と合うとは限らない）。
 - 見つからなければ GCC の file を並べずに進む。`--gcc-dir` を書いたのに使える file がなければ誤り。
 - libc の違う GCC しかないときと、`libgcc_s` が見つからないときは、`libgcc_s` の代わりに `libgcc_eh.a` を使う。
   新しい GCC の `libgcc_eh.a` は glibc 2.35 の `_dl_find_object` を使うので、musl や古い glibc では、例外を使う object の link が失敗することがある。
@@ -237,7 +247,8 @@ scarpc は渡されていない名前を誤りにする。
 
 ## 実装の状態
 
-ssh の sysroot と `--refresh-sysroot` のほかは実装した。test は 2 つ。
+ssh の sysroot と `--refresh-sysroot` のほかは実装した。test は 3 つ。
 
 - `tests/link.py` の `layout_…`：[調べた結果](toolchain-layouts.md)の表の配置を小さい directory に作り、`chroot` の中で driver を動かして並びを確かめる。
 - `tests/freebsd.py`：FreeBSD の program を作り、仮想機械で動かして clang と lld のものと比べる。file を取ってくる必要があるので `make test` には入れない。
+- `tests/android.py`：NDK の file で Android の program を作り、ssh で入れる端末で動かす。端末の上で scarpc が自分を作り直すことも確かめる。これも `make test` には入れない。

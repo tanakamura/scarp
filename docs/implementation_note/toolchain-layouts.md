@@ -70,6 +70,22 @@ static link した driver と scarpc を container に入れて動かした。aa
 - Fedora は GCC 自身も自分の sysroot package を見つけない。`--sysroot` を書いて使うもの。
 - cross 用の directory には C library と GCC のものしかない。ほかの library が package で入るのは Debian の multiarch だけだった。
 
+## Android の NDK
+
+NDK r29 の `toolchains/llvm/prebuilt/linux-x86_64`。
+
+```text
+sysroot/usr/lib/<ARCH>-linux-android/<API>/   crtbegin_dynamic.o crtbegin_static.o crtend_android.o libc.so libm.so libdl.so …（21 から 35）
+sysroot/usr/lib/<ARCH>-linux-android/         libc.a libm.a libc++_static.a libc++abi.a libc++_shared.so（版によらない）
+lib/clang/21/lib/linux/                       libclang_rt.builtins-<ARCH>-android.a
+lib/clang/21/lib/linux/<ARCH>/                libunwind.a
+```
+
+- `crt1.o`・`crti.o`・`crtn.o`・`libgcc` はない。`.so` は linker script でなく、記号の一覧だけの ELF。
+- 動的リンカは `/system/bin/linker64`。thread-local のデータの segment は 64 byte に揃っていなければ起動を断られる。揃えるのは API 29 以上の `crtbegin_*.o`。
+- 端末には開発用の file がない。scarpc を端末で使うときは、NDK の上の file を写す。
+- 静的な library の debug 情報は zstd で圧縮してある。
+
 ## clang の driver
 
 clang 23.1.7 の動作と、同じ版の `clang/lib/Driver/ToolChains/{Gnu,Linux,MinGW,MSVC}.cpp`。
@@ -106,4 +122,4 @@ msvcrt 版（`msvcrt.dll` を import）も ucrt 版（`api-ms-win-crt-*.dll` を
 
 - Arch の mingw package、Gentoo、NixOS、Arm の配布物、crosstool-NG の実物。
 - MSVC と Windows SDK の実物。
-- aarch64 の program を実際に link して動かすこと（scarpc がまだ作れない）。
+- aarch64 の musl の program を動かすこと。

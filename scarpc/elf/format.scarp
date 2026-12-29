@@ -6,6 +6,7 @@ pub C ELF_TYPE_REL: isize = 1
 pub C ELF_TYPE_EXEC: isize = 2
 pub C ELF_TYPE_DYN: isize = 3
 pub C ELF_MACHINE_X8664: isize = 62
+pub C ELF_MACHINE_AARCH64: isize = 183
 pub C ELF_HEADER_SIZE: isize = 64
 pub C ELF_SEGMENT_SIZE: isize = 56
 pub C ELF_SECTION_SIZE: isize = 64

@@ -639,8 +639,8 @@ F run(mem: *Arena, args: Vec[Str], out_code: *isize) -> Err:
 	let target = target_find(mem, opt.target)
 	if target == null:
 		ret str_cat(mem, str_cat3(mem, "UnknownTarget: ", opt.target, " is none of "), target_names())
-	if opt.builtin_start && !str_eq(target.name, "x86_64-linux"):
-		ret str_cat3(mem, "ConflictingOptions: --builtin-start is for x86_64-linux, not ", target.name, "")
+	if opt.builtin_start && (target.arch == ARCH_WASM || str_eq(target.name, "x86_64-freebsd")):
+		ret str_cat3(mem, "ConflictingOptions: --builtin-start is for Linux, not ", target.name, "")
 	target_set_features(mem, target, opt.features)
 	if opt.verify_debug && !target.debug_view:
 		ret str_cat3(mem, "NoDebugInformation: --verify-debug does not go with --target ", target.name, "")
@@ -651,7 +651,7 @@ F run(mem: *Arena, args: Vec[Str], out_code: *isize) -> Err:
 		ret str_cat3(mem, "NoExecutable: --emit=exe does not go with --target ", target.name, ", whose objects another linker takes")
 	let object = heap_buf_new()
 	if slen(opt.entry) == 0:
-		let el = link_output(mem, null, &opt, &object)
+		let el = link_output(mem, target, null, &opt, &object)
 		if mem_gives_back():
 			buf_free(&object)
 		ret el
@@ -719,7 +719,7 @@ F run_program(mem: *Arena, program: *VProgram, options: *Options, start: u64, bu
 		if err_is(eh):
 			ret eh
 	if program.for_link:
-		let ek = link_output(mem, program, options, object)
+		let ek = link_output(mem, program.target, program, options, object)
 		if err_is(ek):
 			ret ek
 	let bytes = buf_text(object)
@@ -757,7 +757,7 @@ F side_output(mem: *Arena, opt: *Options, path: Str, other: Str) -> Err:
 	ret err_none()
 
 # link_output links the program (null: none) and the files into the executable and writes it.
-F link_output(mem: *Arena, program: *VProgram, opt: *Options, out: *Buf) -> Err:
+F link_output(mem: *Arena, target: *Target, program: *VProgram, opt: *Options, out: *Buf) -> Err:
 	if slen(opt.output) == 0:
 		ret "MissingOutput"
 	let e0 = side_output(mem, opt, opt.output, str_empty())
@@ -771,7 +771,7 @@ F link_output(mem: *Arena, program: *VProgram, opt: *Options, out: *Buf) -> Err:
 	if err_is(e0):
 		ret e0
 	let map = buf_new(mem)
-	let e = backend_link(mem, program, &opt.link, opt.builtin_start, out, &map)
+	let e = backend_link(mem, target, program, &opt.link, opt.builtin_start, out, &map)
 	if err_is(e):
 		ret e
 	if opt.link.map:

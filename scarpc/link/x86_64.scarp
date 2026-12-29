@@ -1,0 +1,251 @@
+unit
+
+# The relocations of x86-64: the field each fills, what it asks for (scan) and what it gets (apply).
+
+# x86_rela_width is the number of bytes of the field a relocation fills; 0 for none and for a kind that is not known.
+pub F x86_rela_width(kind: isize) -> u64:
+	if kind == R_X86_64_64 || kind == R_X86_64_PC64 || kind == R_X86_64_GOTOFF64 || kind == R_X86_64_GOTPC64 || kind == R_X86_64_GOTPCREL64:
+		ret 8
+	if kind == R_X86_64_DTPOFF64 || kind == R_X86_64_TPOFF64 || kind == R_X86_64_SIZE64:
+		ret 8
+	if kind == R_X86_64_16 || kind == R_X86_64_PC16:
+		ret 2
+	if kind == R_X86_64_8 || kind == R_X86_64_PC8:
+		ret 1
+	if kind == R_X86_64_NONE || kind == R_X86_64_TLSDESC_CALL:
+		ret 0
+	ret 4
+
+pub F x86_rela_known(kind: isize) -> bool:
+	if kind >= R_X86_64_NONE && kind <= R_X86_64_PC32:
+		ret true
+	if kind == R_X86_64_PLT32 || (kind >= R_X86_64_GOTPCREL && kind <= R_X86_64_PC8) || (kind >= R_X86_64_DTPOFF64 && kind <= R_X86_64_GOTPC32):
+		ret true
+	ret kind == R_X86_64_GOTPCREL64 || kind == R_X86_64_GOTPC64 || (kind >= R_X86_64_SIZE32 && kind <= R_X86_64_TLSDESC_CALL) || kind == R_X86_64_GOTPCRELX || kind == R_X86_64_REX_GOTPCRELX
+
+# x86_got_direct tells whether a load of the address of s from the GOT, or a call through it, becomes the address itself:
+# the instruction at the field (at) is a mov with a REX prefix or a call.
+pub F x86_got_direct(s: *Sym, kind: isize, bytes: *const u8, at: u64) -> bool:
+	if !sym_inside(s) || at < 2:
+		ret false
+	let op = *offset(bytes, cvt(isize, at) - 2)
+	if kind == R_X86_64_REX_GOTPCRELX:
+		ret op == 139
+	ret kind == R_X86_64_GOTPCRELX && op == 255 && *offset(bytes, cvt(isize, at) - 1) == 21
+
+# is_branch tells whether the 4-byte field at is that of a call or a jump.
+pub F is_branch(bytes: *const u8, at: u64) -> bool:
+	if at < 1:
+		ret false
+	let op = *offset(bytes, cvt(isize, at) - 1)
+	if op == 232 || op == 233:
+		ret true
+	ret at >= 2 && (op & 240) == 128 && *offset(bytes, cvt(isize, at) - 2) == 15
+
+# tls_call is the length of the code that asks __tls_get_addr for an address, whose first field is that of r (TLSGD or
+# TLSLD) and whose call has the relocation index; 0 if it is not the code the ABI prescribes. In a static executable
+# the offset from the thread pointer is known, and the code becomes one that adds it.
+pub F tls_call(l: *Linker, p: *LinkPiece, r: *Rela, index: isize) -> isize:
+	let call = zero(Rela)
+	if index >= p.rela_count || !rela_at(l, p, index, &call) || !str_eq(call.sym.name, "__tls_get_addr"):
+		ret 0
+	if r.at < 4 || call.at < r.at + 5 || call.at > r.at + 8:
+		ret 0
+	# lea rdi, [rip+x]
+	let code = offset(p.bytes, cvt(isize, r.at) - 3)
+	if *code != 72 || *offset(code, 1) != 141 || *offset(code, 2) != 61:
+		ret 0
+	let near = *offset(p.bytes, cvt(isize, call.at) - 1) == 232
+	let slot = *offset(p.bytes, cvt(isize, call.at) - 2) == 255 && *offset(p.bytes, cvt(isize, call.at) - 1) == 21
+	if !near && !slot:
+		ret 0
+	if r.kind == R_X86_64_TLSGD:
+		if call.at != r.at + 8 || *offset(code, -1) != 102:
+			ret 0
+		ret 16
+	if near && call.at == r.at + 5:
+		ret 12
+	if slot && call.at == r.at + 6:
+		ret 13
+	ret 0
+
+# is_descriptor_load tells whether the 4-byte field at is that of lea reg, [rip+x], which loads the address of a
+# descriptor. A static executable has none, for nothing fills them: the instruction becomes mov reg, offset, and the
+# call through the descriptor does nothing.
+pub F is_descriptor_load(bytes: *const u8, at: u64) -> bool:
+	if at < 3:
+		ret false
+	let code = offset(bytes, cvt(isize, at) - 3)
+	ret (*code & 251) == 72 && *offset(code, 1) == 141 && (*offset(code, 2) & 199) == 5
+
+# x86_apply_rela fills the field at of r, whose address is place.
+pub F x86_apply_rela(l: *Linker, p: *LinkPiece, r: *Rela, at: *u8, place: u64):
+	let kind = r.kind
+	let s = r.sym
+	let width = x86_rela_width(kind)
+	if !l.pie && kind == R_X86_64_TLSDESC_CALL && r.at + 2 <= p.size && *at == 255 && *offset(at, 1) == 16:
+		# call [rax] becomes a nop (is_descriptor_load).
+		*at = 102
+		*offset(at, 1) = 144
+	if width == 0:
+		ret
+	let gone = rela_gone(r)
+	let target = sym_address(l, s)
+	let addend = cvt(u64, r.addend)
+	let value = target + addend
+	# 1: the field takes the value as a signed number, 2: as an unsigned one.
+	let range: isize = 1
+	if kind == R_X86_64_64:
+		if (p.flags & SHF_ALLOC) == 0 && gone:
+			value = rela_gone_value(p)
+	elif kind == R_X86_64_32:
+		range = 2
+		if gone:
+			value = 0
+	elif kind == R_X86_64_PC32 || kind == R_X86_64_PLT32 || kind == R_X86_64_PC64 || kind == R_X86_64_PC16 || kind == R_X86_64_PC8:
+		if s.plt != 0:
+			value = plt_address(l, s) + addend
+		elif s.state == SYM_UNDEFINED && kind == R_X86_64_PLT32:
+			# A call of a weak function nobody defines, which the program does not make.
+			value = place
+		value = value - place
+	elif kind == R_X86_64_GOTPCREL || kind == R_X86_64_GOTPCRELX || kind == R_X86_64_REX_GOTPCRELX || kind == R_X86_64_GOTPCREL64:
+		if x86_got_direct(s, kind, p.bytes, r.at):
+			# mov becomes lea, and call [slot] an addr32 call.
+			if kind == R_X86_64_REX_GOTPCRELX:
+				*offset(at, -2) = 141
+			else:
+				*offset(at, -2) = 103
+				*offset(at, -1) = 232
+			value = value - place
+		else:
+			value = got_address(l, s.got) + addend - place
+	elif kind == R_X86_64_GOTPC32 || kind == R_X86_64_GOTPC64:
+		value = piece_address(l.got_piece) + addend - place
+	elif kind == R_X86_64_GOTOFF64:
+		value = value - piece_address(l.got_piece)
+	elif kind == R_X86_64_TLSGD:
+		value = got_address(l, s.tls_pair) + addend - place
+	elif kind == R_X86_64_TLSLD:
+		value = got_address(l, l.module_got) + addend - place
+	elif kind == R_X86_64_GOTTPOFF:
+		value = got_address(l, s.tls_got) + addend - place
+	elif !l.pie && kind == R_X86_64_GOTPC32_TLSDESC:
+		let rex = *offset(at, -3)
+		*offset(at, -3) = cvt(u8, 72 | (rex >> 2 & 1))
+		*offset(at, -2) = 199
+		*offset(at, -1) = cvt(u8, 192 | (*offset(at, -1) >> 3 & 7))
+		value = tls_offset(l, s, addend + 4)
+	elif kind == R_X86_64_GOTPC32_TLSDESC:
+		value = got_address(l, s.tls_desc) + addend - place
+	elif kind == R_X86_64_TPOFF32 || kind == R_X86_64_TPOFF64:
+		value = tls_offset(l, s, addend)
+	elif kind == R_X86_64_DTPOFF32 || kind == R_X86_64_DTPOFF64:
+		value = value - l.tls_start
+		if !l.pie && (p.flags & SHF_ALLOC) != 0:
+			# What it is added to is the thread pointer now (write_tls_call).
+			value = tls_offset(l, s, addend)
+	elif kind == R_X86_64_SIZE32 || kind == R_X86_64_SIZE64:
+		value = s.size + addend
+		range = 2
+	if width == 8:
+		put_u64(at, value)
+		ret
+	if width == 4:
+		if (range == 1 && cvt(u64, cvt(i64, cvt(i32, value))) != value) || (range == 2 && value > 4294967295):
+			link_error(l, piece_place(l, p), "too far for a field of 32 bits: ", s.name)
+		put_u32(at, cvt(u32, value))
+		ret
+	let high = cvt(i64, value) >> (width * 8 - 1)
+	if high != 0 && high != -1 && (kind == R_X86_64_PC16 || kind == R_X86_64_PC8 || high != 1):
+		link_error(l, piece_place(l, p), "too far for a short field: ", s.name)
+	*at = cvt(u8, value)
+	if width == 2:
+		*offset(at, 1) = cvt(u8, value >> 8)
+	ret
+
+# write_tls_call writes size bytes in place of a call of __tls_get_addr whose first field is at (tls_call).
+pub F write_tls_call(l: *Linker, p: *LinkPiece, r: *Rela, at: *u8, size: isize):
+	# mov rax, fs:0; after it, for the address of one variable, lea rax, [rax+offset].
+	let start = offset(at, -3)
+	if r.kind == R_X86_64_TLSGD:
+		start = offset(at, -4)
+		memcpy(start, "\x64\x48\x8b\x04\x25\x00\x00\x00\x00\x48\x8d\x80".data, 12)
+		let value = tls_offset(l, r.sym, 0)
+		if cvt(u64, cvt(i64, cvt(i32, value))) != value:
+			link_error(l, piece_place(l, p), "too far for a field of 32 bits: ", r.sym.name)
+		put_u32(offset(start, 12), cvt(u32, value))
+		ret
+	memset(start, 102, cvt(usize, size - 9))
+	memcpy(offset(start, size - 9), "\x64\x48\x8b\x04\x25\x00\x00\x00\x00".data, 9)
+	ret
+
+# x86_scan_rela is scan_rela for the kinds of x86-64.
+pub F x86_scan_rela(l: *Linker, p: *LinkPiece, r: *Rela):
+	let kind = r.kind
+	let s = r.sym
+	if kind == R_X86_64_64:
+		need_absolute(l, p, r)
+	elif kind == R_X86_64_32 || kind == R_X86_64_32S || kind == R_X86_64_16 || kind == R_X86_64_8:
+		if sym_is_chooser(s):
+			need_plt(l, s)
+		if l.pie && !sym_fixed(s) && s.state != SYM_UNDEFINED:
+			link_error(l, piece_place(l, p), "an address of 32 bits (compile it with -fPIE): ", s.name)
+	elif kind == R_X86_64_PLT32:
+		need_near(l, p, s, true)
+	elif kind == R_X86_64_PC32 || kind == R_X86_64_PC64 || kind == R_X86_64_PC16 || kind == R_X86_64_PC8:
+		need_near(l, p, s, kind == R_X86_64_PC32 && is_branch(p.bytes, r.at))
+	elif kind == R_X86_64_GOTPCREL || kind == R_X86_64_GOTPCRELX || kind == R_X86_64_REX_GOTPCRELX || kind == R_X86_64_GOTPCREL64:
+		if !x86_got_direct(s, kind, p.bytes, r.at):
+			need_got(l, s)
+	elif kind == R_X86_64_GOTOFF64:
+		if s.state == SYM_SHARED:
+			link_error(l, piece_place(l, p), "a place of its own is outside the executable: ", s.name)
+	elif kind == R_X86_64_TLSGD:
+		if s.tls_pair == 0:
+			s.tls_pair = got_add(l, GOT_PAIR, s)
+	elif kind == R_X86_64_TLSLD:
+		if l.module_got == 0:
+			l.module_got = got_add(l, GOT_MODULE, null)
+	elif kind == R_X86_64_GOTTPOFF:
+		if s.tls_got == 0:
+			s.tls_got = got_add(l, GOT_THREAD, s)
+	elif !l.pie && kind == R_X86_64_GOTPC32_TLSDESC:
+		if s.state != SYM_DEFINED || !is_descriptor_load(p.bytes, r.at):
+			link_error(l, piece_place(l, p), "a thread-local descriptor that is not linked: ", s.name)
+	elif kind == R_X86_64_GOTPC32_TLSDESC:
+		if s.tls_desc == 0:
+			s.tls_desc = got_add(l, GOT_DESCRIPTOR, s)
+	elif kind == R_X86_64_TPOFF32 || kind == R_X86_64_TPOFF64 || kind == R_X86_64_DTPOFF32 || kind == R_X86_64_DTPOFF64:
+		if s.state != SYM_DEFINED && (l.pie || s.wanted):
+			link_error(l, piece_place(l, p), "thread-local data that is not in the executable: ", s.name)
+	ret
+
+# x86_own_field fills the field to, at place, of the compiler's own code.
+pub F x86_own_field(l: *Linker, reloc: *Relocation, field: *Field, to: *u8, place: u64):
+	let target: u64 = 0
+	if field.sym == null:
+		target = piece_address(field.piece) + field.at
+	elif reloc.kind == RELOC_GOTPCRELX:
+		if field.sym.got != 0:
+			target = got_address(l, field.sym.got)
+		else:
+			*offset(to, -2) = 141
+			target = sym_address(l, field.sym)
+	elif field.sym.plt != 0:
+		target = plt_address(l, field.sym)
+	else:
+		target = sym_address(l, field.sym)
+	let value = target - (place + cvt(u64, reloc.distance))
+	if cvt(u64, cvt(i64, cvt(i32, value))) != value:
+		link_error(l, l.own_file.name, "too far for a field of 32 bits: ", reloc.target)
+	put_u32(to, cvt(u32, value))
+	ret
+
+# x86_plt_entry writes the entry at place of the PLT: jmp [rip + slot], then int3 up to the next one.
+pub F x86_plt_entry(to: *u8, place: u64, slot: u64):
+	*to = 255
+	*offset(to, 1) = 37
+	put_u32(offset(to, 2), cvt(u32, slot - (place + 6)))
+	memset(offset(to, 6), 204, 10)
+	ret

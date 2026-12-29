@@ -1,0 +1,719 @@
+unit
+
+# Instruction selection: IR to LIR over virtual registers. Constants and addresses are made again at each use; a slot, a
+# symbol, an offset or a scaled index folds into the memory operand of a load or a store, and the emission makes the
+# instructions a combination needs; a comparison used only by the next trap or branch fuses with its jump.
+
+# A64Symbol is what LOp.sym describes: the name a relocation aims at, and whether its address is read from the GOT.
+pub R A64Symbol:
+	name: Str
+	got: bool
+
+pub F a64_symbol_new(ar: *Arena, name: Str, got: bool) -> *A64Symbol:
+	let s = ptrcast(*A64Symbol, arena_alloc(ar, sizeof(A64Symbol)))
+	s.name = name
+	s.got = got
+	ret s
+
+# a64_string_name is the label of string i of a function.
+pub F a64_string_name(mem: *Arena, function: *VFunction, i: isize) -> Str:
+	ret str_cat(mem, str_cat3(mem, ".Lscarp_string_", itoa(mem, i), "_"), itoa(mem, function.id + 1))
+
+pub F a64_symbol(s: *ISel, sym: *IrSymbol) -> *A64Symbol:
+	let ar = s.lf.arena
+	if sym.kind == IR_SYMBOL_STRING:
+		ret a64_symbol_new(ar, a64_string_name(ar, s.f.function, sym.index), false)
+	if sym.kind == IR_SYMBOL_CONST:
+		ret a64_symbol_new(ar, str_cat(ar, ".Lscarp_const_", itoa(ar, sym.index)), false)
+	ret a64_symbol_new(ar, sym.name, sym.external)
+
+pub F a64_emit(s: *ISel, op: isize, a: *LOp, b: *LOp, c: *LOp) -> *LInst:
+	let i = isel_emit(s, op, a, b)
+	i.c = c
+	ret i
+
+pub F a64_r(s: *ISel, r: isize) -> *LOp:
+	ret lreg(s.lf.arena, r, 8)
+
+pub F a64_i(s: *ISel, v: i64) -> *LOp:
+	ret limm(s.lf.arena, cvt(u64, v))
+
+# a64_reg is a register holding v's value: its own, or a fresh copy of a value made at its use.
+pub F a64_reg(s: *ISel, v: *IrValue) -> isize:
+	let ar = s.lf.arena
+	if s.folded.data[v.id]:
+		# Folded into other instructions, it is made where a register of it is needed.
+		let f = isel_new_reg(s)
+		if v.op == IR_ADD:
+			isel_emit(s, A_LEA, a64_r(s, f), a64_address(s, v, 0, 0))
+		elif v.op == IR_AND:
+			a64_emit(s, A_AND, a64_r(s, f), a64_r(s, a64_reg(s, inline ir_arg(v, 0))), a64_logic_operand(s, inline ir_arg(v, 1)))
+		else:
+			a64_emit(s, A_LSL, a64_r(s, f), a64_r(s, a64_reg(s, inline ir_arg(v, 0))), a64_i(s, inline ir_arg(v, 1).aux))
+		ret f
+	if !isel_remat(v):
+		let r = s.regs.data[v.id]
+		if r < 0:
+			fatal("isel: a value used before it is made")
+		ret r
+	if v.op == IR_CONST && ik_float(v.kind):
+		let x = isel_new_fp(s)
+		isel_emit(s, A_FIMM, lreg(ar, x, ik_width(v.kind)), a64_i(s, v.aux))
+		ret x
+	let d = isel_new_reg(s)
+	if v.op == IR_CONST:
+		isel_emit(s, A_MOV, a64_r(s, d), a64_i(s, v.aux))
+	elif v.op == IR_SYM_ADDR && v.sym.external:
+		let m = lmem(ar, -1, 0, 8)
+		m.sym = ptrcast(*void, a64_symbol(s, v.sym))
+		isel_emit(s, A_LDR, a64_r(s, d), m)
+	else:
+		isel_emit(s, A_LEA, a64_r(s, d), a64_address(s, v, 0, 0))
+	ret d
+
+# a64_address is the memory operand of width w at p + off.
+pub F a64_address(s: *ISel, p: *IrValue, off: i64, w: isize) -> *LOp:
+	let ar = s.lf.arena
+	if p.op == IR_SLOT_ADDR:
+		let m = lmem(ar, A64_SP, off, w)
+		m.slot = p.slot
+		ret m
+	if p.op == IR_SYM_ADDR && !p.sym.external && off >= 0 && off < 1048576:
+		let m = lmem(ar, -1, off, w)
+		m.sym = ptrcast(*void, a64_symbol(s, p.sym))
+		ret m
+	if p.op == IR_OFF_PTR && ir_fits32(off + p.aux):
+		ret a64_address(s, inline ir_arg(p, 0), off + p.aux, w)
+	if p.op == IR_ADD && s.folded.data[p.id]:
+		# base + index * scale: the index scaled by a folded shift, or as it is.
+		let y = inline ir_arg(p, 1)
+		let scale: isize = 1
+		let more: i64 = 0
+		if y.op == IR_SHL && s.folded.data[y.id]:
+			scale = cvt(isize, cvt(u64, 1) << cvt(u64, inline ir_arg(y, 1).aux))
+			y = inline ir_arg(y, 0)
+		if y.op == IR_ADD && s.folded.data[y.id]:
+			# (x + c) * scale: x is the index.
+			more = inline ir_arg(y, 1).aux * cvt(i64, scale)
+			y = inline ir_arg(y, 0)
+		let index = a64_reg(s, y)
+		let m = a64_address(s, inline ir_arg(p, 0), off + more, w)
+		if m.base < 0 || m.index >= 0:
+			m = lmem(ar, a64_reg(s, inline ir_arg(p, 0)), off + more, w)
+		m.index = index
+		m.scale = scale
+		ret m
+	ret lmem(ar, a64_reg(s, p), off, w)
+
+# a64_arith_operand is v as the last operand of an addition, a subtraction or a comparison: an immediate that fits, else
+# a register. In 4 bytes only the low half of a constant counts.
+pub F a64_arith_operand(s: *ISel, v: *IrValue, w: isize) -> *LOp:
+	if v.op == IR_CONST:
+		let n = v.aux
+		if w == 4:
+			n = cvt(i64, (cvt(u64, n) & 4294967295) ^ 2147483648) - 2147483648
+		if a64_arith_fits(n):
+			ret a64_i(s, n)
+	ret a64_r(s, a64_reg(s, v))
+
+pub F a64_logic_operand(s: *ISel, v: *IrValue) -> *LOp:
+	if v.op == IR_CONST && a64_logic_field(cvt(u64, v.aux), 8) >= 0:
+		ret a64_i(s, v.aux)
+	ret a64_r(s, a64_reg(s, v))
+
+# a64_canon makes register d the canonical image of kind from its low bytes.
+pub F a64_canon(s: *ISel, d: isize, kind: isize):
+	let w = ik_width(kind)
+	if w == 8 || kind == IK_VOID || ik_float(kind):
+		ret
+	let op = A_UXT
+	if ik_signed(kind):
+		op = A_SXT
+	isel_emit(s, op, a64_r(s, d), lreg(s.lf.arena, d, w))
+	ret
+
+# a64_condition is the condition of an integer comparison.
+pub F a64_condition(cc: isize) -> isize:
+	let of = []isize{A64_EQ, A64_NE, A64_LT, A64_LE, A64_GT, A64_GE, A64_LO, A64_LS, A64_HI, A64_HS}
+	ret of[cvt(usize, cc)]
+
+# a64_float_condition is the condition of a comparison of floats: false, but for !=, when one is a NaN
+# (SPEC-float-nan).
+pub F a64_float_condition(cc: isize) -> isize:
+	let of = []isize{A64_EQ, A64_NE, A64_MI, A64_LS, A64_GT, A64_GE}
+	ret of[cvt(usize, cc)]
+
+# a64_compare emits the comparison of a CMP value and returns its condition.
+pub F a64_compare(s: *ISel, c: *IrValue) -> isize:
+	let ar = s.lf.arena
+	let x = inline ir_arg(c, 0)
+	let y = inline ir_arg(c, 1)
+	let cc = cvt(isize, c.aux)
+	if ik_float(c.aux2):
+		let w = ik_width(c.aux2)
+		let left = lreg(ar, a64_reg(s, x), w)
+		let right: *LOp = null
+		if y.op == IR_CONST && y.aux == 0:
+			right = a64_i(s, 0)
+		else:
+			right = lreg(ar, a64_reg(s, y), w)
+		isel_emit(s, A_FCMP, left, right)
+		ret a64_float_condition(cc)
+	if s.folded.data[x.id] && x.op == IR_AND:
+		isel_emit(s, A_TST, a64_r(s, a64_reg(s, inline ir_arg(x, 0))), a64_logic_operand(s, inline ir_arg(x, 1)))
+		ret a64_condition(cc)
+	let left = a64_r(s, a64_reg(s, x))
+	isel_emit(s, A_CMP, left, a64_arith_operand(s, y, 8))
+	ret a64_condition(cc)
+
+# a64_jump jumps to target when the value c, a bool or a comparison made here, holds. The role of the jump itself is
+# role, that of the comparison ORIGIN_CODE.
+pub F a64_jump(s: *ISel, c: *IrValue, target: *LOp, role: isize):
+	let ar = s.lf.arena
+	s.role = ORIGIN_CODE
+	if c.op != IR_CMP || !s.fused.data[c.id]:
+		let r = a64_reg(s, c)
+		s.role = role
+		isel_emit(s, A_CBNZ, target, a64_r(s, r))
+		ret
+	let x = inline ir_arg(c, 0)
+	let y = inline ir_arg(c, 1)
+	let cc = cvt(isize, c.aux)
+	if !ik_float(c.aux2) && y.op == IR_CONST && y.aux == 0 && (cc <= CC_LT || cc == CC_GE):
+		let bit: isize = -1
+		let tested = x
+		if s.folded.data[x.id] && x.op == IR_AND:
+			bit = a64_single_bit(inline ir_arg(x, 1))
+			tested = inline ir_arg(x, 0)
+		elif cc == CC_LT || cc == CC_GE:
+			bit = 63
+		if bit >= 0:
+			let r = a64_reg(s, tested)
+			s.role = role
+			let op = A_TBNZ
+			if cc == CC_EQ || cc == CC_GE:
+				op = A_TBZ
+			a64_emit(s, op, target, a64_r(s, r), a64_i(s, cvt(i64, bit)))
+			ret
+		if tested == x:
+			let r = a64_reg(s, x)
+			s.role = role
+			let op = A_CBNZ
+			if cc == CC_EQ:
+				op = A_CBZ
+			isel_emit(s, op, target, a64_r(s, r))
+			ret
+	let condition = a64_compare(s, c)
+	s.role = role
+	isel_emit(s, A_BCC + condition, target, null)
+	ret
+
+# a64_single_bit is the number of the only one of the constant v, -1 for another value.
+pub F a64_single_bit(v: *IrValue) -> isize:
+	if v.op != IR_CONST || v.aux == 0:
+		ret -1
+	let bits = cvt(u64, v.aux)
+	let n: isize = 0
+	while bits & 1 == 0:
+		bits = bits >> 1
+		n = n + 1
+	if bits != 1:
+		ret -1
+	ret n
+
+# a64_fold_tests folds x & y into its comparison with 0, its only use.
+pub F a64_fold_tests(s: *ISel):
+	let k: isize = 0
+	while k < s.f.blocks.len:
+		let b = s.f.blocks.data[k]
+		k = k + 1
+		let i: isize = 0
+		while i < b.values.len:
+			let v = b.values.data[i]
+			i = i + 1
+			if v.op != IR_CMP || ik_float(v.aux2) || v.aux > cvt(i64, CC_NE) || inline ir_arg(v, 1).op != IR_CONST || inline ir_arg(v, 1).aux != 0:
+				continue
+			let x = inline ir_arg(v, 0)
+			if x.op == IR_AND && s.uses.data[x.id] == 1:
+				s.folded.data[x.id] = true
+	ret
+
+# a64_quotient is a register with the quotient of the operands of the remainder v: that of a division of them in v's
+# block, made already or made now for both, or one of its own.
+pub F a64_quotient(s: *ISel, v: *IrValue) -> isize:
+	let i: isize = 0
+	while i < v.block.values.len:
+		let w = v.block.values.data[i]
+		i = i + 1
+		if (w.op == IR_DIV && w.kind == v.kind && opt_same_operand(inline ir_arg(w, 0), inline ir_arg(v, 0)) &&
+				opt_same_operand(inline ir_arg(w, 1), inline ir_arg(v, 1))):
+			if s.regs.data[w.id] < 0:
+				a64_divide(s, w, isel_def(s, w))
+			ret s.regs.data[w.id]
+	let q = isel_new_reg(s)
+	a64_divide(s, v, q)
+	ret q
+
+# a64_divide puts the quotient of v's operands in q.
+pub F a64_divide(s: *ISel, v: *IrValue, q: isize):
+	let ar = s.lf.arena
+	let w = a64_width(v.kind)
+	let op = A_UDIV
+	if ik_signed(v.kind):
+		op = A_SDIV
+	let x = a64_reg(s, inline ir_arg(v, 0))
+	let y = a64_reg(s, inline ir_arg(v, 1))
+	a64_emit(s, op, lreg(ar, q, w), lreg(ar, x, w), lreg(ar, y, w))
+	if v.kind != IK_U32:
+		a64_canon(s, q, v.kind)
+	ret
+
+# a64_width is the width the arithmetic on values of kind is done in.
+pub F a64_width(kind: isize) -> isize:
+	if ik_width(kind) == 8:
+		ret 8
+	ret 4
+
+# a64_value selects the instructions of one value.
+pub F a64_value(s: *ISel, v: *IrValue):
+	let ar = s.lf.arena
+	let op = v.op
+	if s.folded.data[v.id] || isel_remat(v) || op == IR_PHI || op == IR_COPY:
+		ret
+	if op == IR_ARG:
+		# The caller leaves the bits above a narrow argument's width unspecified: made canonical here.
+		let d = isel_def(s, v)
+		isel_move(s, d, cvt(isize, v.aux) - 1)
+		a64_canon(s, d, v.kind)
+		ret
+	if op == IR_BITCAST:
+		let source = a64_reg(s, inline ir_arg(v, 0))
+		let d = isel_def(s, v)
+		isel_move(s, d, source)
+		a64_canon(s, d, v.kind)
+		ret
+	if ik_float(v.kind) && (op == IR_ADD || op == IR_SUB || op == IR_MUL || op == IR_DIV):
+		let w = ik_width(v.kind)
+		let x = a64_reg(s, inline ir_arg(v, 0))
+		let y = a64_reg(s, inline ir_arg(v, 1))
+		let code = A_FADD
+		if op == IR_SUB:
+			code = A_FSUB
+		elif op == IR_MUL:
+			code = A_FMUL
+		elif op == IR_DIV:
+			code = A_FDIV
+		a64_emit(s, code, lreg(ar, isel_def(s, v), w), lreg(ar, x, w), lreg(ar, y, w))
+		ret
+	if (ik_float(v.kind) && op == IR_NEG) || op == IR_SQRT:
+		let w = ik_width(v.kind)
+		let x = a64_reg(s, inline ir_arg(v, 0))
+		let code = A_FNEG
+		if op == IR_SQRT:
+			code = A_FSQRT
+		isel_emit(s, code, lreg(ar, isel_def(s, v), w), lreg(ar, x, w))
+		ret
+	if op == IR_CMP:
+		if s.fused.data[v.id]:
+			ret
+		let condition = a64_compare(s, v)
+		isel_emit(s, A_CSET, a64_r(s, isel_def(s, v)), a64_i(s, cvt(i64, condition)))
+		ret
+	if op == IR_ITOF || op == IR_F2F || op == IR_FCONV:
+		a64_convert(s, v)
+		ret
+	if op == IR_ADD || op == IR_SUB || op == IR_MUL || op == IR_AND || op == IR_OR || op == IR_XOR:
+		a64_binary(s, v)
+		ret
+	if op == IR_SHL || op == IR_SHR || op == IR_SAR:
+		let code = A_LSL
+		if op == IR_SHR:
+			code = A_LSR
+		elif op == IR_SAR:
+			code = A_ASR
+		let amount = inline ir_arg(v, 1)
+		let x = a64_reg(s, inline ir_arg(v, 0))
+		if amount.op == IR_CONST && amount.aux >= 0 && amount.aux < 64:
+			let w: isize = 8
+			if op == IR_SHL && v.kind == IK_U32 && amount.aux < 32:
+				w = 4
+			let d = isel_def(s, v)
+			a64_emit(s, code, lreg(ar, d, w), lreg(ar, x, w), a64_i(s, amount.aux))
+			if w == 8 && (op == IR_SHL || !opt_ext_same(inline ir_arg(v, 0).kind, v.kind)):
+				a64_canon(s, d, v.kind)
+			ret
+		if s.folded.data[amount.id]:
+			# The shifts take the count mod 64 themselves.
+			amount = inline ir_arg(amount, 0)
+		let count = a64_reg(s, amount)
+		let d = isel_def(s, v)
+		a64_emit(s, code, a64_r(s, d), a64_r(s, x), a64_r(s, count))
+		a64_canon(s, d, v.kind)
+		ret
+	if op == IR_NEG || op == IR_NOT:
+		let x = a64_reg(s, inline ir_arg(v, 0))
+		let d = isel_def(s, v)
+		let code = A_SUB
+		if op == IR_NOT:
+			code = A_ORN
+		a64_emit(s, code, a64_r(s, d), a64_i(s, 0), a64_r(s, x))
+		a64_canon(s, d, v.kind)
+		ret
+	if op == IR_MULHU || op == IR_MULHS:
+		let x = a64_reg(s, inline ir_arg(v, 0))
+		let y = a64_reg(s, inline ir_arg(v, 1))
+		let code = A_UMULH
+		if op == IR_MULHS:
+			code = A_SMULH
+		a64_emit(s, code, a64_r(s, isel_def(s, v)), a64_r(s, x), a64_r(s, y))
+		ret
+	if op == IR_DIV:
+		if s.regs.data[v.id] < 0:
+			a64_divide(s, v, isel_def(s, v))
+		ret
+	if op == IR_REM:
+		let q = a64_quotient(s, v)
+		let w = a64_width(v.kind)
+		let x = a64_reg(s, inline ir_arg(v, 0))
+		let y = a64_reg(s, inline ir_arg(v, 1))
+		let d = isel_def(s, v)
+		let i = a64_emit(s, A_MSUB, lreg(ar, d, w), lreg(ar, q, w), lreg(ar, y, w))
+		i.d = lreg(ar, x, w)
+		if v.kind != IK_U32:
+			a64_canon(s, d, v.kind)
+		ret
+	if op == IR_EXT:
+		let x = a64_reg(s, inline ir_arg(v, 0))
+		let d = isel_def(s, v)
+		let w = ik_width(v.kind)
+		if w == 8:
+			isel_move(s, d, x)
+			ret
+		let code = A_UXT
+		if ik_signed(v.kind):
+			code = A_SXT
+		isel_emit(s, code, a64_r(s, d), lreg(ar, x, w))
+		ret
+	if op == IR_LOAD || op == IR_MMIO_READ:
+		let m = a64_address(s, inline ir_arg(v, 0), v.aux, ik_width(v.kind))
+		let code = A_LDR
+		if ik_signed(v.kind) && m.w < 8:
+			code = A_LDRS
+		let i = isel_emit(s, code, a64_r(s, isel_def(s, v)), m)
+		if op == IR_MMIO_READ:
+			i.c = a64_i(s, 1)
+		ret
+	if op == IR_STORE || op == IR_MMIO_WRITE:
+		let value = inline ir_arg(v, 1)
+		let m = a64_address(s, inline ir_arg(v, 0), v.aux, v.aux2)
+		let from: *LOp = null
+		if value.op == IR_CONST && value.aux == 0:
+			from = a64_i(s, 0)
+		else:
+			from = a64_r(s, a64_reg(s, value))
+		let i = isel_emit(s, A_STR, m, from)
+		if op == IR_MMIO_WRITE:
+			i.c = a64_i(s, 1)
+		ret
+	if op == IR_CALL:
+		a64_call(s, v)
+		ret
+	if op == IR_CALL_RESULT:
+		isel_move(s, isel_def(s, v), cvt(isize, v.aux))
+		ret
+	if op == IR_INCOMING:
+		# The frame pointer is at the saved pair, right below the caller's stack area.
+		isel_emit(s, A_LEA, a64_r(s, isel_def(s, v)), lmem(ar, A64_FP, v.aux + 16, 0))
+		ret
+	if op == IR_BSWAP:
+		let w = ik_width(v.kind)
+		let x = a64_reg(s, inline ir_arg(v, 0))
+		let d = isel_def(s, v)
+		isel_emit(s, A_REV, lreg(ar, d, w), lreg(ar, x, w))
+		if v.kind != IK_U32:
+			a64_canon(s, d, v.kind)
+		ret
+	if op == IR_CLZ || op == IR_CTZ || op == IR_POPCNT:
+		let w = cvt(isize, v.aux / 8)
+		let x = a64_reg(s, inline ir_arg(v, 0))
+		let d = isel_def(s, v)
+		if op == IR_POPCNT:
+			isel_emit(s, A_CNT, a64_r(s, d), lreg(ar, x, w))
+			ret
+		if op == IR_CTZ:
+			isel_emit(s, A_RBIT, lreg(ar, d, w), lreg(ar, x, w))
+			x = d
+		isel_emit(s, A_CLZ, lreg(ar, d, w), lreg(ar, x, w))
+		ret
+	if op == IR_MEMCPY || op == IR_MEMZERO:
+		let to = a64_reg(s, inline ir_arg(v, 0))
+		let code = A_CLEAR
+		if op == IR_MEMCPY:
+			code = A_COPY
+			let from = a64_reg(s, inline ir_arg(v, 1))
+			isel_move(s, 0, to)
+			isel_move(s, 1, from)
+		else:
+			isel_move(s, 0, to)
+		isel_emit(s, code, a64_i(s, v.aux), null)
+		ret
+	if op == IR_TRAP_IF:
+		# The comparison is code; only the jump to the trap is the check.
+		a64_jump(s, inline ir_arg(v, 0), isel_trap(s), ORIGIN_CHECK)
+		ret
+	if op == IR_TRAP:
+		isel_emit(s, A_B, isel_trap(s), null)
+		ret
+	if op == IR_FENCE:
+		# Of the inner shareable domain: the loads, the stores, or both.
+		let domain: i64 = 11
+		if v.aux == cvt(i64, FENCE_READ):
+			domain = 9
+		elif v.aux == cvt(i64, FENCE_WRITE):
+			domain = 10
+		isel_emit(s, A_DMB, a64_i(s, domain), null)
+		ret
+	fatal("isel: unsupported value")
+	ret
+
+# a64_binary makes an integer addition, subtraction, multiplication or operation on bits.
+pub F a64_binary(s: *ISel, v: *IrValue):
+	let ar = s.lf.arena
+	let op = v.op
+	let x = inline ir_arg(v, 0)
+	let y = inline ir_arg(v, 1)
+	if op == IR_AND || op == IR_OR || op == IR_XOR:
+		let code = A_AND
+		if op == IR_OR:
+			code = A_ORR
+		elif op == IR_XOR:
+			code = A_EOR
+		let left = a64_r(s, a64_reg(s, x))
+		let right = a64_logic_operand(s, y)
+		let d = isel_def(s, v)
+		a64_emit(s, code, a64_r(s, d), left, right)
+		if !opt_ext_same(x.kind, v.kind) || !opt_ext_same(y.kind, v.kind):
+			a64_canon(s, d, v.kind)
+		ret
+	let w = a64_width(v.kind)
+	let left = lreg(ar, a64_reg(s, x), w)
+	let right: *LOp = null
+	let code = A_ADD
+	if op == IR_MUL:
+		code = A_MADD
+		right = a64_r(s, a64_reg(s, y))
+	elif op == IR_ADD && s.folded.data[y.id] && y.op == IR_SHL:
+		right = a64_r(s, a64_reg(s, inline ir_arg(y, 0)))
+		right.scale = cvt(isize, inline ir_arg(y, 1).aux)
+	else:
+		if op == IR_SUB:
+			code = A_SUB
+		right = a64_arith_operand(s, y, w)
+	right.w = w
+	let d = isel_def(s, v)
+	let i = a64_emit(s, code, lreg(ar, d, w), left, right)
+	if op == IR_MUL:
+		i.d = a64_i(s, 0)
+	if v.kind != IK_U32:
+		a64_canon(s, d, v.kind)
+	ret
+
+# a64_convert makes a conversion with a float side. To an integer, the operand is rounded to an integer first, still a
+# float: all of the bounds of the integer kinds are floats, so the comparisons with them are exact, and a NaN fails
+# both.
+pub F a64_convert(s: *ISel, v: *IrValue):
+	let ar = s.lf.arena
+	let to = v.kind
+	let x = inline ir_arg(v, 0)
+	let from = v.aux2
+	if v.op == IR_F2F:
+		from = x.kind
+	let mode: isize = 0
+	if v.op == IR_FCONV:
+		mode = cvt(isize, v.aux)
+	let source = lreg(ar, a64_reg(s, x), ik_width(from))
+	if ik_float(to):
+		let code = A_FCVT
+		if !ik_float(from):
+			code = A_UCVTF
+			if ik_signed(from):
+				code = A_SCVTF
+			source.w = 8
+		let made = isel_emit(s, code, lreg(ar, isel_def(s, v), ik_width(to)), source)
+		if mode != 0:
+			made.c = a64_i(s, cvt(i64, mode))
+		ret
+	let w = ik_width(from)
+	let whole = lreg(ar, isel_new_fp(s), w)
+	a64_emit(s, A_FRINT, whole, source, a64_i(s, cvt(i64, mode)))
+	let bits = ik_width(to) * 8
+	let signed = ik_signed(to)
+	let low: *LOp = null
+	if signed:
+		bits = bits - 1
+		low = lreg(ar, isel_new_fp(s), w)
+		isel_emit(s, A_FIMM, lreg(ar, low.r, w), a64_i(s, a64_power(w, bits, true)))
+	else:
+		low = a64_i(s, 0)
+	isel_emit(s, A_FCMP, lreg(ar, whole.r, w), low)
+	s.role = ORIGIN_CHECK
+	isel_emit(s, A_BCC + A64_LT, isel_trap(s), null)
+	s.role = ORIGIN_CODE
+	let high = isel_new_fp(s)
+	isel_emit(s, A_FIMM, lreg(ar, high, w), a64_i(s, a64_power(w, bits, false)))
+	isel_emit(s, A_FCMP, lreg(ar, whole.r, w), lreg(ar, high, w))
+	s.role = ORIGIN_CHECK
+	isel_emit(s, A_BCC + A64_PL, isel_trap(s), null)
+	s.role = ORIGIN_CODE
+	let code = A_FCVTZU
+	if signed:
+		code = A_FCVTZS
+	isel_emit(s, code, a64_r(s, isel_def(s, v)), lreg(ar, whole.r, w))
+	ret
+
+# a64_power is the bits of the float 2^n, or -2^n, of w bytes.
+pub F a64_power(w: isize, n: isize, negative: bool) -> i64:
+	let sign: u64 = 0
+	if negative:
+		sign = 1
+	if w == 4:
+		ret cvt(i64, (sign << 31) | (cvt(u64, 127 + n) << 23))
+	ret cvt(i64, (sign << 63) | (cvt(u64, 1023 + n) << 52))
+
+# a64_call moves the arguments to their registers and calls; the caller's registers are lost by the call.
+pub F a64_call(s: *ISel, v: *IrValue):
+	let ar = s.lf.arena
+	let call = v.call
+	let first: isize = 0
+	let target: *LOp = null
+	if call.target == null:
+		# Through a function pointer, unchecked: calling an invalid one is undefined (SPEC-memory-validity).
+		target = a64_r(s, a64_reg(s, inline ir_arg(v, 0)))
+		first = 1
+	else:
+		target = lop_new(ar, LO_SYM)
+		target.sym = ptrcast(*void, a64_symbol_new(ar, call.target.name, false))
+	let lc = ptrcast(*LCall, arena_alloc(ar, sizeof(LCall)))
+	lc.uses = vec_new(ar, cvt(isize, sizeof(isize)))
+	lc.defs = a64_lost(ar, 0)
+	let k: isize = 19
+	while call.twice && k <= 28:
+		# A later return restores the callee-saved registers as the call saw them, whatever was kept in them since:
+		# what lives across the call lives in the frame (SPEC-attribute-returns-twice).
+		inline vec_push_isize(&lc.defs, k)
+		k = k + 1
+	let floats = a64_lost(ar, 1)
+	k = 0
+	while k < floats.len:
+		inline vec_push_isize(&lc.defs, floats.data[k])
+		k = k + 1
+	# The argument values first, in their own registers, then the stack arguments, then the moves: no argument
+	# register is taken early, and no call among the values writes the stack arguments after them.
+	let values: Vec[isize] = vec_new(ar, cvt(isize, sizeof(isize)))
+	let i = first
+	while i < v.args.len:
+		inline vec_push_isize(&values, a64_reg(s, inline ir_arg(v, i)))
+		i = i + 1
+	if call.stack_bytes > s.lf.outgoing:
+		s.lf.outgoing = call.stack_bytes
+	i = 0
+	while i < values.len:
+		if call.regs.data[i] == 0:
+			let at = cvt(i64, call.stack.data[i])
+			let size = call.sizes.data[i]
+			let r = values.data[i]
+			if size == 0:
+				isel_emit(s, A_STR, lmem(ar, A64_SP, at, 8), a64_r(s, r))
+			k = 0
+			while k < size:
+				let w = copy_width(size - k)
+				let t = isel_new_reg(s)
+				isel_emit(s, A_LDR, a64_r(s, t), lmem(ar, r, cvt(i64, k), w))
+				isel_emit(s, A_STR, lmem(ar, A64_SP, at + cvt(i64, k), w), a64_r(s, t))
+				k = k + w
+		i = i + 1
+	i = 0
+	while i < values.len:
+		if call.regs.data[i] != 0:
+			let reg = call.regs.data[i] - 1
+			isel_move(s, reg, values.data[i])
+			inline vec_push_isize(&lc.uses, reg)
+		i = i + 1
+	let c = isel_emit(s, A_BL, target, null)
+	c.call = lc
+	if v.kind != IK_VOID:
+		let d = isel_def(s, v)
+		if ik_float(v.kind):
+			isel_move(s, d, A64_V0)
+		else:
+			isel_move(s, d, 0)
+			a64_canon(s, d, v.kind)
+	ret
+
+# a64_terminator ends a block: its jumps, or the return of its value.
+pub F a64_terminator(s: *ISel, b: *IrBlock):
+	let ar = s.lf.arena
+	if b.kind == BK_PLAIN:
+		isel_phi_copies(s, b, b.succs.data[0])
+		let to = s.blocks.data[(b.succs.data[0]).id]
+		isel_emit(s, A_B, lblk(ar, to), null)
+		vec_push(&s.cur.succs, &to)
+	elif b.kind == BK_IF:
+		let t = s.blocks.data[(b.succs.data[0]).id]
+		let e = s.blocks.data[(b.succs.data[1]).id]
+		a64_jump(s, b.control, lblk(ar, t), ORIGIN_CODE)
+		isel_emit(s, A_B, lblk(ar, e), null)
+		vec_push(&s.cur.succs, &t)
+		vec_push(&s.cur.succs, &e)
+	elif b.kind == BK_RET:
+		# The values in their own registers first, then the moves to the result registers.
+		let values: Vec[isize] = vec_new(ar, cvt(isize, sizeof(isize)))
+		let k: isize = 0
+		while k < b.rets.len:
+			inline vec_push_isize(&values, a64_reg(s, b.rets.data[k]))
+			k = k + 1
+		let rets: Vec[isize] = vec_new(ar, cvt(isize, sizeof(isize)))
+		k = 0
+		while k < values.len:
+			let reg = b.ret_regs.data[k]
+			isel_move(s, reg, values.data[k])
+			inline vec_push_isize(&rets, reg)
+			k = k + 1
+		let r = isel_emit(s, LP_RET, null, null)
+		r.rets = rets
+	ret
+
+# a64_select selects the LIR of an IR function.
+pub F a64_select(f: *IrFunc) -> *LFunc:
+	let s = isel_start(f, a64_machine(f.arena), A64_V0)
+	isel_count_uses(&s)
+	isel_fold_addresses(&s)
+	isel_mark_fused(&s)
+	a64_fold_tests(&s)
+	# The phis' registers, before any block ends with copies to them.
+	let k: isize = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		k = k + 1
+		let i: isize = 0
+		while i < b.values.len && (b.values.data[i]).op == IR_PHI:
+			isel_def(&s, b.values.data[i])
+			i = i + 1
+	k = 0
+	while k < f.blocks.len:
+		let b = f.blocks.data[k]
+		s.cur = s.blocks.data[k]
+		k = k + 1
+		let i: isize = 0
+		while i < b.values.len:
+			let v = b.values.data[i]
+			i = i + 1
+			s.node = v.node
+			s.ctx = v.ctx
+			s.role = v.role
+			a64_value(&s, v)
+		s.node = b.node
+		s.ctx = b.ctx
+		s.role = ORIGIN_CODE
+		a64_terminator(&s, b)
+	ret s.lf

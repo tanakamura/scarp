@@ -4,21 +4,24 @@ unit
 
 F open_c(path: *const u8, flags: i32, mode: u32) -> i32 extern "open"
 F close_c(fd: i32) -> i32 extern "close"
+F lseek_c(fd: i32, at: i64, whence: i32) -> i64 extern "lseek"
 
 # map_file gives the bytes of the file path, mapped for reading only.
 pub F map_file(mem: *Arena, path: Str, out: *Str) -> Err:
 	*out = str_empty()
-	let info = zero([18]u64)
-	if stat_path(cstr(mem, path), &info[0]) != 0:
+	if access_c(cstr(mem, path), 0) != 0:
 		ret str_cat3(mem, "FileOpen: ", path, ": no such file")
-	if (info[3] & 61440) != 32768:
-		ret str_cat3(mem, "FileOpen: ", path, ": not a regular file")
-	let size = info[6]
-	if size == 0:
-		ret err_none()
 	let fd = open_c(cstr(mem, path), 0, 0)
 	if fd < 0:
 		ret str_cat3(mem, "FileOpen: ", path, ": cannot be read")
+	let end = lseek_c(fd, 0, 2)
+	if end < 0 || is_directory(mem, path):
+		close_c(fd)
+		ret str_cat3(mem, "FileOpen: ", path, ": not a regular file")
+	let size = cvt(usize, end)
+	if size == 0:
+		close_c(fd)
+		ret err_none()
 	let p = mmap(null, size, 1, 2, fd, 0)
 	close_c(fd)
 	if cvt(isize, cvt(usize, p)) == -1:

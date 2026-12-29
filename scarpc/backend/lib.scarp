@@ -3,7 +3,9 @@ unit backend
 # Code generation: the part every target shares (fragment.scarp), the choice of the target's backend (dispatch.scarp),
 # and one module per architecture, which makes a function's code from its IR and joins the functions into the output.
 
+mod lir
 pub mod x86_64
+pub mod aarch64
 mod wasm
 
 source fragment
@@ -14,21 +16,29 @@ use super::base::Buf
 use super::base::Err
 use super::base::MEM_TASK
 use super::base::Table
+use super::base::Vec
 use super::base::arena_alloc
 use super::base::arena_free
 use super::base::arena_new
 use super::base::arena_reset
 use super::base::buf_new
+use super::base::buf_str
+use super::base::buf_uint
 use super::base::clock_ns
 use super::base::err_none
 use super::base::heap_table_new
+use super::base::imax
+use super::base::itoa
 use super::base::slen
+use super::base::str_cat
 use super::base::str_eq
 use super::base::table_free
 use super::base::table_get_str
 use super::base::table_new
 use super::base::table_put_str
 use super::base::vec_new
+use super::base::vec_push
+use super::target::ARCH_AARCH64
 use super::target::ARCH_WASM
 use super::target::ARCH_X86_64
 use super::target::Target
@@ -41,24 +51,32 @@ use super::ir::IrFunc
 use super::ir::ig_function
 use super::ir::ssa_optimize
 use super::link::CodeFragment
+use super::link::DataItem
 use super::link::OwnCode
 use super::link::Relocation
 use super::link::TextData
 use super::link::TextLabel
 use super::link::TextSymbol
+use super::link::own_new
 use super::elf::LinkOptions
 use super::elf::link_executable
+use super::elf::object_file
 use x86_64::x86_abi
 use x86_64::x86_assembly
 use x86_64::x86_function
 use x86_64::x86_merge
-use x86_64::x86_object
 use x86_64::x86_of
 use x86_64::x86_start
 use x86_64::x86_start_code
 use x86_64::x86_state_new
 use x86_64::x86_verify_debug
 use x86_64::x86_view_free
+use aarch64::a64_abi
+use aarch64::a64_assembly
+use aarch64::a64_function
+use aarch64::a64_merge
+use aarch64::a64_own
+use aarch64::a64_start_code
 use wasm::wasm_abi
 use wasm::wasm_assembly
 use wasm::wasm_function

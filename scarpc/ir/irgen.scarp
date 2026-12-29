@@ -746,8 +746,8 @@ pub F ig_inline(g: *IrGen, n: *Node) -> *IrValue:
 pub F ig_convert(g: *IrGen, n: *Node, from: isize, to: isize, x: *IrValue) -> *IrValue:
 	let mode = n.flags
 	let fw = ik_width(from)
-	if !g.f.target.float_modes:
-		ret ig_convert_nearest(g, mode, from, to, x)
+	if !g.f.target.indefinite:
+		ret ig_convert_plain(g, mode, from, to, x)
 	if ik_float(from) && ik_float(to):
 		if from == to:
 			ret x
@@ -779,16 +779,16 @@ pub F ig_convert(g: *IrGen, n: *Node, from: isize, to: isize, x: *IrValue) -> *I
 	ig_trap_if(g, ig_cmp(g, CC_NE, IK_I64, narrowed, r))
 	ret narrowed
 
-# ig_convert_nearest is ig_convert on a machine whose arithmetic always rounds to nearest, which is then the current
+# ig_convert_plain is ig_convert on a machine whose arithmetic always rounds to nearest, which is then the current
 # mode: one instruction converts to a float so, and any conversion that is exact. The others are the backend's
 # (IR_FCONV).
-pub F ig_convert_nearest(g: *IrGen, mode: isize, from: isize, to: isize, x: *IrValue) -> *IrValue:
+pub F ig_convert_plain(g: *IrGen, mode: isize, from: isize, to: isize, x: *IrValue) -> *IrValue:
 	if from == to:
 		ret x
 	if ik_float(to):
 		let bits = ik_width(from) * 8
 		let exact = (to == IK_F64 && (bits <= 32 || ik_float(from) && bits <= 64)) || (to == IK_F32 && !ik_float(from) && bits <= 16)
-		if mode <= 1 || exact:
+		if mode == 0 || (mode == 1 && !g.f.target.float_modes) || exact:
 			if ik_float(from):
 				ret ig_op1(g, IR_F2F, to, x)
 			let v = ig_op1(g, IR_ITOF, to, x)
@@ -1026,6 +1026,10 @@ pub F ig_plan(g: *IrGen, ft: *Type) -> *AbiPlan:
 pub F ig_call(g: *IrGen, n: *Node) -> *IrValue:
 	ret ig_call_into(g, n, null)
 
+# ig_on_stack reports an argument that travels in the stack area: its value, or the address of the caller's copy.
+pub F ig_on_stack(location: *AbiLocation) -> bool:
+	ret location.place == ABI_STACK || (location.place == ABI_INDIRECT && location.pieces.len == 0)
+
 # ig_call_into makes a call; a result returned through the caller's object goes to into when it is given (the
 # address of an object nothing else reads before the call returns), else to a temporary of its own.
 pub F ig_call_into(g: *IrGen, n: *Node, into: *IrValue) -> *IrValue:
@@ -1077,11 +1081,13 @@ pub F ig_call_into(g: *IrGen, n: *Node, into: *IrValue) -> *IrValue:
 		if !ig_value_type(parameter):
 			ret ig_fail(g)
 		let value = ig_copy_observed(g, argument, parameter)
-		if location.place == ABI_STACK:
-			if ig_aggregate(parameter):
+		if ig_on_stack(location):
+			if location.place == ABI_STACK && ig_aggregate(parameter):
 				ig_call_operand(v, value, g.f.pointer, 0, location.stack_offset, parameter.size)
-			else:
+			elif location.place == ABI_STACK:
 				ig_call_operand(v, value, ig_kind(g, parameter), 0, location.stack_offset, 0)
+			else:
+				ig_call_operand(v, value, g.f.pointer, 0, location.stack_offset, 0)
 			continue
 		if location.place == ABI_INDIRECT || !ig_aggregate(parameter):
 			# A scalar, or the address of the copy ig_copy_observed made.
@@ -1183,7 +1189,7 @@ pub F ig_intrinsic(g: *IrGen, c: *NCall) -> *IrValue:
 	if op == INTRINSIC_MULHI:
 		ret ig_mulhi(g, k, x, ig_argument(g, c, 1))
 	if op == INTRINSIC_BSWAP:
-		if g.f.target.insns:
+		if g.f.target.byte_swap:
 			ret ig_op1(g, IR_BSWAP, k, x)
 		# Halves, then quarters, and so on down to bytes change places.
 		let width = cvt(u64, ik_width(k)) * 8
@@ -1512,7 +1518,7 @@ pub F ig_function(ar: *Arena, program: *VProgram, function: *VFunction, place: *
 	while i < function.parameters.len:
 		let location = plan.arguments.data[i]
 		i = i + 1
-		if location.place == ABI_STACK:
+		if ig_on_stack(location):
 			continue
 		let j: isize = 0
 		while j < location.pieces.len:
@@ -1528,10 +1534,12 @@ pub F ig_function(ar: *Arena, program: *VProgram, function: *VFunction, place: *
 		let location = plan.arguments.data[i]
 		i = i + 1
 		let p = ig_slot_addr(&g, ig_local_slot(&g, parameter.local))
-		if location.place == ABI_STACK:
-			# A stack argument is copied from the caller's area to its local.
+		if ig_on_stack(location):
+			# A stack argument is copied from the caller's area, or from where that points, to its local.
 			let source = ig_emit(&g, IR_INCOMING, g.f.pointer)
 			source.aux = cvt(i64, location.stack_offset)
+			if location.place == ABI_INDIRECT:
+				source = ig_load(&g, g.f.pointer, source, 0)
 			if ig_aggregate(parameter.typ):
 				ig_copy(&g, p, source, parameter.typ)
 			else:

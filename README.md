@@ -19,7 +19,7 @@ three stages, and checks that scarpc builds itself to the same object.
 | [docs/language_spec](docs/language_spec/README.md) | the language specification |
 | [docs/language_v2](docs/language_v2/README.md) | additions in draft: machine instructions, vectors, characters |
 | [docs/user_guide](docs/user_guide/README.md) | writing, building, debugging, `refs`/`stmt`/`debug` |
-| [scarpc](scarpc) | the compiler, in SCARP: `syntax`, `check`, `ir` and `build` are shared by the targets (`target`), `backend/x86_64` and `backend/wasm` make their code, `link` and `elf` make objects and executables of it; `driver.scarp` is `scarp-driver` |
+| [scarpc](scarpc) | the compiler, in SCARP: `syntax`, `check`, `ir` and `build` are shared by the targets (`target`), `backend/x86_64`, `backend/aarch64` and `backend/wasm` make their code, `link` and `elf` make objects and executables of it; `driver.scarp` is `scarp-driver` |
 | [bootstrap/go](bootstrap/go) | the seed compiler, in Go (x86-64 only) |
 | [examples](examples) | aobench, a JSON formatter, clox, ports, small programs, and the isolated examples of each rule ([specs](examples/specs/README.md)) |
 | [tools/c2scarp](tools/c2scarp/README.md) | SCARP declarations of C structs, unions and functions from C headers |

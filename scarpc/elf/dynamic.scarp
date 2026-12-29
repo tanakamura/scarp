@@ -306,11 +306,11 @@ pub F dynamic_write_hash(d: *Dynamic):
 # ones that call a function of the program, which may use what the others fill. The last two are a table of their own
 # (.rela.plt), the only one where every dynamic linker takes them: FreeBSD's refuses them in the other.
 pub F fix_group(fix: *Fix) -> isize:
-	if fix.kind == R_X86_64_RELATIVE:
+	if fix.kind == FIX_RELATIVE:
 		ret 0
-	if fix.kind == R_X86_64_JUMP_SLOT:
+	if fix.kind == FIX_SLOT:
 		ret 2
-	if fix.kind == R_X86_64_IRELATIVE:
+	if fix.kind == FIX_CHOOSER:
 		ret 3
 	ret 1
 
@@ -335,16 +335,16 @@ pub F dynamic_write_fixes(l: *Linker, d: *Dynamic) -> u64:
 			let addend = cvt(u64, fix.addend)
 			if fix.sym != null:
 				symbol = cvt(u64, fix.sym.dynamic - 1)
-			elif fix.kind == R_X86_64_IRELATIVE:
+			elif fix.kind == FIX_CHOOSER:
 				addend = piece_address(fix.target.piece) + fix.target.value
 			elif fix.target != null:
 				addend = addend + sym_address(l, fix.target)
-				if fix.kind == R_X86_64_TLSDESC:
+				if fix.kind == FIX_DESCRIPTOR:
 					addend = addend - l.tls_start
 			let to = offset(table.made, at)
 			at = at + 24
 			put_u64(to, piece_address(fix.piece) + fix.at)
-			put_u64(offset(to, 8), symbol << 32 | cvt(u64, fix.kind))
+			put_u64(offset(to, 8), symbol << 32 | fix_number(l.arch, fix.kind))
 			put_u64(offset(to, 16), addend)
 			if turn == 0:
 				relative = relative + 1

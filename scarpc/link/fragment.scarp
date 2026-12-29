@@ -63,3 +63,11 @@ pub R CodeFragment:
 pub C RELOC_PC32: isize = 0
 pub C RELOC_PLT32: isize = 1
 pub C RELOC_GOTPCRELX: isize = 2
+
+# Those of AArch64 code, whose fields are bits of an instruction and whose distance is added to the target: a call (bl);
+# the page of the target (adrp) and its place in the page (add); and the same of its GOT entry (adrp, ldr).
+pub C RELOC_A64_CALL: isize = 3
+pub C RELOC_A64_PAGE: isize = 4
+pub C RELOC_A64_LOW: isize = 5
+pub C RELOC_A64_GOT_PAGE: isize = 6
+pub C RELOC_A64_GOT_LOW: isize = 7

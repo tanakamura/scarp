@@ -88,9 +88,6 @@ pub F x86_function(w: *VProgram, function: *VFunction, ir: *IrFunc, out: *CodeFr
 	span_mark(w, "layout", t)
 	ret
 
-pub F x86_object(p: *VProgram) -> Buf:
-	ret object_file(p.lasting, x86_of(p).own)
-
 pub F x86_assembly(p: *VProgram) -> Buf:
 	vm_print(p)
 	ret p.assembly
@@ -343,7 +340,7 @@ pub F x86_merge(context: *VProgram, fragments: *CodeFragment):
 	if !context.no_text_view:
 		vamerge_text(context, fragments)
 		t = span_mark(context, "merge.copy", t)
-	let own = x86_own(context, fragments)
+	let own = program_own(context, fragments)
 	x86_of(context).own = own
 	own_place(context.lasting, own)
 	# An executable takes the bytes straight from the fragments (link_executable).
@@ -353,30 +350,6 @@ pub F x86_merge(context: *VProgram, fragments: *CodeFragment):
 		place_lines(context, fragments, own)
 	span_mark(context, "merge.place", t)
 	ret
-
-# x86_own is the program as the linker takes it: the fragments, the typed constants and the V the program defines.
-pub F x86_own(p: *VProgram, fragments: *CodeFragment) -> *OwnCode:
-	let mem = p.lasting
-	let own = own_new(mem, fragments, p.functions.len)
-	let i: isize = 0
-	while i < p.constants.len:
-		let constant = p.constants.data[i]
-		i = i + 1
-		if constant.untyped:
-			continue
-		let name = operand_text(mem, vm_label(mem, VM_LABEL_CONST, cvt(u64, i - 1), 0))
-		let item = DataItem{name: name, exported: false, bss: false, offset: 0, size: 8, alignment: 8, bits: constant.bits}
-		vec_push(&own.constants, &item)
-	i = 0
-	while i < p.external_data.len:
-		let ext = p.external_data.data[i]
-		i = i + 1
-		if !ext.defined:
-			continue
-		let item = DataItem{name: ext.symbol, exported: ext.exported, bss: ext.initializer == null, offset: 0,
-			size: ext.typ.size, alignment: inline imax(ext.typ.alignment, 1), bits: ext.bits}
-		vec_push(&own.items, &item)
-	ret own
 
 # vamerge_text makes the program's instructions, data and debug marks of the fragments (the text view).
 pub F vamerge_text(context: *VProgram, fragments: *CodeFragment):

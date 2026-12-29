@@ -21,8 +21,8 @@ pub F ph_slots(lf: *LFunc):
 	if lf.spill_slots.count == 0:
 		ret
 	let n = lf.blocks.len
-	# What each block starts with: at block * LREG_VIRTUAL + register. entered counts the blocks before it done.
-	let starts: Vec[*IrSlot] = vec_make_zero(lf.arena, cvt(isize, sizeof(*IrSlot)), n * LREG_VIRTUAL)
+	# What each block starts with: at block * X86_REGS + register. entered counts the blocks before it done.
+	let starts: Vec[*IrSlot] = vec_make_zero(lf.arena, cvt(isize, sizeof(*IrSlot)), n * X86_REGS)
 	let entered: Vec[isize] = vec_make_zero(lf.arena, cvt(isize, sizeof(isize)), n)
 	let preds: Vec[isize] = vec_make_zero(lf.arena, cvt(isize, sizeof(isize)), n)
 	let bi: isize = 0
@@ -38,11 +38,11 @@ pub F ph_slots(lf: *LFunc):
 	let uses: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
 	bi = 0
 	while bi < n:
-		let held = offset(starts.data, bi * LREG_VIRTUAL)
+		let held = offset(starts.data, bi * X86_REGS)
 		let b = lf.blocks.data[bi]
 		if entered.data[bi] != preds.data[bi]:
 			let r: isize = 0
-			while r < LREG_VIRTUAL:
+			while r < X86_REGS:
 				*offset(held, r) = null
 				r = r + 1
 		bi = bi + 1
@@ -51,9 +51,9 @@ pub F ph_slots(lf: *LFunc):
 		while k < b.succs.len:
 			let id = (b.succs.data[k]).id
 			k = k + 1
-			let to = offset(starts.data, id * LREG_VIRTUAL)
+			let to = offset(starts.data, id * X86_REGS)
 			let r: isize = 0
-			while r < LREG_VIRTUAL:
+			while r < X86_REGS:
 				if entered.data[id] == 0:
 					*offset(to, r) = *offset(held, r)
 				elif *offset(to, r) != *offset(held, r):
@@ -99,7 +99,7 @@ pub F ph_slots_block(lf: *LFunc, b: *LBlock, held: **IrSlot, defs: *Vec[isize], 
 				pending = i
 				continue
 			let r: isize = 0
-			while r < LREG_VIRTUAL:
+			while r < X86_REGS:
 				if *offset(held, r) == i.a.slot:
 					*offset(held, r) = null
 				r = r + 1
@@ -129,7 +129,7 @@ pub F ph_holder(held: **IrSlot, s: *IrSlot, first: isize) -> isize:
 	if first >= 0 && *offset(held, first) == s:
 		ret first
 	let r: isize = 0
-	while r < LREG_VIRTUAL:
+	while r < X86_REGS:
 		if *offset(held, r) == s:
 			ret r
 		r = r + 1

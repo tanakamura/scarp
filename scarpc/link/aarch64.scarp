@@ -1,0 +1,312 @@
+unit
+
+# The relocations of AArch64: the field each fills, what it asks for (scan) and what it gets (apply). But for those of
+# data, a field is some bits of an instruction, and an address takes two: its page (adrp) and its place in the page.
+
+pub F a64_rela_width(kind: isize) -> u64:
+	if kind == R_AARCH64_ABS64 || kind == R_AARCH64_PREL64:
+		ret 8
+	if kind == R_AARCH64_ABS16 || kind == R_AARCH64_PREL16:
+		ret 2
+	if kind == R_AARCH64_ABS32 || kind == R_AARCH64_PREL32 || kind == R_AARCH64_PLT32 || kind == R_AARCH64_GOTPCREL32:
+		ret 4
+	if (kind >= R_AARCH64_MOVW_UABS_G0 && kind <= R_AARCH64_MOVW_UABS_G3) || (kind >= R_AARCH64_LD_PREL_LO19 && kind <= R_AARCH64_CONDBR19):
+		ret 4
+	if (kind >= R_AARCH64_JUMP26 && kind <= R_AARCH64_LDST64_ABS_LO12_NC) || kind == R_AARCH64_LDST128_ABS_LO12_NC:
+		ret 4
+	if kind == R_AARCH64_GOT_LD_PREL19 || (kind >= R_AARCH64_ADR_GOT_PAGE && kind <= R_AARCH64_LD64_GOTPAGE_LO15):
+		ret 4
+	if kind >= R_AARCH64_TLSGD_ADR_PREL21 && kind <= R_AARCH64_TLSGD_ADD_LO12_NC:
+		ret 4
+	if kind == R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21 || kind == R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC:
+		ret 4
+	if a64_is_offset(kind) || (kind >= R_AARCH64_TLSDESC_ADR_PAGE21 && kind <= R_AARCH64_TLSDESC_ADD_LO12):
+		ret 4
+	ret 0
+
+# a64_is_offset tells the kinds that take an offset from the thread pointer.
+pub F a64_is_offset(kind: isize) -> bool:
+	ret (kind >= R_AARCH64_TLSLE_MOVW_TPREL_G2 && kind <= R_AARCH64_TLSLE_LDST64_TPREL_LO12_NC) || kind == R_AARCH64_TLSLE_LDST128_TPREL_LO12 || kind == R_AARCH64_TLSLE_LDST128_TPREL_LO12_NC
+
+# a64_low_scale is how far the place in the page is shifted right in the field of kind, or -1 for a kind without one.
+pub F a64_low_scale(kind: isize) -> isize:
+	if kind == R_AARCH64_ADD_ABS_LO12_NC || kind == R_AARCH64_LDST8_ABS_LO12_NC || kind == R_AARCH64_TLSLE_ADD_TPREL_LO12 || kind == R_AARCH64_TLSLE_ADD_TPREL_LO12_NC || kind == R_AARCH64_TLSLE_LDST8_TPREL_LO12 || kind == R_AARCH64_TLSLE_LDST8_TPREL_LO12_NC:
+		ret 0
+	if kind == R_AARCH64_LDST16_ABS_LO12_NC || kind == R_AARCH64_TLSLE_LDST16_TPREL_LO12 || kind == R_AARCH64_TLSLE_LDST16_TPREL_LO12_NC:
+		ret 1
+	if kind == R_AARCH64_LDST32_ABS_LO12_NC || kind == R_AARCH64_TLSLE_LDST32_TPREL_LO12 || kind == R_AARCH64_TLSLE_LDST32_TPREL_LO12_NC:
+		ret 2
+	if kind == R_AARCH64_LDST64_ABS_LO12_NC || kind == R_AARCH64_TLSLE_LDST64_TPREL_LO12 || kind == R_AARCH64_TLSLE_LDST64_TPREL_LO12_NC:
+		ret 3
+	if kind == R_AARCH64_LDST128_ABS_LO12_NC || kind == R_AARCH64_TLSLE_LDST128_TPREL_LO12 || kind == R_AARCH64_TLSLE_LDST128_TPREL_LO12_NC:
+		ret 4
+	ret -1
+
+# a64_wide_shift is how far a value is shifted right for the 16 bits of a movz or movk of kind, or -1.
+pub F a64_wide_shift(kind: isize) -> isize:
+	if kind == R_AARCH64_MOVW_UABS_G0 || kind == R_AARCH64_MOVW_UABS_G0_NC || kind == R_AARCH64_TLSLE_MOVW_TPREL_G0 || kind == R_AARCH64_TLSLE_MOVW_TPREL_G0_NC:
+		ret 0
+	if kind == R_AARCH64_MOVW_UABS_G1 || kind == R_AARCH64_MOVW_UABS_G1_NC || kind == R_AARCH64_TLSLE_MOVW_TPREL_G1 || kind == R_AARCH64_TLSLE_MOVW_TPREL_G1_NC:
+		ret 16
+	if kind == R_AARCH64_MOVW_UABS_G2 || kind == R_AARCH64_MOVW_UABS_G2_NC || kind == R_AARCH64_TLSLE_MOVW_TPREL_G2:
+		ret 32
+	if kind == R_AARCH64_MOVW_UABS_G3:
+		ret 48
+	ret -1
+
+# a64_scan_rela is scan_rela for the kinds of AArch64. A thread-local descriptor becomes the offset itself, or, for the
+# data of a library, the load of the offset from the GOT: an executable's libraries are all there from the start.
+pub F a64_scan_rela(l: *Linker, p: *LinkPiece, r: *Rela):
+	let kind = r.kind
+	let s = r.sym
+	if kind == R_AARCH64_ABS64:
+		need_absolute(l, p, r)
+	elif kind == R_AARCH64_ABS32 || kind == R_AARCH64_ABS16 || (kind >= R_AARCH64_MOVW_UABS_G0 && kind <= R_AARCH64_MOVW_UABS_G3):
+		if sym_is_chooser(s):
+			need_plt(l, s)
+		if l.pie && !sym_fixed(s) && s.state != SYM_UNDEFINED:
+			link_error(l, piece_place(l, p), "an address in a field that cannot be moved (compile it with -fPIE): ", s.name)
+	elif a64_is_branch(kind):
+		need_near(l, p, s, true)
+	elif kind == R_AARCH64_ADR_GOT_PAGE || kind == R_AARCH64_LD64_GOT_LO12_NC:
+		if !sym_inside(s):
+			need_got(l, s)
+	elif kind == R_AARCH64_GOT_LD_PREL19 || kind == R_AARCH64_LD64_GOTPAGE_LO15 || kind == R_AARCH64_GOTPCREL32:
+		need_got(l, s)
+	elif kind >= R_AARCH64_TLSGD_ADR_PREL21 && kind <= R_AARCH64_TLSGD_ADD_LO12_NC:
+		if s.tls_pair == 0:
+			s.tls_pair = got_add(l, GOT_PAIR, s)
+	elif kind == R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21 || kind == R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC || (a64_is_descriptor(kind) && sym_outside(l, s)):
+		if s.tls_got == 0:
+			s.tls_got = got_add(l, GOT_THREAD, s)
+	elif a64_is_offset(kind):
+		if s.state != SYM_DEFINED && (l.pie || s.wanted):
+			link_error(l, piece_place(l, p), "thread-local data that is not in the executable: ", s.name)
+	elif !a64_is_descriptor(kind):
+		need_near(l, p, s, false)
+	ret
+
+pub F a64_is_branch(kind: isize) -> bool:
+	ret kind == R_AARCH64_CALL26 || kind == R_AARCH64_JUMP26 || kind == R_AARCH64_CONDBR19 || kind == R_AARCH64_TSTBR14 || kind == R_AARCH64_PLT32
+
+pub F a64_is_descriptor(kind: isize) -> bool:
+	ret kind >= R_AARCH64_TLSDESC_ADR_PAGE21 && kind <= R_AARCH64_TLSDESC_ADD_LO12
+
+# a64_put writes value in the field of an instruction: size bits from the bit at.
+pub F a64_put(to: *u8, value: u64, at: u64, size: u64):
+	let mask = ((cvt(u64, 1) << size) - 1) << at
+	put_u32(to, cvt(u32, (elf_u32(to) & ~mask) | ((value << at) & mask)))
+	ret
+
+# a64_put_near writes a distance in the two fields of an adr or an adrp.
+pub F a64_put_near(to: *u8, value: u64):
+	a64_put(to, value, 29, 2)
+	a64_put(to, value >> 2, 5, 19)
+	ret
+
+# a64_put_page aims the adrp to, at place, at the page of target; false when that is too far.
+pub F a64_put_page(to: *u8, target: u64, place: u64) -> bool:
+	let pages = cvt(u64, cvt(i64, (target >> 12) - (place >> 12)))
+	a64_put_near(to, pages)
+	ret a64_fits(pages, 21)
+
+# a64_fits tells whether value is a signed number of size bits.
+pub F a64_fits(value: u64, size: u64) -> bool:
+	let high = cvt(i64, value) >> (size - 1)
+	ret high == 0 || high == -1
+
+# a64_direct_load turns the ldr of an address from the GOT into the add that makes it: add xt, xn, the place in the page.
+pub F a64_direct_load(to: *u8, target: u64):
+	put_u32(to, cvt(u32, 2432696320 | (elf_u32(to) & 1023)))
+	a64_put(to, target, 10, 12)
+	ret
+
+# a64_apply_rela fills the field at of r, whose address is place.
+pub F a64_apply_rela(l: *Linker, p: *LinkPiece, r: *Rela, at: *u8, place: u64):
+	let kind = r.kind
+	let s = r.sym
+	let addend = cvt(u64, r.addend)
+	let value = sym_address(l, s) + addend
+	let fits = true
+	if kind == R_AARCH64_NONE:
+		ret
+	if kind == R_AARCH64_TLSDESC_CALL:
+		# blr x1 (a64_apply_descriptor).
+		put_u32(at, 3573751839)
+	elif kind == R_AARCH64_ABS64:
+		if (p.flags & SHF_ALLOC) == 0 && rela_gone(r):
+			value = rela_gone_value(p)
+		put_u64(at, value)
+	elif kind == R_AARCH64_ABS32 || kind == R_AARCH64_ABS16:
+		if rela_gone(r):
+			value = 0
+		let bits = a64_rela_width(kind) * 8
+		fits = a64_fits(value, bits) || value >> bits == 0
+		a64_put_data(at, value, bits)
+	elif kind == R_AARCH64_PREL64 || kind == R_AARCH64_PREL32 || kind == R_AARCH64_PREL16:
+		let bits = a64_rela_width(kind) * 8
+		value = value - place
+		fits = bits == 64 || a64_fits(value, bits)
+		a64_put_data(at, value, bits)
+	elif a64_is_branch(kind):
+		if s.plt != 0:
+			value = plt_address(l, s) + addend
+		elif s.state == SYM_UNDEFINED:
+			# A call of a weak function nobody defines, which the program does not make.
+			value = place + 4
+		value = value - place
+		if kind == R_AARCH64_PLT32:
+			fits = a64_fits(value, 32)
+			put_u32(at, cvt(u32, value))
+		elif kind == R_AARCH64_CONDBR19:
+			fits = a64_fits(value, 21)
+			a64_put(at, value >> 2, 5, 19)
+		elif kind == R_AARCH64_TSTBR14:
+			fits = a64_fits(value, 16)
+			a64_put(at, value >> 2, 5, 14)
+		else:
+			fits = a64_fits(value, 28)
+			a64_put(at, value >> 2, 0, 26)
+	elif kind == R_AARCH64_ADR_PREL_PG_HI21 || kind == R_AARCH64_ADR_PREL_PG_HI21_NC:
+		if s.state == SYM_UNDEFINED && s.plt == 0:
+			value = place
+		fits = a64_put_page(at, value, place)
+	elif kind == R_AARCH64_ADR_PREL_LO21 || kind == R_AARCH64_LD_PREL_LO19:
+		value = value - place
+		fits = a64_fits(value, 21)
+		if kind == R_AARCH64_ADR_PREL_LO21:
+			a64_put_near(at, value)
+		else:
+			a64_put(at, value >> 2, 5, 19)
+	elif kind == R_AARCH64_ADR_GOT_PAGE:
+		if s.got != 0:
+			value = got_address(l, s.got)
+		fits = a64_put_page(at, value, place)
+	elif kind == R_AARCH64_LD64_GOT_LO12_NC:
+		if s.got != 0:
+			a64_put(at, (got_address(l, s.got) & 4095) >> 3, 10, 12)
+		else:
+			a64_direct_load(at, value)
+	elif kind == R_AARCH64_LD64_GOTPAGE_LO15:
+		value = got_address(l, s.got) - (piece_address(l.got_piece) >> 12 << 12)
+		fits = value < 32768
+		a64_put(at, value >> 3, 10, 12)
+	elif kind == R_AARCH64_GOT_LD_PREL19 || kind == R_AARCH64_GOTPCREL32:
+		value = got_address(l, s.got) + addend - place
+		if kind == R_AARCH64_GOTPCREL32:
+			fits = a64_fits(value, 32)
+			put_u32(at, cvt(u32, value))
+		else:
+			fits = a64_fits(value, 21)
+			a64_put(at, value >> 2, 5, 19)
+	elif kind == R_AARCH64_TLSGD_ADR_PREL21:
+		value = got_address(l, s.tls_pair) - place
+		fits = a64_fits(value, 21)
+		a64_put_near(at, value)
+	elif kind == R_AARCH64_TLSGD_ADR_PAGE21:
+		fits = a64_put_page(at, got_address(l, s.tls_pair), place)
+	elif kind == R_AARCH64_TLSGD_ADD_LO12_NC:
+		a64_put(at, got_address(l, s.tls_pair), 10, 12)
+	elif kind == R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21:
+		fits = a64_put_page(at, got_address(l, s.tls_got), place)
+	elif kind == R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC:
+		a64_put(at, (got_address(l, s.tls_got) & 4095) >> 3, 10, 12)
+	elif a64_is_descriptor(kind):
+		fits = a64_apply_descriptor(l, r, at, place)
+	else:
+		if a64_is_offset(kind):
+			value = tls_offset(l, s, addend)
+		fits = a64_put_part(at, kind, value)
+	if !fits:
+		link_error(l, piece_place(l, p), "too far for its field, or not aligned as the instruction wants: ", s.name)
+	ret
+
+pub F a64_put_data(at: *u8, value: u64, bits: u64):
+	let i: u64 = 0
+	while i < bits:
+		*offset(at, cvt(isize, i / 8)) = cvt(u8, value >> i)
+		i = i + 8
+	ret
+
+# a64_put_part writes the part of value that an instruction of kind takes: 16 bits, or its low or high 12. It is false
+# when the part does not have all of a value it should.
+pub F a64_put_part(at: *u8, kind: isize, value: u64) -> bool:
+	let shift = a64_wide_shift(kind)
+	if shift >= 0:
+		a64_put(at, value >> cvt(u64, shift), 5, 16)
+		let whole = kind == R_AARCH64_MOVW_UABS_G0 || kind == R_AARCH64_MOVW_UABS_G1 || kind == R_AARCH64_MOVW_UABS_G2 || kind == R_AARCH64_TLSLE_MOVW_TPREL_G0 || kind == R_AARCH64_TLSLE_MOVW_TPREL_G1 || kind == R_AARCH64_TLSLE_MOVW_TPREL_G2
+		ret !whole || value >> cvt(u64, shift + 16) == 0
+	if kind == R_AARCH64_TLSLE_ADD_TPREL_HI12:
+		a64_put(at, value >> 12, 10, 12)
+		ret value >> 24 == 0
+	let scale = cvt(u64, a64_low_scale(kind))
+	a64_put(at, (value & 4095) >> scale, 10, 12)
+	let whole = kind == R_AARCH64_TLSLE_ADD_TPREL_LO12 || kind == R_AARCH64_TLSLE_LDST8_TPREL_LO12 || kind == R_AARCH64_TLSLE_LDST16_TPREL_LO12 || kind == R_AARCH64_TLSLE_LDST32_TPREL_LO12 || kind == R_AARCH64_TLSLE_LDST64_TPREL_LO12 || kind == R_AARCH64_TLSLE_LDST128_TPREL_LO12
+	ret (value & ((cvt(u64, 1) << scale) - 1)) == 0 && (!whole || value < 4096)
+
+# a64_apply_descriptor rewrites the code that asks a thread-local descriptor for an offset, which the ABI fixes: adrp x0;
+# ldr x1, [x0]; add x0, x0; blr x1. It becomes movz x0 and movk x0, the offset, or for the data of a library adrp x0 and
+# ldr x0, [x0], its place in the GOT; the other two do nothing.
+pub F a64_apply_descriptor(l: *Linker, r: *Rela, at: *u8, place: u64) -> bool:
+	let s = r.sym
+	if r.kind == R_AARCH64_TLSDESC_ADD_LO12:
+		put_u32(at, 3573751839)
+		ret true
+	if s.tls_got != 0 && s.state != SYM_DEFINED:
+		let slot = got_address(l, s.tls_got)
+		if r.kind == R_AARCH64_TLSDESC_ADR_PAGE21:
+			put_u32(at, 2415919104)
+			ret a64_put_page(at, slot, place)
+		put_u32(at, 4181721088)
+		a64_put(at, (slot & 4095) >> 3, 10, 12)
+		ret true
+	let value = tls_offset(l, s, cvt(u64, r.addend))
+	if r.kind == R_AARCH64_TLSDESC_ADR_PAGE21:
+		put_u32(at, 3533701120)
+		a64_put(at, value >> 16, 5, 16)
+		ret value >> 32 == 0
+	put_u32(at, 4068474880)
+	a64_put(at, value, 5, 16)
+	ret true
+
+# a64_own_field fills the field to, at place, of the compiler's own code.
+pub F a64_own_field(l: *Linker, reloc: *Relocation, field: *Field, to: *u8, place: u64):
+	let s = field.sym
+	let target = field.at
+	if s == null:
+		target = piece_address(field.piece) + field.at
+	elif s.plt != 0:
+		target = plt_address(l, s)
+	else:
+		target = sym_address(l, s)
+	target = target + cvt(u64, reloc.distance)
+	let fits = true
+	let slot = s != null && s.got != 0
+	if reloc.kind == RELOC_A64_CALL:
+		fits = a64_fits(target - place, 28)
+		put_call(to, cvt(i64, target - place))
+	elif reloc.kind == RELOC_A64_PAGE:
+		fits = a64_put_page(to, target, place)
+	elif reloc.kind == RELOC_A64_LOW:
+		a64_put(to, target, 10, 12)
+	elif reloc.kind == RELOC_A64_GOT_PAGE:
+		if slot:
+			target = got_address(l, s.got)
+		fits = a64_put_page(to, target, place)
+	elif slot:
+		a64_put(to, (got_address(l, s.got) & 4095) >> 3, 10, 12)
+	else:
+		a64_direct_load(to, target)
+	if !fits:
+		link_error(l, l.own_file.name, "too far for its field: ", reloc.target)
+	ret
+
+# a64_plt_entry writes the entry at place of the PLT: adrp x16, slot; ldr x17, [x16, slot]; br x17; nop.
+pub F a64_plt_entry(to: *u8, place: u64, slot: u64):
+	put_u32(to, 2415919120)
+	a64_put_page(to, slot, place)
+	put_u32(offset(to, 4), 4181721617)
+	a64_put(offset(to, 4), (slot & 4095) >> 3, 10, 12)
+	put_u32(offset(to, 8), 3592356384)
+	put_u32(offset(to, 12), 3573751839)
+	ret

@@ -1,0 +1,124 @@
+unit
+
+# The placement of arguments and results by the procedure call standard of AArch64 (AAPCS64), as Linux and Android have
+# it: a variadic argument travels as a named one does. The register of an argument is 1 + its LIR register, since 0 is
+# none; that of a result is its LIR register.
+
+# a64_floats counts the floats of kind (0: any yet) an aggregate is made of, and -1 when it is not made of floats of one
+# kind alone.
+pub F a64_floats(qualified: *Type, kind: *isize) -> isize:
+	let ty = unqualified(qualified)
+	if ty.kind == TYPE_F32 || ty.kind == TYPE_F64:
+		if *kind != 0 && *kind != ty.kind:
+			ret -1
+		*kind = ty.kind
+		ret 1
+	if ty.kind == TYPE_ARRAY:
+		let each = a64_floats(ty.target, kind)
+		if each < 0 || ty.field_count > 4:
+			ret -1
+		ret each * ty.field_count
+	if ty.kind != TYPE_RECORD || ty.enum_type:
+		ret -1
+	let count: isize = 0
+	let i: isize = 0
+	while i < ty.record_fields.len:
+		let n = a64_floats(ty.record_fields.data[i].typ, kind)
+		i = i + 1
+		if n < 0:
+			ret -1
+		if ty.union:
+			count = inline imax(count, n)
+		else:
+			count = count + n
+	ret count
+
+# a64_float_parts is the number of floats of an aggregate that travels in floating-point registers, one each, of *kind;
+# 0 for another.
+pub F a64_float_parts(ty: *Type, kind: *isize) -> isize:
+	*kind = 0
+	if !vaggregate(ty):
+		ret 0
+	let n = a64_floats(ty, kind)
+	if n < 1 || n > 4 || n * element_width(*kind) != ty.size:
+		ret 0
+	ret n
+
+# a64_pieces adds the pieces of a value in registers from first on: count floats of kind, or (count 0) a scalar or the
+# 8 bytes parts of an aggregate.
+pub F a64_pieces(pieces: *Vec[AbiPiece], ty: *Type, count: isize, kind: isize, first: isize):
+	let i: isize = 0
+	if count > 0:
+		let width = element_width(kind)
+		while i < count:
+			abi_piece(pieces, first + i, i * width, width, kind)
+			i = i + 1
+		ret
+	if !vaggregate(ty):
+		abi_piece(pieces, first, 0, ty.size, ir_type_kind(IK_PTR, ty))
+		ret
+	while i * 8 < ty.size:
+		abi_piece(pieces, first + i, i * 8, imin(ty.size - i * 8, 8), IK_U64)
+		i = i + 1
+	ret
+
+# a64_abi is the placement of the arguments and the result of a function type.
+pub F a64_abi(mem: *Arena, qualified_ft: *Type) -> *AbiPlan:
+	let ft = unqualified(qualified_ft)
+	let plan = abi_plan_new(mem)
+	let result = unqualified(ft.result)
+	let kind: isize = 0
+	if result.kind != TYPE_VOID:
+		let parts = a64_float_parts(result, &kind)
+		if parts > 0 || ik_float(result.kind):
+			a64_pieces(&plan.results, result, parts, kind, A64_V0)
+		elif vaggregate(result) && result.size > 16:
+			# The caller gives the address of the result object in x8.
+			plan.result_indirect = true
+			plan.sret_reg = 1 + 8
+		else:
+			a64_pieces(&plan.results, result, 0, 0, 0)
+	# The next general and floating-point registers, and the next byte of the stack area.
+	let gp: isize = 0
+	let fp: isize = 0
+	let stack: isize = 0
+	let i: isize = 0
+	while i < ft.parameters.len:
+		let ty = unqualified(ft.parameters.data[i])
+		i = i + 1
+		let location = abi_location_new(mem, ty)
+		vec_push(&plan.arguments, &location)
+		let parts = a64_float_parts(ty, &kind)
+		let size = ty.size
+		let alignment: isize = 8
+		if parts > 0 || ik_float(ty.kind):
+			let need = inline imax(parts, 1)
+			if fp + need <= 8:
+				a64_pieces(&location.pieces, ty, parts, kind, 1 + A64_V0 + fp)
+				fp = fp + need
+				continue
+			fp = 8
+		else:
+			if vaggregate(ty) && size > 16:
+				location.place = ABI_INDIRECT
+				size = 8
+			elif ty.alignment >= 16:
+				alignment = 16
+				gp = inline alignTo(gp, 2)
+			let need = (size + 7) / 8
+			if gp + need <= 8:
+				if location.place == ABI_INDIRECT:
+					abi_piece(&location.pieces, 1 + gp, 0, 8, IK_PTR)
+				else:
+					a64_pieces(&location.pieces, ty, 0, 0, 1 + gp)
+				gp = gp + need
+				continue
+			gp = 8
+		# On the stack: the value, or the address of the caller's copy.
+		if location.place != ABI_INDIRECT:
+			location.place = ABI_STACK
+		stack = inline alignTo(stack, alignment)
+		location.stack_offset = stack
+		stack = stack + inline alignTo(size, 8)
+	plan.stack_bytes = inline alignTo(stack, 16)
+	ret plan

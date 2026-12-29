@@ -14,11 +14,12 @@ pub R DataItem:
 	alignment: isize
 	bits: u64
 
-# OwnCode is that program. own_place gives everything its place: starts is the start of each fragment in .text (-1 for
+# OwnCode is that program, its code for arch. own_place gives everything its place: starts is the start of each fragment in .text (-1 for
 # a function without a body), labels the places of the fragments' labels, symbols their symbol directives in order, and
 # the sizes and alignments are those of the four sections. own_join makes the sections' bytes in text, rodata and data,
 # and relocs, the fields of .text aimed at what is not in .text (at: the field's offset in .text).
 pub R OwnCode:
+	arch: isize
 	fragments: *CodeFragment
 	count: isize
 	constants: Vec[DataItem]
@@ -45,8 +46,9 @@ pub R OwnCode:
 	relocs: Vec[Relocation]
 
 # own_new is the program of count fragments, its constants and data still to be added.
-pub F own_new(mem: *Arena, fragments: *CodeFragment, count: isize) -> *OwnCode:
+pub F own_new(mem: *Arena, arch: isize, fragments: *CodeFragment, count: isize) -> *OwnCode:
 	let own = ptrcast(*OwnCode, arena_alloc(mem, sizeof(OwnCode)))
+	own.arch = arch
 	own.fragments = fragments
 	own.count = count
 	own.constants = vec_new(mem, cvt(isize, sizeof(DataItem)))
@@ -155,7 +157,7 @@ pub F own_write(own: *OwnCode, text: *u8, rodata: *u8, data: *u8):
 		i = i + 1
 		if base < 0:
 			continue
-		nop_fill(offset(text, end), base - end)
+		nop_fill(own.arch, offset(text, end), base - end)
 		memcpy(offset(text, base), f.code.data, cvt(usize, f.code.len))
 		end = base + f.code.len
 		let d: isize = 0
@@ -207,9 +209,12 @@ pub F own_fields(own: *OwnCode, text: *u8, open: *Vec[Relocation]):
 				let found = table_get_str(&own.labels, reloc.target)
 				if found != null:
 					target = *ptrcast(*isize, found)
-			if target < 0:
+			if target < 0 || (reloc.kind != RELOC_A64_CALL && own.arch == ARCH_AARCH64):
+				# A page and a place in it wait for the address of .text itself.
 				if open != null:
 					vec_push(open, &reloc)
+			elif text != null && own.arch == ARCH_AARCH64:
+				put_call(offset(text, reloc.at), cvt(i64, target - reloc.at))
 			elif text != null:
 				put_u32(offset(text, reloc.at), cvt(u32, cvt(i32, target - (reloc.at + reloc.distance))))
 	ret
@@ -268,9 +273,12 @@ pub F nop_bytes(n: isize, out: *Buf):
 		left = left - size
 	ret
 
-# nop_fill writes n bytes of NOP instructions at p.
-pub F nop_fill(p: *u8, n: isize):
+# nop_fill writes n bytes of NOP instructions of arch at p.
+pub F nop_fill(arch: isize, p: *u8, n: isize):
 	let at: isize = 0
+	while arch == ARCH_AARCH64 && at < n:
+		put_u32(offset(p, at), 3573751839)
+		at = at + 4
 	while at < n:
 		let form = nop_form(imin(n - at, 9))
 		memcpy(offset(p, at), form.data, form.len)
@@ -287,4 +295,10 @@ pub F buf_zeros(mem: *Arena, n: isize) -> Buf:
 # put_u32 writes value at p, little-endian.
 pub F put_u32(p: *u8, value: u32):
 	*ptrcast(*u32, p) = value
+	ret
+
+# put_call aims the b or bl of AArch64 at p, distance bytes on.
+pub F put_call(p: *u8, distance: i64):
+	let at = ptrcast(*u32, p)
+	*at = cvt(u32, (cvt(u64, *at) & 4227858432) | ((cvt(u64, distance) >> 2) & 67108863))
 	ret

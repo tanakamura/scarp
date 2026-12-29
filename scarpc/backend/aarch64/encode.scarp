@@ -1,0 +1,167 @@
+unit
+
+# The encoding of AArch64's instructions, 4 bytes each: a function of its fields for each group of them, named as the
+# architecture's manual names the instructions. Register 31 is sp or the zero register, as the instruction has it.
+
+# a64_word is the instruction base, of 32 or 64 bits by the width w (its top bit).
+pub F a64_sized(base: u64, w: isize) -> u64:
+	if w == 8:
+		ret base | 2147483648
+	ret base
+
+# a64_fields puts the registers d, n and m in their usual places.
+pub F a64_fields(base: u64, d: isize, n: isize, m: isize) -> u64:
+	ret base | cvt(u64, d & 31) | (cvt(u64, n & 31) << 5) | (cvt(u64, m & 31) << 16)
+
+# a64_arith_fits reports an immediate of add, sub and cmp: 12 bits, maybe shifted by 12, of either sign.
+pub F a64_arith_fits(v: i64) -> bool:
+	let n = v
+	if n < 0:
+		n = 0 - n
+	ret (n >= 0 && n < 4096) || (n > 0 && n < 16777216 && n & 4095 == 0)
+
+# a64_logic_field is the field (N, immr, imms) of the immediate bits of an and, orr, eor or tst of w bytes, or -1: bits
+# must be a run of ones, rotated, repeated through the register.
+pub F a64_logic_field(bits0: u64, w: isize) -> isize:
+	let bits = bits0
+	if w == 4:
+		bits = (bits & 4294967295) | (bits << 32)
+	if bits == 0 || bits == 18446744073709551615:
+		ret -1
+	# The size of the part that repeats.
+	let size: u64 = 64
+	while size > 2:
+		let half = size / 2
+		let mask = (cvt(u64, 1) << half) - 1
+		if bits & mask != (bits >> half) & mask:
+			break
+		size = half
+	let mask: u64 = 18446744073709551615
+	if size < 64:
+		mask = (cvt(u64, 1) << size) - 1
+	let part = bits & mask
+	# Rotated right until its ones are at the bottom.
+	let turn: u64 = 0
+	while turn < size && (part & 1 == 0 || (part >> (size - 1)) & 1 != 0):
+		part = ((part >> 1) | ((part & 1) << (size - 1))) & mask
+		turn = turn + 1
+	if turn == size:
+		ret -1
+	let ones: u64 = 0
+	while ones < size && (part >> ones) & 1 != 0:
+		ones = ones + 1
+	if ones < 64 && part >> ones != 0:
+		ret -1
+	let n: u64 = 0
+	let imms = ones - 1
+	if size == 64:
+		n = 1
+	else:
+		imms = imms | (63 & ~(size * 2 - 1))
+	ret cvt(isize, (n << 12) | (((size - turn) % size) << 6) | imms)
+
+# a64_logic_imm is and (opc 0), orr (1), eor (2) or ands (3) of n and the immediate of field.
+pub F a64_logic_imm(opc: u64, w: isize, d: isize, n: isize, field: isize) -> u64:
+	ret a64_fields(a64_sized(301989888, w) | (opc << 29) | (cvt(u64, field) << 10), d, n, 0)
+
+# a64_logic_reg is the same of n and m shifted left; inverted takes the complement of m.
+pub F a64_logic_reg(opc: u64, w: isize, d: isize, n: isize, m: isize, shift: isize, inverted: u64) -> u64:
+	ret a64_fields(a64_sized(167772160, w) | (opc << 29) | (inverted << 21) | (cvt(u64, shift) << 10), d, n, m)
+
+# a64_arith_imm is add (op 0) or sub (1) of n and imm, which fits; with flags it sets them.
+pub F a64_arith_imm(op: u64, w: isize, d: isize, n: isize, imm: i64, flags: u64) -> u64:
+	let sub_ = op
+	let v = imm
+	if v < 0:
+		v = 0 - v
+		sub_ = 1 - op
+	let high: u64 = 0
+	if v >= 4096:
+		v = v >> 12
+		high = 1
+	ret a64_fields(a64_sized(285212672, w) | (sub_ << 30) | (flags << 29) | (high << 22) | (cvt(u64, v) << 10), d, n, 0)
+
+pub F a64_arith_reg(op: u64, w: isize, d: isize, n: isize, m: isize, shift: isize, flags: u64) -> u64:
+	ret a64_fields(a64_sized(184549376, w) | (op << 30) | (flags << 29) | (cvt(u64, shift) << 10), d, n, m)
+
+# a64_add_stack is add d, n, m shifted left by shift, at most 4, where d and n may be sp.
+pub F a64_add_stack(d: isize, n: isize, m: isize, shift: isize) -> u64:
+	ret a64_fields(2334154752 | (cvt(u64, shift) << 10), d, n, m)
+
+# a64_move_wide is movn (opc 0), movz (2) or movk (3) of the 16 bits at place.
+pub F a64_move_wide(opc: u64, d: isize, bits: u64, place: u64) -> u64:
+	ret a64_fields(2457862144 | (opc << 29) | (place << 21) | (bits << 5), d, 0, 0)
+
+# a64_bitfield is sbfm (signed 1) or ubfm.
+pub F a64_bitfield(signed: u64, w: isize, d: isize, n: isize, immr: isize, imms: isize) -> u64:
+	let base: u64 = 1392508928
+	if signed != 0:
+		base = 318767104
+	if w == 8:
+		base = base | 4194304
+	ret a64_fields(a64_sized(base, w) | (cvt(u64, immr) << 16) | (cvt(u64, imms) << 10), d, n, 0)
+
+# a64_two is an operation of two sources: udiv (2), sdiv (3), lslv (8), lsrv (9) or asrv (10).
+pub F a64_two(code: u64, w: isize, d: isize, n: isize, m: isize) -> u64:
+	ret a64_fields(a64_sized(448790528, w) | (code << 10), d, n, m)
+
+# a64_three is madd (code 0) or msub (1): n * m added to a, or subtracted from it.
+pub F a64_three(code: u64, w: isize, d: isize, n: isize, m: isize, a: isize) -> u64:
+	ret a64_fields(a64_sized(452984832, w) | (code << 15) | (cvt(u64, a & 31) << 10), d, n, m)
+
+# a64_memory is a load or a store of the register t, w bytes: opc 0 stores, 1 loads and widens with zeros, 2 with the
+# sign. base tells the form of the address.
+pub F a64_memory(base: u64, opc0: u64, w: isize, t: isize, n: isize) -> u64:
+	let opc = opc0
+	let size: u64 = 0
+	while cvt(isize, 1) << size < w:
+		size = size + 1
+	let vector: u64 = 0
+	if t >= A64_V0:
+		vector = 1
+		if w == 16:
+			size = 0
+			opc = opc + 2
+	ret a64_fields(base | (size << 30) | (vector << 26) | (opc << 22), t, n, 0)
+
+# The forms: an unsigned offset in units of the width, a signed one of 9 bits in bytes, a register, and the 9 bits added
+# to the base after the access.
+pub C A64_OFFSET: u64 = 956301312
+pub C A64_UNSCALED: u64 = 939524096
+pub C A64_INDEXED: u64 = 941647872
+pub C A64_POST: u64 = 939525120
+
+# a64_pair is ldp or stp (load 1 or 0) of 8 or 16 bytes registers at n + disp: form 1 adds disp to n after the access, 2
+# leaves n, 3 adds it before.
+pub F a64_pair(form: u64, load: u64, w: isize, t: isize, t2: isize, n: isize, disp: isize) -> u64:
+	let base: u64 = 2818572288
+	if t >= A64_V0:
+		base = 1811939328
+		if w == 16:
+			base = 2885681152
+	let units = cvt(u64, disp / w) & 127
+	ret a64_fields(base | (form << 23) | (load << 22) | (units << 15) | (cvt(u64, t2 & 31) << 10), t, n, 0)
+
+# a64_float is an instruction on the s (w 4) or d registers.
+pub F a64_float(base: u64, w: isize, d: isize, n: isize, m: isize) -> u64:
+	if w == 8:
+		ret a64_fields(base | 4194304, d, n, m)
+	ret a64_fields(base, d, n, m)
+
+# a64_float_field is the immediate of fmov for the float of w bytes with those bits, or -1: the sign, 3 bits of the
+# exponent and 4 of the fraction.
+pub F a64_float_field(bits: u64, w: isize) -> isize:
+	let fraction: u64 = 52
+	let exponents: u64 = 2047
+	let middle: u64 = 1023
+	let sign = (bits >> 63) & 1
+	if w == 4:
+		fraction = 23
+		exponents = 255
+		middle = 127
+		sign = (bits >> 31) & 1
+	let exponent = (bits >> fraction) & exponents
+	if bits & ((cvt(u64, 1) << (fraction - 4)) - 1) != 0 || exponent < middle - 3 || exponent > middle + 4:
+		ret -1
+	let e = exponent - (middle - 3)
+	ret cvt(isize, (sign << 7) | ((e ^ 4) << 4) | ((bits >> (fraction - 4)) & 15))

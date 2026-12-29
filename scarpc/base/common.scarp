@@ -28,13 +28,13 @@ pub F pthread_cond_init(cond: *void, attr: *void) -> i32 extern "pthread_cond_in
 pub F pthread_cond_wait(cond: *void, mutex: *void) -> i32 extern "pthread_cond_wait"
 pub F pthread_cond_broadcast(cond: *void) -> i32 extern "pthread_cond_broadcast"
 pub F pthread_cond_signal(cond: *void) -> i32 extern "pthread_cond_signal"
-pub F sysconf(name: i32) -> i64 extern "sysconf"
 pub F write(fd: i32, data: *const u8, length: usize) -> i64 extern "write"
 pub F read(fd: i32, data: *u8, length: usize) -> i64 extern "read"
 pub F exit(status: i32) attr(noreturn) extern "exit"
 pub F fopen(path: *const u8, mode: *const u8) -> *void extern "fopen"
 pub F fread(data: *u8, size: usize, count: usize, file: *void) -> usize extern "fread"
 pub F fclose(file: *void) -> i32 extern "fclose"
+pub F access_c(path: *const u8, mode: i32) -> i32 extern "access"
 pub F stat_path(path: *const u8, info: *u64) -> i32 extern "stat"
 pub F realpath_c(path: *const u8, resolved: *u8) -> *u8 extern "realpath"
 pub F getcwd_c(buffer: *u8, size: usize) -> *u8 extern "getcwd"
@@ -1413,18 +1413,26 @@ pub F from_cstr(p: *u8) -> Str:
 # path or a directory, SourceTooLarge over the limit, ReadFailed when the read is short.
 pub F read_file(arena: *Arena, path: Str, out: *Str) -> Err:
 	*out = str_empty()
-	let info = zero([18]u64)
-	if stat_path(cstr(arena, path), &info[0]) != 0:
-		ret "FileNotFound"
-	let mode = info[3] & 4294967295
-	if mode & 61440 == 16384:
-		ret "FileNotFound"
-	let size = info[6]
-	if size > 67108864:
-		ret "SourceTooLarge"
-	let fp = fopen(cstr(arena, path), "rb\0".data)
+	let name = cstr(arena, path)
+	let fp = fopen(name, "rb\0".data)
 	if fp == null:
+		if access_c(name, 0) != 0:
+			ret "FileNotFound"
 		ret "ReadFailed"
+	let end: i64 = -1
+	if fseek_c(fp, 0, 2) == 0:
+		end = ftell_c(fp)
+	fseek_c(fp, 0, 0)
+	if is_directory(arena, path):
+		fclose(fp)
+		ret "FileNotFound"
+	if end < 0:
+		fclose(fp)
+		ret "ReadFailed"
+	let size = cvt(u64, end)
+	if size > 67108864:
+		fclose(fp)
+		ret "SourceTooLarge"
 	# One byte more, zero: the text ends with a NUL for the C calls that read it.
 	let data = arena_alloc(arena, size + 1)
 	let got = fread(data, 1, size, fp)
@@ -1436,10 +1444,34 @@ pub F read_file(arena: *Arena, path: Str, out: *Str) -> Err:
 
 # file_size is the size in bytes of the file at path (0 when there is none).
 pub F file_size(arena: *Arena, path: Str) -> isize:
-	let info = zero([18]u64)
-	if stat_path(cstr(arena, path), &info[0]) != 0:
+	let fp = fopen(cstr(arena, path), "rb\0".data)
+	if fp == null:
 		ret 0
-	ret cvt(isize, info[6])
+	let end: i64 = 0
+	if fseek_c(fp, 0, 2) == 0 && !is_directory(arena, path):
+		end = ftell_c(fp)
+	fclose(fp)
+	ret cvt(isize, end)
+
+F uname_c(names: *u8) -> i32 extern "uname"
+
+# host_target is the target (target_find) that is the machine this runs on. uname gives its names in fields of 65 bytes
+# on Linux, the fifth the machine; FreeBSD's are longer, and begin with the system too.
+pub F host_target() -> Str:
+	let names = zero([2048]u8)
+	uname_c(&names[0])
+	if str_eq(from_cstr(&names[0]), "FreeBSD"):
+		ret "x86_64-freebsd"
+	if !str_eq(from_cstr(&names[260]), "aarch64"):
+		ret "x86_64-linux"
+	if access_c("/system/bin/linker64\0".data, 0) == 0:
+		ret "aarch64-android"
+	ret "aarch64-linux"
+
+# is_directory tells whether path is one. What stat says of a file is laid out differently on each machine, so only the
+# number of its device and of itself, which come first, are read from that (stat_path).
+pub F is_directory(arena: *Arena, path: Str) -> bool:
+	ret access_c(cstr(arena, str_cat(arena, path, "/.")), 0) == 0
 
 # realpath is the realpath of a path (filepath.Abs and EvalSymlinks): an error when it does not exist.
 pub F realpath(arena: *Arena, path: Str, out: *Str) -> Err:

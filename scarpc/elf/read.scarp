@@ -36,11 +36,13 @@ pub R Reader:
 	symtab: isize
 	wide: isize
 
-# elf_check says why data is no x86-64 ELF file of the type kind, or nothing.
-pub F elf_check(data: Str) -> Str:
+# elf_check says why data is no ELF file of the link's machine, or nothing.
+pub F elf_check(l: *Linker, data: Str) -> Str:
 	if data.len < 64 || !file_is_elf(data):
 		ret "not an ELF file"
-	if data[4] != 2 || data[5] != 1 || elf_u16(bytes_at(data, 18)) != cvt(u64, ELF_MACHINE_X8664):
+	if data[4] != 2 || data[5] != 1 || elf_u16(bytes_at(data, 18)) != elf_machine_of(l.arch):
+		if l.arch == ARCH_AARCH64:
+			ret "not a file of 64-bit AArch64"
 		ret "not a file of 64-bit x86-64"
 	ret str_empty()
 
@@ -50,7 +52,7 @@ pub F string_table(data: Str, at: u64, size: u64) -> bool:
 
 # read_object adds the object data to the link.
 pub F read_object(l: *Linker, name: Str, data: Str):
-	let why = elf_check(data)
+	let why = elf_check(l, data)
 	if slen(why) == 0 && elf_u16(bytes_at(data, 16)) != cvt(u64, ELF_TYPE_REL):
 		why = "not an object file"
 	if slen(why) != 0:
@@ -142,7 +144,10 @@ pub F read_sections(r: *Reader) -> Str:
 		let content = h.kind != 0 && h.kind != cvt(u64, SHT_SYMTAB) && h.kind != cvt(u64, SHT_STRTAB) && h.kind != cvt(u64, SHT_RELA) && h.kind != SHT_GROUP && h.kind != SHT_SYMTAB_SHNDX
 		if content && !section_ignored(h):
 			if (h.flags & SHF_COMPRESSED) != 0 && !read_compressed(r, h):
-				link_warning(l, r.file.name, str_cat3(mem, h.name, " is left out: it is not compressed as zlib does, or broken", ""))
+				# The libraries of a system have it in each member: one line for the link says enough.
+				if l.left_out == 0:
+					link_warning(l, r.file.name, str_cat(mem, h.name, " and any like it are left out: not compressed as zlib does, or broken"))
+				l.left_out = l.left_out + 1
 			elif (str_has_prefix(h.name, ".ctors") || str_has_prefix(h.name, ".dtors")) && !calls_ctors(r, h):
 				link_error(l, r.file.name, "constructors in a section that is not linked: ", h.name)
 			elif h.kind != cvt(u64, SHT_PROGBITS) && h.kind != cvt(u64, SHT_NOBITS) && h.kind != SHT_NOTE && h.kind != SHT_INIT_ARRAY && h.kind != SHT_FINI_ARRAY && h.kind != SHT_PREINIT_ARRAY && h.kind != SHT_X86_64_UNWIND:

@@ -120,3 +120,97 @@ pub F vdefined_symbols(context: *VProgram) -> Table:
 			table_put_str(&defined, function.export_symbol, ptrcast(*u8, &callee))
 		table_put_str(&defined, function.label, ptrcast(*u8, &callee))
 	ret defined
+
+# program_own is the program as the linker takes it: the fragments, the typed constants and the V the program defines.
+pub F program_own(p: *VProgram, fragments: *CodeFragment) -> *OwnCode:
+	let mem = p.lasting
+	let own = own_new(mem, p.target.arch, fragments, p.functions.len)
+	let i: isize = 0
+	while i < p.constants.len:
+		let constant = p.constants.data[i]
+		i = i + 1
+		if constant.untyped:
+			continue
+		let name = str_cat(mem, ".Lscarp_const_", itoa(mem, i - 1))
+		let item = DataItem{name: name, exported: false, bss: false, offset: 0, size: 8, alignment: 8, bits: constant.bits}
+		vec_push(&own.constants, &item)
+	i = 0
+	while i < p.external_data.len:
+		let ext = p.external_data.data[i]
+		i = i + 1
+		if !ext.defined:
+			continue
+		let item = DataItem{name: ext.symbol, exported: ext.exported, bss: ext.initializer == null, offset: 0,
+			size: ext.typ.size, alignment: inline imax(ext.typ.alignment, 1), bits: ext.bits}
+		vec_push(&own.items, &item)
+	ret own
+
+# print_data writes the V the program defines: the .data ones, then the .bss ones (each section only when it has
+# one), in declaration order (assembly-format: プログラムが定義する V).
+pub F print_data(out: *Buf, items: *Vec[DataItem]):
+	let any = false
+	let i: isize = 0
+	while i < items.len:
+		let item = items.data[i]
+		i = i + 1
+		if item.bss:
+			continue
+		if !any:
+			buf_str(out, ".data\n")
+			any = true
+		data_item_text(out, item)
+	any = false
+	i = 0
+	while i < items.len:
+		let item2 = items.data[i]
+		i = i + 1
+		if !item2.bss:
+			continue
+		if !any:
+			buf_str(out, ".bss\n")
+			any = true
+		data_item_text(out, item2)
+	ret
+
+# data_item_text writes one V: its alignment, its symbol directives when exported, its label, then its bytes
+# (.data) or its size (.bss).
+pub F data_item_text(out: *Buf, item: DataItem):
+	if item.alignment >= 2:
+		buf_str(out, ".p2align ")
+		buf_uint(out, cvt(u64, log2_of(item.alignment)))
+		buf_str(out, "\n")
+	if item.exported:
+		buf_str(out, ".globl ")
+		buf_str(out, item.name)
+		buf_str(out, "\n.type ")
+		buf_str(out, item.name)
+		buf_str(out, ",@object\n.size ")
+		buf_str(out, item.name)
+		buf_str(out, ", ")
+		buf_uint(out, cvt(u64, item.size))
+		buf_str(out, "\n")
+	buf_str(out, item.name)
+	buf_str(out, ":\n")
+	if item.bss:
+		buf_str(out, "  .zero ")
+		buf_uint(out, cvt(u64, item.size))
+		buf_str(out, "\n")
+		ret
+	buf_str(out, "  .byte ")
+	let k: isize = 0
+	while k < item.size:
+		if k > 0:
+			buf_str(out, ",")
+		buf_uint(out, (item.bits >> cvt(u64, 8 * k)) & 255)
+		k = k + 1
+	buf_str(out, "\n")
+	ret
+
+# log2_of is the exponent of a power of two.
+pub F log2_of(n: isize) -> isize:
+	let k: isize = 0
+	let p: isize = 1
+	while p < n:
+		p = p * 2
+		k = k + 1
+	ret k

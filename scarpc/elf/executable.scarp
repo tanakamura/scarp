@@ -27,6 +27,8 @@ pub R LinkOptions:
 	program: Str
 	start: *StartCode
 	map: bool
+	arch: isize
+	page: u64
 
 # StartCode is code the backend makes for a link without a C library: a function at the start of code for each name.
 pub R StartCode:
@@ -37,7 +39,7 @@ pub R StartCode:
 # link_executable links own (null: only files) and the inputs. The bytes go to out, which is the caller's (buf_free);
 # what goes wrong is the result. map is the text of --link-map.
 pub F link_executable(mem: *Arena, own: *OwnCode, o: *LinkOptions, out: *Buf, map: *Buf) -> Err:
-	let l = linker_new(mem, o.pie)
+	let l = linker_new(mem, o.arch, o.page, o.pie)
 	let first: *File = null
 	if o.start != null:
 		# The start calls main, which an archive may have.
@@ -173,6 +175,9 @@ pub F link_start(l: *Linker, start: *StartCode, file: *File):
 			*entry = cvt(u64, start.call_at)
 			*offset(entry, 1) = cvt(u64, R_X86_64_PLT32)
 			*ptrcast(*i64, offset(entry, 2)) = -4
+			if l.arch == ARCH_AARCH64:
+				*offset(entry, 1) = cvt(u64, R_AARCH64_CALL26)
+				*offset(entry, 2) = 0
 			p.relas = ptrcast(*const u8, entry)
 			p.rela_count = 1
 	ret
@@ -245,7 +250,7 @@ pub F segments_of(l: *Linker, headers: u64) -> Vec[Segment]:
 			start = l.base
 		let file_end = l.base + headers
 		let end = l.base + headers
-		let align = PAGE
+		let align = l.page
 		let i: isize = 0
 		while i < l.sections.len:
 			let s = l.sections.data[i]
@@ -270,10 +275,13 @@ pub F segments_of(l: *Linker, headers: u64) -> Vec[Segment]:
 				flags = 5
 			elif group >= 2:
 				flags = 6
+			if group == 2:
+				# Protected up to the end of its page, where nothing else is. All of that is memory of the program: the
+				# pages of the system may be smaller, and it protects only what there is.
+				end = align_up(end, l.page)
 			segment_add(&v, PT_LOAD, flags, start, file_end - start, end - start, align)
 			if group == 2:
-				# Protected up to the end of its page, where nothing else is.
-				segment_add(&v, PT_GNU_RELRO, 4, start, file_end - start, align_up(end, PAGE) - start, 1)
+				segment_add(&v, PT_GNU_RELRO, 4, start, file_end - start, end - start, 1)
 		group = group + 1
 	if l.pie:
 		segment_section(l, &v, ".dynamic", PT_DYNAMIC, 6)
@@ -338,7 +346,7 @@ pub F write_executable(l: *Linker, d: *Dynamic, out: *Buf):
 			let p = s.pieces.data[k]
 			k = k + 1
 			if (s.flags & SHF_EXECINSTR) != 0:
-				nop_fill(offset(file, cvt(isize, s.at + used)), cvt(isize, p.at - used))
+				nop_fill(l.arch, offset(file, cvt(isize, s.at + used)), cvt(isize, p.at - used))
 			used = p.at + p.size
 			if p.own == 0:
 				write_piece(l, p, offset(file, cvt(isize, s.at + p.at)))
@@ -499,7 +507,7 @@ pub F write_headers(l: *Linker, out: *Buf, headers: u64):
 	if l.pie:
 		kind = ELF_TYPE_DYN
 	put_u16(offset(h, 16), cvt(u64, kind))
-	put_u16(offset(h, 18), cvt(u64, ELF_MACHINE_X8664))
+	put_u16(offset(h, 18), elf_machine_of(l.arch))
 	put_u32(offset(h, 20), 1)
 	put_u64(offset(h, 24), sym_address(l, l.entry))
 	put_u64(offset(h, 32), 64)

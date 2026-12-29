@@ -56,7 +56,7 @@ pub F read_shared(l: *Linker, path: Str, data: Str, name: Str, as_needed: bool):
 
 pub F shared_tables(l: *Linker, s: *Shared) -> Str:
 	let data = s.data
-	let why = elf_check(data)
+	let why = elf_check(l, data)
 	if slen(why) != 0:
 		ret why
 	let segments = elf_u64(bytes_at(data, 32))

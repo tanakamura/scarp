@@ -28,6 +28,7 @@ use super::base::from_cstr
 use super::base::hex
 use super::base::imax
 use super::base::imin
+use super::base::is_directory
 use super::base::is_space
 use super::base::itoa
 use super::base::nat_copy

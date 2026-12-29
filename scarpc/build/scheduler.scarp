@@ -7,6 +7,7 @@ unit
 # Every task records which worker ran it and when: --task-log writes the record as text, --trace adds one
 # event per task to the Chrome trace (Perfetto), on the worker's track.
 
+F sched_getaffinity(pid: i32, size: usize, set: *u64) -> i32 extern "sched_getaffinity"
 F getrlimit(resource: i32, limits: *u64) -> i32 extern "getrlimit"
 F pthread_attr_init(attr: *void) -> i32 extern "pthread_attr_init"
 F pthread_attr_setstacksize(attr: *void, size: usize) -> i32 extern "pthread_attr_setstacksize"
@@ -348,8 +349,17 @@ pub F sched_run(s: *Scheduler):
 pub F sched_jobs(jobs: isize) -> isize:
 	let n = jobs
 	if n <= 0:
-		# _SC_NPROCESSORS_ONLN
-		n = cvt(isize, sysconf(84))
+		# Those this process may run on. sysconf's number for them is another in each C library.
+		let set = zero([16]u64)
+		n = 0
+		sched_getaffinity(0, 128, &set[0])
+		let i: usize = 0
+		while i < 16:
+			let left = set[i]
+			while left != 0:
+				left = left & (left - 1)
+				n = n + 1
+			i = i + 1
 	if n < 1:
 		n = 1
 	if n > 64:

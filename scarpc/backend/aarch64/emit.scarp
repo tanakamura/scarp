@@ -1,0 +1,739 @@
+unit
+
+# Emission of allocated LIR into a fragment. The frame, from the caller's stack area down: x29 and x30, whose place is
+# x29's value in the body, the callee-saved registers the body uses, the slots, and at sp the stack arguments of the
+# calls. sp stays where it is through the body, and the slots are addressed from it.
+
+# A64Fix is a jump to be aimed once every block has its place: at is its instruction, bits the width of its distance (in
+# instructions) from bit shift on; target is a block, or -1 - a trap.
+pub R A64Fix:
+	at: isize
+	bits: u64
+	shift: u64
+	target: isize
+
+# A64Emitter is the emission of one function. blocks and traps are the places of those, saved the registers the frame
+# keeps, rest the bytes of the frame below them; frame tells whether there is one. long: the conditional jumps do not
+# reach, and each goes over a jump that does; far is set when one did not. last is the load or store that a pair may be
+# made with (pair_at its place, -1: none).
+pub R A64Emitter:
+	lf: *LFunc
+	code: *Buf
+	out: *CodeFragment
+	blocks: Vec[isize]
+	traps: Vec[isize]
+	fixes: Vec[A64Fix]
+	saved: Vec[isize]
+	rest: isize
+	frame: bool
+	long: bool
+	far: bool
+	pair_at: isize
+	pair_load: u64
+	pair_register: isize
+	pair_base: isize
+	pair_disp: i64
+
+pub F ae_word(e: *A64Emitter, word: u64):
+	buf_u32le(e.code, word)
+	ret
+
+pub F buf_u32le(b: *Buf, word: u64) attr(inline):
+	let k: u64 = 0
+	while k < 32:
+		buf_byte(b, cvt(u8, (word >> k) & 255))
+		k = k + 8
+	ret
+
+# ae_reloc leaves the field of the next instruction to the place of symbol + add.
+pub F ae_reloc(e: *A64Emitter, kind: isize, symbol: *void, add: i64):
+	let r = zero(Relocation)
+	r.at = e.code.len
+	r.target = (ptrcast(*A64Symbol, symbol)).name
+	r.kind = kind
+	r.distance = cvt(isize, add)
+	vec_push(&e.out.relocs, &r)
+	ret
+
+# ae_const makes the register d the number v: a pattern of bits in one instruction, else 16 bits at a time, over zeros or
+# over ones, whichever is shorter.
+pub F ae_const(e: *A64Emitter, d: isize, v: u64):
+	let zeros: isize = 0
+	let ones: isize = 0
+	let k: u64 = 0
+	while k < 4:
+		let part = (v >> (k * 16)) & 65535
+		if part == 0:
+			zeros = zeros + 1
+		if part == 65535:
+			ones = ones + 1
+		k = k + 1
+	if zeros < 3 && ones < 3:
+		let field = a64_logic_field(v, 8)
+		if field >= 0:
+			ae_word(e, a64_logic_imm(1, 8, d, 31, field))
+			ret
+	let fill: u64 = 0
+	let opc: u64 = 2
+	if ones > zeros:
+		fill = 65535
+		opc = 0
+	let first = true
+	k = 0
+	while k < 4:
+		let part = (v >> (k * 16)) & 65535
+		if part != fill:
+			if first:
+				ae_word(e, a64_move_wide(opc, d, part ^ fill, k))
+			else:
+				ae_word(e, a64_move_wide(3, d, part, k))
+			first = false
+		k = k + 1
+	if first:
+		ae_word(e, a64_move_wide(opc, d, 0, 0))
+	ret
+
+# ae_add is d = n + imm; either may be sp. A large imm goes through x17.
+pub F ae_add(e: *A64Emitter, d: isize, n: isize, imm: i64):
+	if imm == 0 && d == n:
+		ret
+	if a64_arith_fits(imm):
+		ae_word(e, a64_arith_imm(0, 8, d, n, imm, 0))
+		ret
+	let size = imm
+	if size < 0:
+		size = 0 - size
+	if size < 16777216:
+		let low = size & 4095
+		let high = size - low
+		if imm < 0:
+			low = 0 - low
+			high = 0 - high
+		ae_word(e, a64_arith_imm(0, 8, d, n, high, 0))
+		ae_word(e, a64_arith_imm(0, 8, d, d, low, 0))
+		ret
+	ae_const(e, A64_TEMP2, cvt(u64, imm))
+	ae_word(e, a64_add_stack(d, n, A64_TEMP2, 0))
+	ret
+
+pub F ae_scale(o: *LOp) -> isize:
+	let shift: isize = 0
+	while cvt(isize, 1) << cvt(u64, shift) < o.scale:
+		shift = shift + 1
+	ret shift
+
+# ae_page makes d the page of the symbol of o, or of its GOT entry.
+pub F ae_page(e: *A64Emitter, d: isize, o: *LOp):
+	let kind = RELOC_A64_PAGE
+	if (ptrcast(*A64Symbol, o.sym)).got:
+		kind = RELOC_A64_GOT_PAGE
+	ae_reloc(e, kind, o.sym, o.disp)
+	ae_word(e, 2415919104 | cvt(u64, d))
+	ret
+
+# ae_address makes d the address of the memory operand o.
+pub F ae_address(e: *A64Emitter, d: isize, o: *LOp):
+	if o.base < 0:
+		ae_page(e, d, o)
+		ae_reloc(e, RELOC_A64_LOW, o.sym, o.disp)
+		ae_word(e, a64_arith_imm(0, 8, d, d, 0, 0))
+		ret
+	let disp = o.disp
+	if o.slot != null:
+		disp = disp + cvt(i64, o.slot.offset)
+	if o.index < 0:
+		if disp == 0 && d != o.base:
+			ae_word(e, a64_arith_imm(0, 8, d, o.base, 0, 0))
+			ret
+		ae_add(e, d, o.base, disp)
+		ret
+	ae_word(e, a64_add_stack(d, o.base, o.index, ae_scale(o)))
+	ae_add(e, d, d, disp)
+	ret
+
+# ae_memory loads (opc 1 and 2) or stores (0) the register t at o. single: the access is one of its own.
+pub F ae_memory(e: *A64Emitter, opc: u64, o: *LOp, t: isize, single: bool):
+	let w = o.w
+	if o.base < 0:
+		if (ptrcast(*A64Symbol, o.sym)).got:
+			ae_page(e, t, o)
+			ae_reloc(e, RELOC_A64_GOT_LOW, o.sym, o.disp)
+			ae_word(e, a64_memory(A64_OFFSET, opc, w, t, t))
+			ret
+		ae_address(e, A64_TEMP, o)
+		ae_word(e, a64_memory(A64_OFFSET, opc, w, t, A64_TEMP))
+		ret
+	let base = o.base
+	let disp = o.disp
+	if o.slot != null:
+		disp = disp + cvt(i64, o.slot.offset)
+	if o.index >= 0:
+		let shift = ae_scale(o)
+		if o.scale <= 1 || o.scale == w:
+			if disp != 0:
+				ae_add(e, A64_TEMP, base, disp)
+				base = A64_TEMP
+			let scaled: u64 = 0
+			if shift > 0:
+				scaled = 4096
+			ae_word(e, a64_memory(A64_INDEXED, opc, w, t, base) | (cvt(u64, o.index) << 16) | scaled)
+			ret
+		ae_word(e, a64_add_stack(A64_TEMP, base, o.index, shift))
+		base = A64_TEMP
+	if !single && w == 8 && ae_pair(e, opc, t, base, disp):
+		ret
+	let units = disp / cvt(i64, w)
+	if disp >= 0 && units * cvt(i64, w) == disp && units < 4096:
+		ae_word(e, a64_memory(A64_OFFSET, opc, w, t, base) | (cvt(u64, units) << 10))
+	elif disp >= -256 && disp < 256:
+		ae_word(e, a64_memory(A64_UNSCALED, opc, w, t, base) | ((cvt(u64, disp) & 511) << 12))
+	else:
+		ae_add(e, A64_TEMP, base, disp)
+		ae_word(e, a64_memory(A64_OFFSET, opc, w, t, A64_TEMP))
+		ret
+	if !single && w == 8:
+		e.pair_at = e.code.len - 4
+		e.pair_load = opc
+		e.pair_register = t
+		e.pair_base = base
+		e.pair_disp = disp
+	ret
+
+# ae_pair joins the access to the one of the 8 bytes beside it that the instruction before makes, when it can.
+pub F ae_pair(e: *A64Emitter, opc: u64, t: isize, base: isize, disp: i64) -> bool:
+	if e.pair_at < 0 || e.pair_at != e.code.len - 4 || e.pair_load != opc || e.pair_base != base || (e.pair_register < A64_V0) != (t < A64_V0):
+		ret false
+	if opc != 0 && (e.pair_register == t || e.pair_register == base):
+		ret false
+	let first = e.pair_register
+	let second = t
+	let low = e.pair_disp
+	if disp == low - 8:
+		first = t
+		second = e.pair_register
+		low = disp
+	elif disp != low + 8:
+		ret false
+	if low & 7 != 0 || low < -512 || low > 504:
+		ret false
+	e.code.len = e.pair_at
+	e.pair_at = -1
+	ae_word(e, a64_pair(2, opc, 8, first, second, base, cvt(isize, low)))
+	ret true
+
+# ae_jump makes the jump op to target (A64Fix.target), on the register r, and of it the bit bit, where op tests one.
+pub F ae_jump(e: *A64Emitter, op0: isize, r: isize, bit: isize, target: isize):
+	let op = op0
+	let fix = A64Fix{at: 0, bits: 26, shift: 0, target: target}
+	if op != A_B && e.long:
+		# Over the jump that reaches.
+		op = a64_inverse(op)
+		ae_word(e, ae_jump_word(op, r, bit, &fix) | (cvt(u64, 2) << fix.shift))
+		op = A_B
+	let word = ae_jump_word(op, r, bit, &fix)
+	fix.at = e.code.len
+	vec_push(&e.fixes, &fix)
+	ae_word(e, word)
+	ret
+
+pub F ae_jump_word(op: isize, r: isize, bit: isize, fix: *A64Fix) -> u64:
+	if op == A_B:
+		fix.bits = 26
+		fix.shift = 0
+		ret 335544320
+	fix.shift = 5
+	fix.bits = 19
+	if op >= A_BCC:
+		ret 1409286144 | cvt(u64, op - A_BCC)
+	if op == A_CBZ || op == A_CBNZ:
+		ret 3019898880 | (cvt(u64, op - A_CBZ) << 24) | cvt(u64, r)
+	fix.bits = 14
+	let number = cvt(u64, bit)
+	ret 905969664 | (cvt(u64, op - A_TBZ) << 24) | ((number >> 5) << 31) | ((number & 31) << 19) | cvt(u64, r)
+
+# ae_aim fills the jumps; far tells that one does not reach.
+pub F ae_aim(e: *A64Emitter):
+	let i: isize = 0
+	while i < e.fixes.len:
+		let fix = &e.fixes.data[i]
+		i = i + 1
+		let to: isize = 0
+		if fix.target >= 0:
+			to = e.blocks.data[fix.target]
+		else:
+			to = e.traps.data[-1 - fix.target]
+		let distance = (to - fix.at) / 4
+		let limit = cvt(isize, cvt(u64, 1) << (fix.bits - 1))
+		if distance < 0 - limit || distance >= limit:
+			e.far = true
+			if fix.bits == 26:
+				fatal("a function of more than 128 MiB")
+			ret
+		let at = ptrcast(*u32, offset(e.code.data, fix.at))
+		*at = cvt(u32, cvt(u64, *at) | ((cvt(u64, distance) & ((cvt(u64, 1) << fix.bits) - 1)) << fix.shift))
+	ret
+
+# ae_block copies (copy) or clears n bytes at x0, from x1: 32 at a time, in a loop when there are many, then the rest.
+# x0 and x1 step over the bytes.
+pub F ae_block(e: *A64Emitter, n0: isize, copy: bool):
+	let n = n0
+	let v = A64_VTEMP
+	let v2 = A64_VTEMP + 1
+	if !copy:
+		# movi v30.2d, #0
+		ae_word(e, 1862329374)
+		v2 = v
+	let many = n > 256
+	let loop = e.code.len
+	if many:
+		ae_const(e, 2, cvt(u64, n & ~31))
+		loop = e.code.len
+	while n >= 32:
+		if copy:
+			ae_word(e, a64_pair(1, 1, 16, v, v2, 1, 32))
+		ae_word(e, a64_pair(1, 0, 16, v, v2, 0, 32))
+		n = n - 32
+		if many:
+			n = n & 31
+			# subs x2, x2, 32; b.ne loop
+			ae_word(e, a64_arith_imm(1, 8, 2, 2, 32, 1))
+			let back = cvt(u64, (loop - e.code.len) / 4) & 524287
+			ae_word(e, 1409286144 | (back << 5) | 1)
+	let w: isize = 16
+	while w > 0:
+		if n & w != 0:
+			let t = A64_TEMP
+			if w == 16:
+				t = v
+			elif !copy:
+				t = 31
+			if copy:
+				ae_word(e, a64_memory(A64_POST, 1, w, t, 1) | (cvt(u64, w) << 12))
+			ae_word(e, a64_memory(A64_POST, 0, w, t, 0) | (cvt(u64, w) << 12))
+		w = w / 2
+	ret
+
+# ae_arith is d = n + m or n - m, or the comparison of n with m (d is the zero register), and ae_logic the operations on
+# bits; m is a register, shifted by its scale, or an immediate that fits, and n may be the immediate 0.
+pub F ae_arith(e: *A64Emitter, op: u64, w: isize, d: isize, n: *LOp, m: *LOp, flags: u64):
+	let left: isize = 31
+	if n.k == LO_REG:
+		left = n.r
+	if m.k == LO_IMM:
+		ae_word(e, a64_arith_imm(op, w, d, left, cvt(i64, m.imm), flags))
+		ret
+	ae_word(e, a64_arith_reg(op, w, d, left, m.r, m.scale, flags))
+	ret
+
+pub F ae_logic(e: *A64Emitter, opc: u64, d: isize, n: *LOp, m: *LOp, inverted: u64):
+	if m.k == LO_IMM:
+		ae_word(e, a64_logic_imm(opc, 8, d, n.r, a64_logic_field(m.imm, 8)))
+		ret
+	let left: isize = 31
+	if n.k == LO_REG:
+		left = n.r
+	ae_word(e, a64_logic_reg(opc, 8, d, left, m.r, 0, inverted))
+	ret
+
+# ae_move copies a register or a constant to a register, or either of them to or from memory.
+pub F ae_move(e: *A64Emitter, a: *LOp, b: *LOp):
+	if a.k == LO_MEM:
+		ae_memory(e, 0, a, b.r, false)
+	elif b.k == LO_MEM:
+		ae_memory(e, 1, b, a.r, false)
+	elif b.k == LO_IMM:
+		ae_const(e, a.r, b.imm)
+	elif a.r >= A64_V0 && b.r >= A64_V0:
+		ae_word(e, a64_fields(509624320, a.r, b.r, 0))
+	elif a.r >= A64_V0:
+		ae_word(e, a64_fields(2657550336, a.r, b.r, 0))
+	elif b.r >= A64_V0:
+		ae_word(e, a64_fields(2657484800, a.r, b.r, 0))
+	else:
+		ae_word(e, a64_logic_reg(1, 8, a.r, 31, b.r, 0, 0))
+	ret
+
+pub F ae_float_const(e: *A64Emitter, d: isize, w: isize, bits: u64):
+	if bits == 0:
+		# movi d, #0
+		ae_word(e, 788587520 | cvt(u64, d & 31))
+		ret
+	let field = a64_float_field(bits, w)
+	if field >= 0:
+		ae_word(e, a64_float(505417728, w, d, 0, 0) | (cvt(u64, field) << 13))
+		ret
+	ae_const(e, A64_TEMP, bits)
+	ae_word(e, a64_fields(2657550336, d, A64_TEMP, 0))
+	ret
+
+# ae_convert makes a conversion to a float, in the rounding mode c when it is given: the control register holds it, in
+# bits 22 and 23, for that instruction.
+pub F ae_convert(e: *A64Emitter, i: *LInst):
+	if i.c != null:
+		let codes = []u64{0, 0, 3, 2, 1}
+		# mrs x17, fpcr
+		ae_word(e, 3577431057)
+		ae_word(e, a64_logic_imm(0, 8, A64_TEMP, A64_TEMP2, a64_logic_field(18446744073696968703, 8)))
+		let code = codes[cvt(usize, i.c.imm)]
+		if code != 0:
+			ae_word(e, a64_logic_imm(1, 8, A64_TEMP, A64_TEMP, a64_logic_field(code << 22, 8)))
+		# msr fpcr, x16
+		ae_word(e, 3575333904)
+	let word: u64 = 0
+	if i.op == A_FCVT:
+		word = a64_fields(505593856, i.a.r, i.b.r, 0)
+		if i.b.w == 8:
+			word = a64_fields(509755392, i.a.r, i.b.r, 0)
+	else:
+		word = a64_float(2653028352, i.a.w, i.a.r, i.b.r, 0)
+		if i.op == A_UCVTF:
+			word = word | 65536
+	ae_word(e, word)
+	if i.c != null:
+		# msr fpcr, x17
+		ae_word(e, 3575333905)
+	ret
+
+# ae_inst emits one instruction that is no jump.
+pub F ae_inst(e: *A64Emitter, i: *LInst):
+	let op = i.op
+	let a = i.a
+	let b = i.b
+	let c = i.c
+	if op == A_MOV || op == A_FMOV:
+		ae_move(e, a, b)
+	elif op == A_LDR:
+		ae_memory(e, 1, b, a.r, c != null)
+	elif op == A_LDRS:
+		ae_memory(e, 2, b, a.r, c != null)
+	elif op == A_STR:
+		let t: isize = 31
+		if b.k == LO_REG:
+			t = b.r
+		ae_memory(e, 0, a, t, c != null)
+	elif op == A_LEA:
+		ae_address(e, a.r, b)
+	elif op == A_ADD:
+		ae_arith(e, 0, a.w, a.r, b, c, 0)
+	elif op == A_SUB:
+		ae_arith(e, 1, a.w, a.r, b, c, 0)
+	elif op == A_CMP:
+		ae_arith(e, 1, 8, 31, a, b, 1)
+	elif op == A_AND:
+		ae_logic(e, 0, a.r, b, c, 0)
+	elif op == A_ORR:
+		ae_logic(e, 1, a.r, b, c, 0)
+	elif op == A_EOR:
+		ae_logic(e, 2, a.r, b, c, 0)
+	elif op == A_ORN:
+		ae_logic(e, 1, a.r, b, c, 1)
+	elif op == A_TST:
+		ae_logic(e, 3, 31, a, b, 0)
+	elif op == A_LSL || op == A_LSR || op == A_ASR:
+		ae_shift(e, op, a, b, c)
+	elif op == A_SDIV:
+		ae_word(e, a64_two(3, a.w, a.r, b.r, c.r))
+	elif op == A_UDIV:
+		ae_word(e, a64_two(2, a.w, a.r, b.r, c.r))
+	elif op == A_SMULH:
+		ae_word(e, a64_fields(2604694528, a.r, b.r, c.r))
+	elif op == A_UMULH:
+		ae_word(e, a64_fields(2613083136, a.r, b.r, c.r))
+	elif op == A_MADD || op == A_MSUB:
+		let other: isize = 31
+		if i.d.k == LO_REG:
+			other = i.d.r
+		ae_word(e, a64_three(cvt(u64, op - A_MADD), a.w, a.r, b.r, c.r, other))
+	elif op == A_SXT:
+		ae_word(e, a64_bitfield(1, 8, a.r, b.r, 0, b.w * 8 - 1))
+	elif op == A_UXT:
+		if b.w == 4:
+			ae_word(e, a64_logic_reg(1, 4, a.r, 31, b.r, 0, 0))
+		else:
+			ae_word(e, a64_bitfield(0, 4, a.r, b.r, 0, b.w * 8 - 1))
+	elif op == A_CLZ:
+		ae_word(e, a64_fields(a64_sized(1522536448, a.w), a.r, b.r, 0))
+	elif op == A_RBIT:
+		ae_word(e, a64_fields(a64_sized(1522532352, a.w), a.r, b.r, 0))
+	elif op == A_REV:
+		let word: u64 = 1522533376
+		if a.w == 4:
+			word = 1522534400
+		elif a.w == 8:
+			word = 3670019072
+		ae_word(e, a64_fields(word, a.r, b.r, 0))
+	elif op == A_CNT:
+		# fmov d31, x; cnt v31.8b; addv b31; fmov w, s31
+		if b.w == 8:
+			ae_word(e, a64_fields(2657550336, 31, b.r, 0))
+		else:
+			ae_word(e, a64_fields(505872384, 31, b.r, 0))
+		ae_word(e, a64_fields(237000704, 31, 31, 0))
+		ae_word(e, a64_fields(238139392, 31, 31, 0))
+		ae_word(e, a64_fields(505806848, a.r, 31, 0))
+	elif op == A_CSET:
+		ae_word(e, a64_fields(444597248, a.r, 31, 31) | ((b.imm ^ 1) << 12))
+	elif op == A_FIMM:
+		ae_float_const(e, a.r, a.w, b.imm)
+	elif op == A_FADD:
+		ae_word(e, a64_float(505423872, a.w, a.r, b.r, c.r))
+	elif op == A_FSUB:
+		ae_word(e, a64_float(505427968, a.w, a.r, b.r, c.r))
+	elif op == A_FMUL:
+		ae_word(e, a64_float(505415680, a.w, a.r, b.r, c.r))
+	elif op == A_FDIV:
+		ae_word(e, a64_float(505419776, a.w, a.r, b.r, c.r))
+	elif op == A_FNEG:
+		ae_word(e, a64_float(505495552, a.w, a.r, b.r, 0))
+	elif op == A_FSQRT:
+		ae_word(e, a64_float(505528320, a.w, a.r, b.r, 0))
+	elif op == A_FCVT || op == A_SCVTF || op == A_UCVTF:
+		ae_convert(e, i)
+	elif op == A_FCVTZS:
+		ae_word(e, a64_float(2654470144, b.w, a.r, b.r, 0))
+	elif op == A_FCVTZU:
+		ae_word(e, a64_float(2654535680, b.w, a.r, b.r, 0))
+	elif op == A_FRINT:
+		let modes = []u64{7, 0, 3, 2, 1}
+		ae_word(e, a64_float(505692160, a.w, a.r, b.r, 0) | (modes[cvt(usize, c.imm)] << 15))
+	elif op == A_FCMP:
+		if b.k == LO_IMM:
+			ae_word(e, a64_float(505421832, a.w, 0, a.r, 0))
+		else:
+			ae_word(e, a64_float(505421824, a.w, 0, a.r, b.r))
+	elif op == A_COPY || op == A_CLEAR:
+		ae_block(e, cvt(isize, a.imm), op == A_COPY)
+	elif op == A_DMB:
+		ae_word(e, 3573756095 | (a.imm << 8))
+	elif op == A_UDF:
+		ae_word(e, 0)
+	elif op == A_BL:
+		if a.k == LO_REG:
+			ae_word(e, 3594452992 | (cvt(u64, a.r) << 5))
+		else:
+			ae_reloc(e, RELOC_A64_CALL, a.sym, 0)
+			ae_word(e, 2483027968)
+	else:
+		fatal("emit: an opcode without code")
+	ret
+
+pub F ae_shift(e: *A64Emitter, op: isize, a: *LOp, b: *LOp, c: *LOp):
+	if c.k == LO_REG:
+		ae_word(e, a64_two(cvt(u64, 8 + op - A_LSL), 8, a.r, b.r, c.r))
+		ret
+	let bits = a.w * 8
+	let n = cvt(isize, c.imm)
+	if op == A_LSL:
+		ae_word(e, a64_bitfield(0, a.w, a.r, b.r, (bits - n) % bits, bits - 1 - n))
+	elif op == A_LSR:
+		ae_word(e, a64_bitfield(0, a.w, a.r, b.r, n, bits - 1))
+	else:
+		ae_word(e, a64_bitfield(1, a.w, a.r, b.r, n, bits - 1))
+	ret
+
+# The frame.
+
+# ae_note adds the callee-saved registers o names to used, and says whether o is in the frame.
+pub F ae_note(used: *u64, o: *LOp) -> bool:
+	if o == null:
+		ret false
+	let k: isize = 0
+	let r = o.r
+	if o.k == LO_MEM:
+		r = o.base
+	elif o.k != LO_REG:
+		ret false
+	while k < 2:
+		if r >= 19 && r <= 28:
+			*used = *used | (cvt(u64, 1) << cvt(u64, r))
+		if o.k != LO_MEM:
+			ret false
+		r = o.index
+		k = k + 1
+	ret o.base == A64_SP || o.base == A64_FP
+
+# ae_layout finds the registers to save and gives each slot its place, from sp up: above the stack arguments of the
+# calls the slots of up to 64 bytes, which a short offset then reaches, and the larger ones, each of these the most
+# aligned first.
+pub F ae_layout(e: *A64Emitter):
+	let lf = e.lf
+	let used: u64 = 0
+	let bi: isize = 0
+	e.frame = lf.outgoing != 0 || lf.ir.frame_align > 16
+	while bi < lf.blocks.len:
+		let b = lf.blocks.data[bi]
+		bi = bi + 1
+		if !b.reached:
+			continue
+		let k: isize = 0
+		while k < b.insts.len:
+			let i = b.insts.data[k]
+			k = k + 1
+			let a = ae_note(&used, i.a)
+			let bb = ae_note(&used, i.b)
+			ae_note(&used, i.c)
+			ae_note(&used, i.d)
+			e.frame = e.frame || a || bb || i.op == A_BL
+	let r: isize = 19
+	while r <= 28:
+		if (used >> cvt(u64, r)) & 1 != 0:
+			inline vec_push_isize(&e.saved, r)
+			e.frame = true
+		r = r + 1
+	let slots: Vec[*IrSlot] = vec_new(lf.arena, cvt(isize, sizeof(*IrSlot)))
+	let s: isize = 0
+	while s < lf.ir.slots.len:
+		let slot = lf.ir.slots.data[s]
+		s = s + 1
+		if slot.promoted:
+			continue
+		vec_push(&slots, &slot)
+		let t = slots.len - 1
+		while t > 0 && ae_slot_after(slots.data[t - 1], slot):
+			slots.data[t] = slots.data[t - 1]
+			t = t - 1
+		slots.data[t] = slot
+	let off = inline alignTo(lf.outgoing, 16)
+	s = 0
+	while s < slots.len:
+		let slot = slots.data[s]
+		s = s + 1
+		off = inline alignTo(off, slot.align)
+		slot.offset = off
+		off = off + slot.size
+	e.rest = inline alignTo(off, inline imax(16, lf.ir.frame_align))
+	ret
+
+pub F ae_slot_after(a: *IrSlot, b: *IrSlot) -> bool:
+	if (a.size > 64) != (b.size > 64):
+		ret a.size > 64
+	ret a.align < b.align
+
+pub F ae_prologue(e: *A64Emitter):
+	ae_word(e, a64_pair(3, 0, 8, A64_FP, A64_LR, A64_SP, -16))
+	ae_word(e, a64_arith_imm(0, 8, A64_FP, A64_SP, 0, 0))
+	let k: isize = 0
+	while k < e.saved.len:
+		let second: isize = 31
+		if k + 1 < e.saved.len:
+			second = e.saved.data[k + 1]
+		ae_word(e, a64_pair(3, 0, 8, e.saved.data[k], second, A64_SP, -16))
+		k = k + 2
+	let aligned = e.lf.ir.frame_align
+	if aligned <= 16:
+		ae_add(e, A64_SP, A64_SP, cvt(i64, 0 - e.rest))
+		ret
+	ae_word(e, a64_arith_imm(0, 8, A64_TEMP, A64_SP, 0, 0))
+	ae_add(e, A64_TEMP, A64_TEMP, cvt(i64, 0 - e.rest))
+	ae_word(e, a64_logic_imm(0, 8, A64_SP, A64_TEMP, a64_logic_field(cvt(u64, 0 - aligned), 8)))
+	ret
+
+pub F ae_epilogue(e: *A64Emitter):
+	if e.frame:
+		let pairs = (e.saved.len + 1) / 2
+		if e.lf.ir.frame_align > 16:
+			ae_word(e, a64_arith_imm(1, 8, A64_SP, A64_FP, cvt(i64, pairs * 16), 0))
+		else:
+			ae_add(e, A64_SP, A64_SP, cvt(i64, e.rest))
+		while pairs > 0:
+			pairs = pairs - 1
+			let second: isize = 31
+			if pairs * 2 + 1 < e.saved.len:
+				second = e.saved.data[pairs * 2 + 1]
+			ae_word(e, a64_pair(1, 1, 8, e.saved.data[pairs * 2], second, A64_SP, 16))
+		ae_word(e, a64_pair(1, 1, 8, A64_FP, A64_LR, A64_SP, 16))
+	# ret
+	ae_word(e, 3596551104)
+	ret
+
+pub F ae_target(e: *A64Emitter, o: *LOp) -> isize:
+	if o.k == LO_TRAP:
+		ret 0 - o.trap
+	ret em_forward(e.lf, o.blk).id
+
+# ae_body emits the blocks in order, each jump to the next one left out, and the trap of each check after them, so that
+# the trapping pc names the check.
+pub F ae_body(e: *A64Emitter, order: *Vec[*LBlock], headers: *Vec[bool]):
+	let lf = e.lf
+	let oi: isize = 0
+	while oi < order.len:
+		let b = order.data[oi]
+		let next: *LBlock = null
+		if oi + 1 < order.len:
+			next = order.data[oi + 1]
+		if oi > 0 && headers.data[oi] && ((order.data[oi - 1]).depth < b.depth || !em_falls(lf, order.data[oi - 1])):
+			while e.code.len % 16 != 0:
+				ae_word(e, A64_NOP)
+		e.pair_at = -1
+		e.blocks.data[b.id] = e.code.len
+		oi = oi + 1
+		let n = b.insts.len
+		let k: isize = 0
+		while k < n:
+			let i = b.insts.data[k]
+			k = k + 1
+			if i.op == LP_DEBUG:
+				continue
+			if i.op == LP_RET:
+				ae_epilogue(e)
+				continue
+			let jumps = i.a != null && (i.a.k == LO_BLOCK || i.a.k == LO_TRAP)
+			if !jumps:
+				ae_inst(e, i)
+				continue
+			let to_next = i.a.k == LO_BLOCK && em_forward(lf, i.a.blk) == next
+			let op = i.op
+			let target = i.a
+			if op == A_B:
+				if !to_next || k != n:
+					ae_jump(e, A_B, 0, 0, ae_target(e, target))
+				continue
+			let r: isize = 0
+			let bit: isize = 0
+			if i.b != null:
+				r = i.b.r
+			if i.c != null:
+				bit = cvt(isize, i.c.imm)
+			if to_next && k == n - 1:
+				# To X or to Y with X next: the opposite, to Y.
+				let last = b.insts.data[n - 1]
+				if last.op == A_B:
+					op = a64_inverse(op)
+					target = last.a
+					k = k + 1
+			ae_jump(e, op, r, bit, ae_target(e, target))
+	let t: isize = 0
+	while t < lf.traps.len:
+		inline vec_push_isize(&e.traps, e.code.len)
+		ae_word(e, 0)
+		t = t + 1
+	ae_aim(e)
+	ret
+
+pub C A64_NOP: u64 = 3573751839
+
+# ae_function emits the function whose LIR is lf into out, whose lists are made: its code and the fields left open.
+pub F ae_function(lf: *LFunc, out: *CodeFragment):
+	let e = A64Emitter{lf: lf, code: &out.code, out: out, blocks: vec_make_zero(lf.arena, cvt(isize, sizeof(isize)), lf.blocks.len),
+		traps: vec_new(lf.arena, cvt(isize, sizeof(isize))), fixes: vec_new(lf.arena, cvt(isize, sizeof(A64Fix))),
+		saved: vec_new(lf.arena, cvt(isize, sizeof(isize))), rest: 0, frame: false, long: false, far: false, pair_at: -1,
+		pair_load: 0, pair_register: 0, pair_base: 0, pair_disp: 0}
+	let order = em_order(lf)
+	ae_layout(&e)
+	em_sink_exits(lf, &order)
+	em_rotate_loops(lf, &order)
+	let headers = em_loop_headers(lf, &order)
+	if e.frame:
+		ae_prologue(&e)
+	ae_body(&e, &order, &headers)
+	if e.far:
+		# Once more, with jumps that reach.
+		out.code.len = 0
+		out.relocs.len = 0
+		e.fixes.len = 0
+		e.traps.len = 0
+		e.long = true
+		if e.frame:
+			ae_prologue(&e)
+		ae_body(&e, &order, &headers)
+	ret

@@ -15,10 +15,9 @@ MODES = [('', None), ('_rne', 'FE_TONEAREST'), ('_rtz', 'FE_TOWARDZERO'),
          ('_rdn', 'FE_DOWNWARD'), ('_rup', 'FE_UPWARD')]
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--compiler', type=Path, default=BOOTSTRAP)
-    compiler = parser.parse_args().compiler.resolve()
+def sources(exact=True):
+    """The conversions, in SCARP, and the C program that checks them. The value of an integer as a float is worked out
+    from the exact long double, or, where the C library rounds that one way only (Android's), by the C compiler."""
     source = []
     c = [r'''
 #define _GNU_SOURCE
@@ -60,7 +59,7 @@ static int modes[]={FE_TONEAREST,FE_TOWARDZERO,FE_DOWNWARD,FE_UPWARD};
    if(fegetround()!=modes[mode]) fail("rounding leaked: {name}",input,fegetround(),modes[mode]);
   }} else {{
    pid_t pid=fork(); if(pid<0) abort();
-   if(pid==0) {{ volatile {cdest} result={name}(input); (void)result; _exit(0); }}
+   if(pid==0) {{ signal(SIGILL,SIG_DFL); volatile {cdest} result={name}(input); (void)result; _exit(0); }}
    int status; if(waitpid(pid,&status,0)!=pid) abort();
    if(!WIFSIGNALED(status)||WTERMSIG(status)!=SIGILL) fail("missing trap: {name}",input,status,SIGILL);
   }}
@@ -84,7 +83,7 @@ static int modes[]={FE_TONEAREST,FE_TOWARDZERO,FE_DOWNWARD,FE_UPWARD};
  {{ {csource} values[]={{ {','.join(f'({csource})({v})' for v in values)} }};
   for(unsigned v=0;v<sizeof values/sizeof *values;v++) {{
    volatile {csource} input=values[v]; fesetround({explicit or 'modes[mode]'});
-   volatile long double exact=(long double)input; volatile {cdest} expected=({cdest})exact;
+   volatile {'long double' if exact else csource} exact=input; volatile {cdest} expected=({cdest})exact;
    fesetround(modes[mode]); {cdest} got={name}(input);
    if(got!=expected||signbit(got)!=signbit(expected)) fail("{name}",input,got,expected);
    if(fegetround()!=modes[mode]) fail("rounding leaked: {name}",input,fegetround(),modes[mode]);
@@ -94,11 +93,19 @@ static int modes[]={FE_TONEAREST,FE_TOWARDZERO,FE_DOWNWARD,FE_UPWARD};
     c.append('int main(void) { struct rlimit core={0,0}; if(setrlimit(RLIMIT_CORE,&core)||prctl(PR_SET_DUMPABLE,0)) abort(); for(unsigned mode=0;mode<4;mode++) {')
     c.extend(cases)
     c.append('} return fesetround(FE_TONEAREST); }')
+    return 'unit conversions\n\n' + '\n\n'.join(source) + '\n', '\n'.join(c)+'\n'
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--compiler', type=Path, default=BOOTSTRAP)
+    compiler = parser.parse_args().compiler.resolve()
+    source, c = sources()
     (ROOT/'out').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='float-conversion-', dir=ROOT/'out') as td:
         work = Path(td)
-        entry = work/'main.scarp'; entry.write_text('unit conversions\n\n' + '\n\n'.join(source) + '\n')
-        harness = work/'oracle.c'; harness.write_text('\n'.join(c)+'\n')
+        entry = work/'main.scarp'; entry.write_text(source)
+        harness = work/'oracle.c'; harness.write_text(c)
         obj = work/'main.o'
         run(compiler, entry, '-o', obj, '--no-cache')
         for optimize in ('-O0', '-O2'):

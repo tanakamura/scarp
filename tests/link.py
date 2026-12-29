@@ -644,6 +644,32 @@ def layout_others(t):
 
 
 @case
+def layout_android(t):
+    """The NDK: start files for each version, static libraries for all of them, and clang's own files beside the sysroot."""
+    e, lib = elf(ARM), 'ndk/sysroot/usr/lib'
+    def version(machine, n, kind=ARM):
+        return {f'{lib}/{machine}-linux-android/{n}/{f}': elf(kind) for f in ('crtbegin_dynamic.o', 'crtbegin_static.o', 'crtend_android.o', 'libc.so', 'libdl.so', 'libm.so')}
+    clang = 'ndk/lib/clang/21/lib/linux'
+    show = in_root(t, 'android', libc_files('usr/lib') | gcc_files('usr/lib/gcc/x86_64-pc-linux-gnu/16') | version('aarch64', 29) | version('aarch64', 35) | version('x86_64', 35, X86)
+                   | {f'{lib}/aarch64-linux-android/{n}': archive(('a.o/', e)) for n in ('libc.a', 'libm.a')} | {'ndk/lib/clang/9/lib/linux/libclang_rt.builtins-aarch64-android.a': archive(('a.o/', e))}
+                   | {f'{clang}/{n}': archive(('a.o/', e)) for n in ('libclang_rt.builtins-aarch64-android.a', 'aarch64/libunwind.a')})
+    ndk, at = '--sysroot=/ndk/sysroot', f'/{lib}/aarch64-linux-android'
+    rt = f' /{clang}/libclang_rt.builtins-aarch64-android.a /{clang}/aarch64/libunwind.a'
+    for args in (('--arch=aarch64', '--libc=android35'), ('--target=aarch64-linux-android35',), ('--target=aarch64-none-linux-android35',)):
+        has(show(ndk, *args, '-lm'), f'--target=aarch64-android --emit=exe --interp=/system/bin/linker64 {at}/35/crtbegin_dynamic.o --needed-name=libm.so {at}/35/libm.so x.o -o x{rt} '
+            f'--needed-name=libdl.so {at}/35/libdl.so --needed-name=libc.so {at}/35/libc.so{rt} {at}/35/crtend_android.o\n', no=['gcc', 'crti', '/9/'])
+    has(show(ndk, '--target=aarch64-linux-android29', '-static', '-lm'), f'--emit=static-exe {at}/29/crtbegin_static.o {at}/libm.a x.o -o x --start-group{rt} {at}/libc.a --end-group {at}/29/crtend_android.o')
+    has(show(ndk, '--target=aarch64-linux-android35', f'--gcc-dir=/{clang}', '-lgcc'), f'/35/crtbegin_dynamic.o{rt.split()[0]:>{len(rt.split()[0])+1}} x.o')
+    # The version is part of what is asked for, and the machine is not guessed among those of the NDK.
+    has(show(ndk, '--target=aarch64-linux-android34'), 'aarch64 with android34', 'the versions android29 android35')
+    has(show(ndk, '--arch=aarch64'), 'the versions android29 android35 (--libc says which)')
+    has(show(ndk, '--libc=android35'), 'for x86_64 and for aarch64: --arch')
+    has(show(ndk, '--arch=aarch64', '--libc=android'), 'the version of Android (API)')
+    has(show(ndk, '--target=aarch64-linux-android35', '--libc=android34'), 'the version of Android is already 35')
+    has(show('--libc=android35'), 'x86_64 with android35 in /')
+
+
+@case
 def layout_sysroot(t):
     """The root of another system, whose links and scripts name files by the paths they have there."""
     host = libc_files('usr/lib') | gcc_files('usr/lib/gcc/x86_64-pc-linux-gnu/16') | {'usr/lib/libz.so.1': elf(X86), 'usr/lib/libstdc++.so': elf(X86), 'usr/lib/libw.so': elf(X86)}

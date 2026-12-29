@@ -1,0 +1,210 @@
+unit
+
+# The registers and the opcodes of AArch64's LIR. Registers 0..30 are x0..x30, 31 is sp, 32..63 are v0..v31. An
+# operand's width (LOp.w) tells the size of an operation: 4 for w and s registers, 8 for x and d. A register operand
+# with a scale is shifted left by it.
+
+pub C A64_FP: isize = 29
+pub C A64_LR: isize = 30
+pub C A64_SP: isize = 31
+pub C A64_V0: isize = 32
+
+# The registers the emission takes for itself: x16 and x17, which a linker's stubs may also change, and v30 and v31.
+# x18 is the platform's.
+pub C A64_TEMP: isize = 16
+pub C A64_TEMP2: isize = 17
+pub C A64_VTEMP: isize = 62
+
+# The opcodes that write their operand a, from b, c and d. A_MOV and the copies after it also store to a memory operand
+# a. A_LDR widens with zeros, A_LDRS with the sign, to 64 bits; A_LEA is the address of the memory operand b.
+# A load or a store with an operand c is an access of its own, never one half of a pair.
+pub C A_MOV: isize = 1
+pub C A_FMOV: isize = 2
+pub C A_VMOV: isize = 3
+pub C A_LDR: isize = 4
+pub C A_LDRS: isize = 5
+pub C A_LEA: isize = 6
+# a = b op c; c may be an immediate that fits the instruction (a64_arith_fits, a64_logic_field), and b the immediate 0.
+pub C A_ADD: isize = 10
+pub C A_SUB: isize = 11
+pub C A_AND: isize = 12
+pub C A_ORR: isize = 13
+pub C A_EOR: isize = 14
+pub C A_ORN: isize = 15
+pub C A_LSL: isize = 16
+pub C A_LSR: isize = 17
+pub C A_ASR: isize = 18
+pub C A_SDIV: isize = 19
+pub C A_UDIV: isize = 20
+pub C A_SMULH: isize = 21
+pub C A_UMULH: isize = 22
+# a = d + b * c, and d - b * c; d may be the immediate 0.
+pub C A_MADD: isize = 23
+pub C A_MSUB: isize = 24
+# The low b.w bytes of b, widened.
+pub C A_SXT: isize = 25
+pub C A_UXT: isize = 26
+pub C A_CLZ: isize = 27
+pub C A_RBIT: isize = 28
+pub C A_REV: isize = 29
+# A_CNT counts the ones of b, through v31. A_CSET is 1 when the condition b holds, else 0.
+pub C A_CNT: isize = 30
+pub C A_CSET: isize = 31
+# A_FIMM is the float whose bits are b.
+pub C A_FIMM: isize = 32
+pub C A_FADD: isize = 33
+pub C A_FSUB: isize = 34
+pub C A_FMUL: isize = 35
+pub C A_FDIV: isize = 36
+pub C A_FNEG: isize = 37
+pub C A_FSQRT: isize = 38
+# The conversions: between the floats, from the integer b (signed, unsigned), to the integer a toward zero; A_FRINT
+# rounds b to an integer by the mode c (IR_FCONV's). A conversion to a float with an operand c is made in the mode c.
+pub C A_FCVT: isize = 39
+pub C A_SCVTF: isize = 40
+pub C A_UCVTF: isize = 41
+pub C A_FCVTZS: isize = 42
+pub C A_FCVTZU: isize = 43
+pub C A_FRINT: isize = 44
+
+# The opcodes that write no operand.
+pub C A_NO_RESULT: isize = 100
+# A_STR stores b (or the immediate 0) to the memory a.
+pub C A_STR: isize = 100
+pub C A_CMP: isize = 101
+pub C A_TST: isize = 102
+pub C A_FCMP: isize = 103
+# A_COPY copies the a bytes at x1 to x0, A_CLEAR clears the a bytes at x0; they change x0, x1 and x2.
+pub C A_COPY: isize = 104
+pub C A_CLEAR: isize = 105
+pub C A_DMB: isize = 106
+pub C A_UDF: isize = 107
+pub C A_BL: isize = 108
+pub C A_B: isize = 109
+# The jumps to a: when b is 0, or not; when bit c of b is 0, or not; and when the condition op - A_BCC holds.
+pub C A_CBZ: isize = 110
+pub C A_CBNZ: isize = 111
+pub C A_TBZ: isize = 112
+pub C A_TBNZ: isize = 113
+pub C A_BCC: isize = 128
+
+# The conditions; the opposite of one is the other of its pair. After the comparison of floats of which one is a NaN,
+# A64_NE, A64_PL, A64_HI, A64_LT and A64_LE hold, A64_EQ, A64_MI, A64_LS, A64_GE and A64_GT do not.
+pub C A64_EQ: isize = 0
+pub C A64_NE: isize = 1
+pub C A64_HS: isize = 2
+pub C A64_LO: isize = 3
+pub C A64_MI: isize = 4
+pub C A64_PL: isize = 5
+pub C A64_HI: isize = 8
+pub C A64_LS: isize = 9
+pub C A64_GE: isize = 10
+pub C A64_LT: isize = 11
+pub C A64_GT: isize = 12
+pub C A64_LE: isize = 13
+
+pub F a64_machine(ar: *Arena) -> *LirMachine:
+	let m = ptrcast(*LirMachine, arena_alloc(ar, sizeof(LirMachine)))
+	m.frame = A64_SP
+	let r: isize = 0
+	while r < LREG_VIRTUAL:
+		if a64_reserved(r):
+			m.reserved = m.reserved | (cvt(u64, 1) << cvt(u64, r))
+		r = r + 1
+	m.gp = a64_lost(ar, 0)
+	r = 19
+	while r <= 28:
+		inline vec_push_isize(&m.gp, r)
+		r = r + 1
+	m.fp = a64_lost(ar, 1)
+	m.move = A_MOV
+	m.fp_move = A_FMOV
+	m.vector_move = A_VMOV
+	m.call = A_BL
+	m.jump = A_B
+	m.stop = A_UDF
+	m.effects = &a64_effects
+	m.inverse = &a64_inverse
+	m.value = &a64_reg
+	ret m
+
+# a64_reserved reports a register no value is given: x16 to x18, x29, x30, sp, v8 to v15 (whose low halves a function
+# would have to save) and the temporaries.
+pub F a64_reserved(r: isize) -> bool:
+	ret (r >= 16 && r <= 18) || (r >= A64_FP && r <= A64_SP) || (r >= A64_V0 + 8 && r < A64_V0 + 16) || r >= A64_VTEMP
+
+# a64_lost is the registers of a class that a call loses and that values are given.
+pub F a64_lost(ar: *Arena, class: isize) -> Vec[isize]:
+	let v: Vec[isize] = vec_new(ar, cvt(isize, sizeof(isize)))
+	let r: isize = 0
+	let end: isize = 16
+	if class == 1:
+		r = A64_V0
+		end = LREG_VIRTUAL
+	while r < end:
+		if !a64_reserved(r):
+			inline vec_push_isize(&v, r)
+		r = r + 1
+	ret v
+
+pub F a64_push(out: *Vec[isize], r: isize) attr(inline):
+	if r >= LREG_VIRTUAL || (r >= 0 && !a64_reserved(r)):
+		inline vec_push_isize(out, r)
+	ret
+
+pub F a64_push_read(out: *Vec[isize], o: *LOp):
+	if o == null:
+		ret
+	if o.k == LO_REG:
+		a64_push(out, o.r)
+	elif o.k == LO_MEM:
+		a64_push(out, o.base)
+		a64_push(out, o.index)
+	ret
+
+# a64_effects lists the registers an instruction defines and uses.
+pub F a64_effects(i: *LInst, defs: *Vec[isize], uses: *Vec[isize]):
+	defs.len = 0
+	uses.len = 0
+	let op = i.op
+	if op == LP_DEBUG:
+		ret
+	if op == LP_RET:
+		let k: isize = 0
+		while k < i.rets.len:
+			a64_push(uses, i.rets.data[k])
+			k = k + 1
+		ret
+	if op < A_NO_RESULT && i.a.k == LO_REG:
+		a64_push(defs, i.a.r)
+	else:
+		a64_push_read(uses, i.a)
+	a64_push_read(uses, i.b)
+	a64_push_read(uses, i.c)
+	a64_push_read(uses, i.d)
+	if op == A_BL:
+		let k: isize = 0
+		while k < i.call.uses.len:
+			a64_push(uses, i.call.uses.data[k])
+			k = k + 1
+		k = 0
+		while k < i.call.defs.len:
+			a64_push(defs, i.call.defs.data[k])
+			k = k + 1
+	if op == A_COPY || op == A_CLEAR:
+		inline vec_push_isize(uses, 0)
+		if op == A_COPY:
+			inline vec_push_isize(uses, 1)
+		inline vec_push_isize(defs, 0)
+		inline vec_push_isize(defs, 1)
+		inline vec_push_isize(defs, 2)
+	ret
+
+pub F a64_inverse(op: isize) -> isize:
+	if op == A_CBZ || op == A_TBZ:
+		ret op + 1
+	if op == A_CBNZ || op == A_TBNZ:
+		ret op - 1
+	if op >= A_BCC && op < A_BCC + 14:
+		ret op ^ 1
+	ret -1

@@ -1,0 +1,157 @@
+unit
+
+# The order the blocks of allocated LIR are laid out in.
+
+# em_order is the blocks reached from the entry (LBlock.reached), in their order. One that only jumps on is left out:
+# the jumps to it go where it goes.
+pub F em_order(lf: *LFunc) -> Vec[*LBlock]:
+	let stack: Vec[*LBlock] = vec_new(lf.arena, cvt(isize, sizeof(*LBlock)))
+	let entry = lf.blocks.data[0]
+	vec_push(&stack, &entry)
+	entry.reached = true
+	while stack.len > 0:
+		let b = stack.data[stack.len - 1]
+		stack.len = stack.len - 1
+		let k: isize = 0
+		while k < b.succs.len:
+			let succ = b.succs.data[k]
+			k = k + 1
+			if !succ.reached:
+				succ.reached = true
+				vec_push(&stack, &succ)
+	let order: Vec[*LBlock] = vec_new(lf.arena, cvt(isize, sizeof(*LBlock)))
+	let bi: isize = 0
+	while bi < lf.blocks.len:
+		let b = lf.blocks.data[bi]
+		if b.reached && (bi == 0 || em_forward(lf, b) == b):
+			vec_push(&order, &b)
+		bi = bi + 1
+	ret order
+
+# em_sink_exits lays the blocks of each loop together: a block between them that is not in the loop (where a return or
+# a break goes) follows the loop's last. A header comes before the headers inside its loop, so the outer loops go first.
+pub F em_sink_exits(lf: *LFunc, order: *Vec[*LBlock]):
+	let l: isize = 0
+	while l < lf.loops.len:
+		let loop = &lf.loops.data[l]
+		l = l + 1
+		let first: isize = -1
+		let last: isize = -1
+		let i: isize = 0
+		while i < order.len:
+			if inline bits_has(&loop.body, (order.data[i]).id):
+				if first < 0:
+					first = i
+				last = i
+			i = i + 1
+		if first < 0 || last - first + 1 == loop.size:
+			continue
+		let out: Vec[*LBlock] = vec_new(lf.arena, cvt(isize, sizeof(*LBlock)))
+		let at = first
+		i = first
+		while i <= last:
+			let b = order.data[i]
+			i = i + 1
+			if inline bits_has(&loop.body, b.id):
+				order.data[at] = b
+				at = at + 1
+			else:
+				vec_push(&out, &b)
+		i = 0
+		while i < out.len:
+			order.data[at] = out.data[i]
+			at = at + 1
+			i = i + 1
+	ret
+
+# em_rotate_loops lays a loop's test after its body. A head that ends in a conditional jump and a jump goes right
+# after the last block of order that jumps back to it with a jump of its own (not after a conditional one): that
+# jump is then left out, and the head's test is the jump back. One branch a turn instead of two, for one jump into
+# the loop; no code is copied.
+pub F em_rotate_loops(lf: *LFunc, order: *Vec[*LBlock]):
+	let h: isize = 1
+	while h < order.len:
+		let head = order.data[h]
+		let latch: isize = -1
+		let n = head.insts.len
+		if (n >= 2 && (head.insts.data[n - 1]).op == lf.machine.jump && (head.insts.data[n - 1]).a.k == LO_BLOCK &&
+				lir_inverse(lf, (head.insts.data[n - 2]).op) >= 0 && (head.insts.data[n - 2]).a.k == LO_BLOCK):
+			let l = h + 1
+			while l < order.len:
+				let b = order.data[l]
+				let m = b.insts.len
+				if m >= 1:
+					let last = b.insts.data[m - 1]
+					if (last.op == lf.machine.jump && last.a.k == LO_BLOCK && em_forward(lf, last.a.blk) == head &&
+							(m < 2 || lir_inverse(lf, (b.insts.data[m - 2]).op) < 0)):
+						latch = l
+				l = l + 1
+		if latch < 0:
+			h = h + 1
+			continue
+		# The blocks after the head up to the latch move up one; the head follows them.
+		let k = h
+		while k < latch:
+			order.data[k] = order.data[k + 1]
+			k = k + 1
+		order.data[latch] = head
+	ret
+
+# em_loop_headers marks the blocks of order a block at or after them jumps to: the heads of loops as laid out.
+pub F em_loop_headers(lf: *LFunc, order: *Vec[*LBlock]) -> Vec[bool]:
+	let at: Vec[isize] = vec_new(lf.arena, cvt(isize, sizeof(isize)))
+	let i: isize = 0
+	while i < lf.blocks.len:
+		inline vec_push_isize(&at, -1)
+		i = i + 1
+	let marks: Vec[bool] = vec_new(lf.arena, cvt(isize, sizeof(bool)))
+	i = 0
+	while i < order.len:
+		at.data[(order.data[i]).id] = i
+		let no = false
+		vec_push(&marks, &no)
+		i = i + 1
+	i = 0
+	while i < order.len:
+		let b = order.data[i]
+		let k: isize = 0
+		while k < b.insts.len:
+			let inst = b.insts.data[k]
+			k = k + 1
+			if inst.a != null && inst.a.k == LO_BLOCK:
+				let target = at.data[em_forward(lf, inst.a.blk).id]
+				if target >= 0 && target <= i:
+					marks.data[target] = true
+		i = i + 1
+	ret marks
+
+# em_forward is where a jump to b goes on to: past the blocks that only jump (an edge's block with no copies), which
+# are not laid out. A ring of such blocks (an empty endless loop) stays. The marks for the debugger before the jump
+# (LP_DEBUG) go with it: they told what held at no other instruction.
+pub F em_forward(lf: *LFunc, b: *LBlock) -> *LBlock:
+	let at = b
+	let steps: isize = 0
+	while em_only_jumps(lf, at):
+		at = (at.insts.data[at.insts.len - 1]).a.blk
+		steps = steps + 1
+		if steps > lf.blocks.len:
+			ret b
+	ret at
+
+pub F em_only_jumps(lf: *LFunc, b: *LBlock) -> bool:
+	let n = b.insts.len
+	if n == 0 || (b.insts.data[n - 1]).op != lf.machine.jump || (b.insts.data[n - 1]).a.k != LO_BLOCK:
+		ret false
+	let i: isize = 0
+	while i < n - 1:
+		if (b.insts.data[i]).op != LP_DEBUG:
+			ret false
+		i = i + 1
+	ret true
+
+# em_falls reports a block whose code may go on to the one laid out after it.
+pub F em_falls(lf: *LFunc, b: *LBlock) -> bool:
+	if b.insts.len == 0:
+		ret true
+	let last = b.insts.data[b.insts.len - 1]
+	ret last.op != LP_RET && last.op != lf.machine.stop && (last.op != lf.machine.jump || last.a.k != LO_TRAP)

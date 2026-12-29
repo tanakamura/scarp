@@ -64,7 +64,6 @@ use super::base::str_eq
 use super::base::str_has_prefix
 use super::base::str_split
 use super::base::str_sub
-use super::base::sysconf
 use super::base::tab_get_of
 use super::base::tab_put_of
 use super::base::table_free

@@ -22,11 +22,12 @@ out/scarpc fmt a.scarp                 # 標準の整形で出力する
 
 ## target
 
-`--target` で、コードを作る対象を選ぶ。`check` にも付けられる（`usize` の幅で結果が変わるため）。
+`--target` で、コードを作る対象を選ぶ。既定は scarpc を動かしている機械。`check` にも付けられる（`usize` の幅で結果が変わるため）。
 
 | `--target` | 出力 | pointer・`usize` |
 |---|---|---|
-| `x86_64-linux`（既定） | ELF object、`-S` は GNU as の Intel 記法 | 64 bit |
+| `x86_64-linux`、`x86_64-freebsd` | ELF object、`-S` は GNU as の Intel 記法 | 64 bit |
+| `aarch64-linux`、`aarch64-android` | ELF object、`-S` は GNU as の記法 | 64 bit |
 | `wasm32` | wasm の relocatable object、`-S` は LLVM の記法 | 32 bit |
 | `wasm64` | 同上（memory64） | 64 bit |
 
@@ -40,7 +41,8 @@ clang --target=wasm32 -nostdlib -Wl,--no-entry -Wl,--export=f prog.o -o prog.was
 - wasm の関数は型まで一致しないと link できない。extern の宣言は C の宣言と同じ幅にする（`size_t` は `usize`。wasm32 で `u64` にすると誤り）。
 - wasm32 では `usize` は `u32` と同じ型になる。`u64` の値を `usize` の所に置くには `cvt` が要る。
 - `returns_twice` の関数（`setjmp`）の呼び出しは、wasm では誤りになる。
-- `scarpc debug`・`refs`・`stmt` と `--verify-debug` は x86-64 だけ。wasm の object に DWARF は付かない。
+- `scarpc debug`・`refs`・`stmt` と `--verify-debug` は x86-64 だけ。aarch64 と wasm の object に DWARF は付かない。
+- [機械語命令](../language_v2/machine.md)（`insn`）は x86-64 だけ。aarch64 と wasm では誤りになる。
 - `call_indirect` を含む wasm64 の `-S` は、LLVM 23 の assembler では組み立てられない（clang 自身の `-S` も同じ）。object を使う。
 
 配置と呼び出し規約は [target ABI](../implementation_note/target-abi.md)。

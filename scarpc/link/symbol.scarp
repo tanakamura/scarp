@@ -103,10 +103,13 @@ pub R Shared:
 	versions: Vec[Str]
 	used: Vec[isize]
 
-# Linker is one link of an executable. pie is false for a static executable at a fixed address. own is the compiler's
-# program and own_file its pieces as an input. errors is the text of what is wrong, a line each.
+# Linker is one link of an executable. page is the size its memory is protected by. pie is false for a static executable at a fixed address. own is the compiler's
+# program and own_file its pieces as an input. errors is the text of what is wrong, a line each, and left_out counts the
+# sections of debug information that could not be read.
 pub R Linker:
 	mem: *Arena
+	arch: isize
+	page: u64
 	pie: bool
 	bare: bool
 	export_all: bool
@@ -121,6 +124,7 @@ pub R Linker:
 	errors: Buf
 	failures: isize
 	warnings: Buf
+	left_out: isize
 	sections: Vec[*OutSection]
 	by_name: Table
 	got: Vec[GotEntry]
@@ -143,9 +147,11 @@ pub R Linker:
 	image_end: u64
 	file_end: u64
 
-pub F linker_new(mem: *Arena, pie: bool) -> *Linker:
+pub F linker_new(mem: *Arena, arch: isize, page: u64, pie: bool) -> *Linker:
 	let l = ptrcast(*Linker, arena_alloc(mem, sizeof(Linker)))
 	l.mem = mem
+	l.arch = arch
+	l.page = page
 	l.pie = pie
 	l.files = vec_new(mem, 8)
 	l.table = table_new(mem, 1, 16, 8)
@@ -366,6 +372,14 @@ pub F own_field(l: *Linker, reloc: *Relocation) -> Field:
 	let pieces = l.own_file.pieces.data
 	if reloc.rodata != 0:
 		ret Field{sym: null, piece: pieces[OWN_RODATA - 1], at: cvt(u64, reloc.rodata - 1)}
+	if reloc.kind == RELOC_A64_PAGE || reloc.kind == RELOC_A64_LOW:
+		let label: isize = -1
+		if reloc.callee != 0:
+			label = fragment_label(offset(own.fragments, reloc.callee - 1), reloc.target)
+			if label >= 0:
+				label = label + own.starts.data[reloc.callee - 1]
+		if label >= 0:
+			ret Field{sym: null, piece: pieces[OWN_TEXT - 1], at: cvt(u64, label)}
 	let found = table_get_str(&own.rodata_labels, reloc.target)
 	if found != null:
 		ret Field{sym: null, piece: pieces[OWN_RODATA - 1], at: cvt(u64, *ptrcast(*isize, found))}
@@ -376,4 +390,7 @@ pub F own_field(l: *Linker, reloc: *Relocation) -> Field:
 		found = table_get_str(&own.bss_labels, reloc.target)
 		if found != null:
 			ret Field{sym: null, piece: pieces[OWN_BSS - 1], at: cvt(u64, *ptrcast(*isize, found))}
+		found = table_get_str(&own.labels, reloc.target)
+		if found != null:
+			ret Field{sym: null, piece: pieces[OWN_TEXT - 1], at: cvt(u64, *ptrcast(*isize, found))}
 	ret Field{sym: sym_get(l, reloc.target), piece: null, at: 0}

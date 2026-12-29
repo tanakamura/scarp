@@ -1,0 +1,166 @@
+unit
+
+# The AArch64 backend as the shared parts call it (backend/dispatch.scarp). The state it keeps in a program
+# (VProgram.backend) is the merged program as the linker takes it, an OwnCode.
+
+pub F a64_own(p: *VProgram) -> *OwnCode:
+	ret ptrcast(*OwnCode, p.backend)
+
+# a64_function makes the fragment of a function from its IR.
+pub F a64_function(w: *VProgram, function: *VFunction, ir: *IrFunc, out: *CodeFragment):
+	let mem = w.lasting
+	let t = clock_ns()
+	let lf = a64_select(ir)
+	t = span_mark(w, "isel", t)
+	lfunc_allocate(lf)
+	t = span_mark(w, "regalloc", t)
+	fragment_lists(mem, out)
+	ae_function(lf, out)
+	w.current_function = null
+	# The names the fields aim at are in the function's arena: only what the merge joins stays.
+	let i: isize = 0
+	while i < out.relocs.len:
+		let r = &out.relocs.data[i]
+		i = i + 1
+		r.target = str_dup(mem, r.target)
+	i = 0
+	while i < ir.strings.len:
+		let text = TextData{name: a64_string_name(mem, function, i), bytes: str_dup(mem, ir.strings.data[i]), align: 1, at: 0}
+		vec_push(&out.strings, &text)
+		i = i + 1
+	if slen(function.export_symbol) > 0:
+		a64_text_symbol(out, SYMBOL_GLOBAL, function.export_symbol, str_empty())
+		a64_text_symbol(out, SYMBOL_FUNCTION, function.export_symbol, str_empty())
+		a64_text_symbol(out, SYMBOL_LABEL, function.export_symbol, str_empty())
+		let label = TextLabel{name: function.export_symbol, at: 0}
+		vec_push(&out.labels, &label)
+	let own = TextLabel{name: function.label, at: 0}
+	vec_push(&out.labels, &own)
+	a64_text_symbol(out, SYMBOL_SOURCE_NAME, function.label, str_cat3(mem, vmodule_path(mem, function.owner), "::", function.name))
+	fragment_targets(out, &w.defined)
+	span_mark(w, "emit", t)
+	ret
+
+pub F a64_text_symbol(out: *CodeFragment, kind: isize, a: Str, b: Str):
+	let symbol = TextSymbol{kind: kind, a: a, b: b}
+	vec_push(&out.symbols, &symbol)
+	ret
+
+# a64_merge places the program of the fragments and, unless the linker takes the bytes straight from them, joins it.
+pub F a64_merge(p: *VProgram, fragments: *CodeFragment):
+	let t = clock_ns()
+	let own = program_own(p, fragments)
+	p.backend = ptrcast(*void, own)
+	own_place(p.lasting, own)
+	if !p.for_link:
+		own_join(p.lasting, own)
+	span_mark(p, "merge.place", t)
+	ret
+
+# The assembly text: each instruction as its word, with the relocations of the fields left open. Clang's assembler and
+# the GNU one take it.
+
+pub F a64_reloc_name(kind: isize) -> Str:
+	if kind == RELOC_A64_CALL:
+		ret "R_AARCH64_CALL26"
+	if kind == RELOC_A64_PAGE:
+		ret "R_AARCH64_ADR_PREL_PG_HI21"
+	if kind == RELOC_A64_LOW:
+		ret "R_AARCH64_ADD_ABS_LO12_NC"
+	if kind == RELOC_A64_GOT_PAGE:
+		ret "R_AARCH64_ADR_GOT_PAGE"
+	ret "R_AARCH64_LD64_GOT_LO12_NC"
+
+pub F a64_print_function(out: *Buf, f: *CodeFragment):
+	buf_str(out, ".p2align 4\n")
+	let i: isize = 0
+	while i < f.symbols.len:
+		let s = f.symbols.data[i]
+		i = i + 1
+		if s.kind == SYMBOL_GLOBAL:
+			buf_str(out, ".globl ")
+			buf_str(out, s.a)
+			buf_str(out, "\n")
+		elif s.kind == SYMBOL_FUNCTION:
+			buf_str(out, ".type ")
+			buf_str(out, s.a)
+			buf_str(out, ",@function\n")
+		elif s.kind == SYMBOL_SOURCE_NAME:
+			buf_str(out, ".set \"")
+			buf_str(out, s.b)
+			buf_str(out, "\", ")
+			buf_str(out, s.a)
+			buf_str(out, "\n.type \"")
+			buf_str(out, s.b)
+			buf_str(out, "\",@function\n")
+	i = 0
+	while i < f.labels.len:
+		buf_str(out, f.labels.data[i].name)
+		buf_str(out, ":\n")
+		i = i + 1
+	let r: isize = 0
+	let at: isize = 0
+	while at < f.code.len:
+		while r < f.relocs.len && f.relocs.data[r].at == at:
+			let field = &f.relocs.data[r]
+			r = r + 1
+			buf_str(out, "  .reloc ., ")
+			buf_str(out, a64_reloc_name(field.kind))
+			buf_str(out, ", ")
+			buf_str(out, field.target)
+			if field.distance != 0:
+				buf_str(out, "+")
+				buf_uint(out, cvt(u64, field.distance))
+			buf_str(out, "\n")
+		buf_str(out, "  .inst 0x")
+		buf_hex(out, cvt(u64, *ptrcast(*u32, offset(f.code.data, at))))
+		buf_str(out, "\n")
+		at = at + 4
+	ret
+
+# a64_assembly is the assembly text of the merged program.
+pub F a64_assembly(p: *VProgram) -> Buf:
+	let out = &p.assembly
+	let own = a64_own(p)
+	buf_str(out, ".text\n")
+	let i: isize = 0
+	while i < own.count:
+		let f = offset(own.fragments, i)
+		i = i + 1
+		if f.code.len != 0:
+			a64_print_function(out, f)
+	buf_str(out, ".section .rodata\n")
+	print_items(out, &own.constants)
+	i = 0
+	while i < own.count:
+		let f = offset(own.fragments, i)
+		i = i + 1
+		let d: isize = 0
+		while d < f.strings.len:
+			print_bytes(out, f.strings.data[d].name, f.strings.data[d].bytes)
+			d = d + 1
+	print_data(out, &own.items)
+	buf_str(out, ".section .note.GNU-stack,\"\",@progbits\n")
+	ret p.assembly
+
+pub F print_items(out: *Buf, items: *Vec[DataItem]):
+	let i: isize = 0
+	while i < items.len:
+		data_item_text(out, items.data[i])
+		i = i + 1
+	ret
+
+pub F print_bytes(out: *Buf, name: Str, bytes: Str):
+	buf_str(out, name)
+	buf_str(out, ":\n")
+	let k: usize = 0
+	while k < bytes.len:
+		if k == 0:
+			buf_str(out, "  .byte ")
+		else:
+			buf_str(out, ",")
+		buf_uint(out, cvt(u64, bytes[k]))
+		k = k + 1
+	if k > 0:
+		buf_str(out, "\n")
+	ret

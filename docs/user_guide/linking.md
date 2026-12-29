@@ -7,7 +7,7 @@ out/scarp-driver -static main.scarp -o prog          # C library も中に入れ
 out/scarp-driver --libc=none main.scarp -o prog      # C library を使わない program
 ```
 
-`make` が `out/scarpc` と `out/scarp-driver` を並べて作る。動くのは x86-64 Linux の上だけで、x86-64 の FreeBSD の program も作れる。`cc prog.o -o prog` で link してもよい。
+`make` が `out/scarpc` と `out/scarp-driver` を並べて作る。x86-64 の Linux と、aarch64 の Android の上で動き、互いの program も、x86-64 の FreeBSD と aarch64 の Linux の program も作れる。`cc prog.o -o prog` で link してもよい。
 
 仕事は 2 つの command に分かれている。
 
@@ -26,10 +26,10 @@ driver は scarpc に置き換わる（`exec`）ので、診断と終了状態�
 | `-L DIR`、`-l NAME`、`-l:FILE` | `DIR` と system の directory から `libNAME.so`、なければ `libNAME.a`、または `FILE` そのものを探す |
 | `-Bstatic`、`-Bdynamic` | 以後の `-l` で `.a` だけを使う、元に戻す |
 | `-static` | C library も `.a` から link した静的な実行ファイル（[下](#静的-link)） |
-| `--arch ARCH`、`--libc LIBC` | 作る program の machine（`x86_64`、`aarch64`）と C library（`glibc`、`musl`、`freebsd`）（[下](#ほかの-machine-と-c-library)）。`--libc=none` は C library なし（[下](#c-library-なし)） |
+| `--arch ARCH`、`--libc LIBC` | 作る program の machine（`x86_64`、`aarch64`）と C library（`glibc`、`musl`、`freebsd`、`android35` など）（[下](#ほかの-machine-と-c-library)）。`--libc=none` は C library なし（[下](#c-library-なし)） |
 | `--target TRIPLE` | 上の 2 つをまとめた書き方 |
 | `--sysroot DIR` | 作る program の system の `/` に当たる directory。`-L=DIR` はその中の `DIR` |
-| `--gcc-dir DIR` | `crtbeginS.o` と `libgcc.a` のある directory |
+| `--gcc-dir DIR` | `crtbeginS.o` と `libgcc.a` のある directory。Android では `libclang_rt.builtins-ARCH-android.a` のある directory |
 | `--dynamic-linker PATH` | 起動するときの動的リンカ。既定は machine と C library で決まる（`/lib64/ld-linux-x86-64.so.2` など） |
 | `--scarpc PATH` | 使う scarpc。既定は driver の隣 |
 | `-v`、`--dry-run` | 起動する command を出す、出すだけで起動しない |
@@ -54,15 +54,16 @@ Scrt1.o crti.o crtbeginS.o  <入力>  libgcc.a libgcc_s libc libgcc.a  crtendS.o
 ```sh
 scarp-driver --libc=musl main.scarp -o prog                               # musl
 scarp-driver --sysroot=/srv/freebsd main.scarp -o prog                    # 別の system の / を写した directory
-scarp-driver --arch=aarch64 --libc=musl --dry-run main.scarp -o prog      # aarch64（並べるところまで）
+scarp-driver --arch=aarch64 main.scarp -o prog                            # aarch64 の Linux
+scarp-driver --arch=aarch64 --libc=android35 --sysroot=$NDK/sysroot main.scarp -o prog      # Android
 ```
 
 | | x86_64 | aarch64 |
 |---|---|---|
-| glibc、musl | 作れる | file を並べるところまで |
+| glibc | 作れる | 作れる |
+| musl | 作れる | 作れるはず（動かして確かめていない） |
 | freebsd | 作れる | file を並べるところまで |
-
-aarch64 は、scarpc にコード生成と link がまだないので `UnknownTarget` で止まる。`--dry-run` で並びを見られる。
+| android | file を並べるところまで | 作れる |
 
 - `--sysroot` を書かないと、`/`（`/usr/lib/aarch64-linux-gnu` など）、`/usr/aarch64-linux-gnu` のような cross compiler の package の directory の順に探す。
   Arch、Debian、Fedora、openSUSE の package がそのまま見つかる。C library 以外の library も使うときや、ほかの場所にあるときは `--sysroot` を書く。
@@ -70,6 +71,14 @@ aarch64 は、scarpc にコード生成と link がまだないので `UnknownTa
 - 違う machine の library は飛ばして次の directory を探す（`-v` で表示する）。C library が見つからないときは止まり、この system のもので代えない。
 - sysroot の中の linker script と symbolic link の絶対 path は、sysroot の下の path として読む。
 - `--sysroot=ssh://…` はまだ使えない。
+
+Android の program は、NDK の file から作る。
+
+- `--sysroot` に、NDK の `toolchains/llvm/prebuilt/<host>/sysroot` を書く。clang の補助の library は、その隣の `lib/clang` から自動で取る。
+- `--libc=android35` の数は Android の版（API）。start file と library が版ごとに違い、program はそれより古い Android では動かないことがあるので、必ず書く。
+  `--target=aarch64-linux-android35` と書いてもよい。
+- page が 16 KiB の端末でも 4 KiB の端末でも動く。
+- `-static` で、thread-local のデータを使う object を link するときは `android29` 以上にする。
 
 FreeBSD の sysroot は、配布物の `base.txz` を展開したものでよい。
 
@@ -128,6 +137,7 @@ F scarp_syscall(number: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> 
 
 F main() -> i32 export "main":
 	let text = "hello\n"
+	# write の番号は x86-64 では 1、aarch64 では 64。
 	scarp_syscall(1, 1, cvt(i64, cvt(usize, text.data)), cvt(i64, text.len), 0, 0, 0)
 	ret 0
 ```

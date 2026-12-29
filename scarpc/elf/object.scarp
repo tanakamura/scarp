@@ -74,6 +74,24 @@ pub F symbol_names(mem: *Arena, symbols: *Vec[TextSymbol]) -> SymbolNames:
 			vec_push(&result.labels, &name)
 	ret result
 
+# reloc_number is the relocation of the ELF ABI for a field of the program's code (Relocation.kind), and reloc_addend its
+# addend.
+pub F reloc_number(kind: isize) -> isize:
+	let numbers = []isize{R_X86_64_PC32, R_X86_64_PLT32, R_X86_64_REX_GOTPCRELX, R_AARCH64_CALL26, R_AARCH64_ADR_PREL_PG_HI21,
+		R_AARCH64_ADD_ABS_LO12_NC, R_AARCH64_ADR_GOT_PAGE, R_AARCH64_LD64_GOT_LO12_NC}
+	ret numbers[cvt(usize, kind)]
+
+pub F reloc_addend(r: *Relocation) -> i64:
+	if r.kind >= RELOC_A64_CALL:
+		ret cvt(i64, r.distance)
+	ret 0 - cvt(i64, r.distance)
+
+# elf_machine_of is the number of an architecture in the header of a file.
+pub F elf_machine_of(arch: isize) -> u64:
+	if arch == ARCH_AARCH64:
+		ret cvt(u64, ELF_MACHINE_AARCH64)
+	ret cvt(u64, ELF_MACHINE_X8664)
+
 # object_file writes the ELF64 relocatable of a joined program (own_join).
 pub F object_file(mem: *Arena, own: *OwnCode) -> Buf:
 	let syms = symbol_names(mem, &own.symbols)
@@ -91,12 +109,7 @@ pub F object_file(mem: *Arena, own: *OwnCode) -> Buf:
 	while ri < own.relocs.len:
 		let r = own.relocs.data[ri]
 		ri = ri + 1
-		let kind = cvt(u64, R_X86_64_PC32)
-		if r.kind == RELOC_PLT32:
-			kind = cvt(u64, R_X86_64_PLT32)
-		elif r.kind == RELOC_GOTPCRELX:
-			kind = cvt(u64, R_X86_64_REX_GOTPCRELX)
-		let reloc = ObjectReloc{offset: cvt(u64, r.at), kind: kind, target: r.target, addend: cvt(i64, 0 - cvt(i64, r.distance)), section: 0}
+		let reloc = ObjectReloc{offset: cvt(u64, r.at), kind: cvt(u64, reloc_number(r.kind)), target: r.target, addend: reloc_addend(&r), section: 0}
 		if r.rodata != 0:
 			reloc.section = cvt(u64, SECTION_RODATA)
 			reloc.addend = reloc.addend + cvt(i64, r.rodata - 1)
@@ -115,6 +128,10 @@ pub F object_file(mem: *Arena, own: *OwnCode) -> Buf:
 			elif at_b != null:
 				reloc.section = bss_index
 				reloc.addend = reloc.addend + cvt(i64, *ptrcast(*isize, at_b))
+			else:
+				# A function of the program: its place in .text.
+				reloc.section = cvt(u64, SECTION_TEXT)
+				reloc.addend = reloc.addend + cvt(i64, label_at(&own.labels, r.target))
 		vec_push(&relocs, &reloc)
 	# A stable insertion sort by offset (sort.SliceStable).
 	let si: isize = 1
@@ -388,7 +405,7 @@ pub F object_file(mem: *Arena, own: *OwnCode) -> Buf:
 		buf_byte(&header, 0)
 		pad = pad + 1
 	buf_u16(&header, cvt(u64, ELF_TYPE_REL))
-	buf_u16(&header, cvt(u64, ELF_MACHINE_X8664))
+	buf_u16(&header, elf_machine_of(own.arch))
 	buf_u32(&header, 1)
 	buf_u64(&header, 0)
 	buf_u64(&header, 0)

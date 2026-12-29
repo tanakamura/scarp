@@ -8,7 +8,7 @@
 
 prototype の基準は Linux x86-64、System V AMD64 ABI、little-endian、ELF。
 他の target の幅・alignment・ABI をこの数値から暗黙に導かない。
-別の target は、その profile を明示する。wasm32 と wasm64 は[下](#wasm32-と-wasm64)。
+別の target は、その profile を明示する。aarch64 は[下](#aarch64)、wasm32 と wasm64 は[その次](#wasm32-と-wasm64)。
 
 | 型 | size | 自然 alignment |
 |---|---|---|
@@ -115,6 +115,21 @@ C pointer との表現一致はソースでの暗黙変換の理由にはなら�
 size / alignment・外部 ABI・別 module 間の共有表現をその profile で一貫して定義する。
 値ごとにサイズが変わる view や、共有配置が一致しない別 module を混在させない。
 
+## aarch64
+
+`aarch64-linux` と `aarch64-android`。型の size と alignment は基準 target と同じ。呼び出し規約は AAPCS64 で、C と相互に呼べる。
+
+- 整数と pointer は `x0`–`x7`、浮動小数点は `v0`–`v7`。残りは stack に、8 byte ずつ置く。
+- 同じ浮動小数点型だけの 4 個以下の aggregate（HFA）は `v` register に 1 個ずつ。ほかの 16 byte 以下の aggregate は `x` register 2 個まで。
+  16 byte を超えるものは、呼び出し側が作った copy の address で渡す。
+- 結果は同じ register で返す。16 byte を超える aggregate の置き場所は `x8` で渡す。
+- 32 bit より狭い整数の上位 bit には依存しない。`...` に続く引数の置き方は、名前のある引数と同じ。
+- `x16`・`x17` は link の中継に、`x18` は platform に空けておく。
+- 整数の除算の 0 と overflow、範囲外の `cvt` は、命令が trap しないので検査して `udf`（SIGILL）で止める。
+- `rmb` は `dmb ishld`、`wmb` は `dmb ishst`、`mb` は `dmb ish`。
+- 実行ファイルの page は、`aarch64-linux` は 64 KiB、`aarch64-android` は 16 KiB。これより小さい page の機械でも動く。
+- 機械語命令（`insn`）、DWARF、`scarpc debug` はまだない。
+
 ## wasm32 と wasm64
 
 上の契約のうち、次を置き換える。基準は WebAssembly の tool-conventions（BasicCABI、Linking）で、clang と相互に呼べる。
@@ -151,8 +166,9 @@ size 型より小さい型の演算は size 型で計算するので、wasm32 �
 | `scarpc/ir/abi.scarp` | 引数と結果の置き場所の表現（`AbiPlan`）。中身は backend が決める |
 | `scarpc/backend/fragment.scarp` | 関数ごとのコードの共通の形（`CodeFragment`）。並列の生成と compile cache はこれだけを扱う |
 | `scarpc/backend/dispatch.scarp` | target の backend を選ぶ唯一の場所 |
-| `scarpc/backend/x86_64`、`scarpc/backend/wasm` | architecture ごとの ABI・命令選択・符号化・assembly（wasm は object も）。x86-64 は `--builtin-start` のコードも |
-| `scarpc/link` | x86-64 の配置と relocation。関数の断片と ELF file の section を同じ `LinkPiece` として並べる。object も実行ファイルもここを通り、link は 1 回 |
+| `scarpc/backend/lir` | register を持つ機械に共通の部分：命令の表現（`LInst`）、register 割り当て、block の並べ方。機械の違いは `LirMachine` の関数で渡す |
+| `scarpc/backend/x86_64`、`scarpc/backend/aarch64`、`scarpc/backend/wasm` | architecture ごとの ABI・命令選択・符号化・assembly（wasm は object も）。wasm のほかは `--builtin-start` のコードも |
+| `scarpc/link` | 配置と relocation。機械ごとの relocation は `x86_64.scarp` と `aarch64.scarp`。関数の断片と ELF file の section を同じ `LinkPiece` として並べる。object も実行ファイルもここを通り、link は 1 回 |
 | `scarpc/elf` | ELF の読み（object・archive・shared library）と書き（object・実行ファイル・動的リンカ用の表） |
 | `scarpc/driver.scarp` | `scarp-driver`。file を探して並べ、scarpc を起動するだけで、`base` のほかの module は使わない |
 
