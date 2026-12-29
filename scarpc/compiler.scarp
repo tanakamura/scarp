@@ -234,36 +234,48 @@ F json_string(b: *Buf, text: Str):
 F trim_nul(s: Str) -> Str:
 	ret str_trim_right(s, "\x00")
 
-# plain_diagnostics renders the diagnostics as "file:line:col: error E0000: message" lines.
+# diagnostic_code is E and four digits, or W for a warning.
+F diagnostic_code(mem: *Arena, d: *Diagnostic, warning: bool) -> Str:
+	if warning:
+		ret str_cat(mem, "W", pad_zero4(mem, d.code))
+	ret str_cat(mem, "E", pad_zero4(mem, d.code))
+
+# diagnostics_plain renders the diagnostics as "file:line:col: error E0000: message" lines, then the warnings.
 F diagnostics_plain(program: *VProgram, source: *VSource) -> Str:
 	let out = buf_new(program.lasting)
 	let i: isize = 0
 	while i < program.report.diagnostics.len:
-		let d = &program.report.diagnostics.data[i]
+		diagnostic_plain(program, source, &program.report.diagnostics.data[i], false, &out)
 		i = i + 1
-		let code = str_cat(program.lasting, "E", pad_zero4(program.lasting, d.code))
-		let expected = trim_nul(d.expected)
-		let actual = trim_nul(d.actual)
-		let loc = diagnostic_location(d, source)
-		let rendered = buf_new(program.lasting)
-		buf_str(&rendered, loc.file)
-		buf_byte(&rendered, 58)
-		buf_str(&rendered, itoa(program.lasting, loc.line))
-		buf_byte(&rendered, 58)
-		buf_str(&rendered, itoa(program.lasting, loc.column))
-		buf_str(&rendered, ": error ")
-		buf_str(&rendered, code)
-		buf_str(&rendered, ": ")
-		buf_str(&rendered, d.message)
-		if slen(expected) != 0:
-			buf_str(&rendered, "; expected ")
-			buf_str(&rendered, expected)
-			buf_str(&rendered, ", actual ")
-			buf_str(&rendered, actual)
-		buf_byte(&rendered, 10)
-		buf_str(&out, buf_text(&rendered))
-		buf_str(&out, diagnostic_context(program.lasting, d))
+	i = 0
+	while i < program.report.warnings.len:
+		diagnostic_plain(program, source, &program.report.warnings.data[i], true, &out)
+		i = i + 1
 	ret buf_text(&out)
+
+F diagnostic_plain(program: *VProgram, source: *VSource, d: *Diagnostic, warning: bool, out: *Buf):
+	let expected = trim_nul(d.expected)
+	let loc = diagnostic_location(d, source)
+	buf_str(out, loc.file)
+	buf_byte(out, 58)
+	buf_str(out, itoa(program.lasting, loc.line))
+	buf_byte(out, 58)
+	buf_str(out, itoa(program.lasting, loc.column))
+	if warning:
+		buf_str(out, ": warning ")
+	else:
+		buf_str(out, ": error ")
+	buf_str(out, diagnostic_code(program.lasting, d, warning))
+	buf_str(out, ": ")
+	buf_str(out, d.message)
+	if slen(expected) != 0:
+		buf_str(out, "; expected ")
+		buf_str(out, expected)
+		buf_str(out, ", actual ")
+		buf_str(out, trim_nul(d.actual))
+	buf_byte(out, 10)
+	buf_str(out, diagnostic_context(program.lasting, d))
+	ret
 
 # pad_zero4 is fmt's %04d of a non-negative value.
 F pad_zero4(mem: *Arena, v: isize) -> Str:
@@ -276,50 +288,57 @@ F pad_zero4(mem: *Arena, v: isize) -> Str:
 	buf_str(&b, s)
 	ret buf_text(&b)
 
-# diagnostics_json renders the diagnostics as the JSON of the CLI (compiler.go diagnosticsJSON).
+# diagnostics_json renders the diagnostics, then the warnings, as the JSON of the CLI (compiler.go diagnosticsJSON).
 F diagnostics_json(program: *VProgram, source: *VSource) -> Str:
 	let b = buf_new(program.lasting)
+	let errors = program.report.diagnostics.len
 	buf_str(&b, "{\"version\":1,\"diagnostics\":[")
 	let i: isize = 0
-	while i < program.report.diagnostics.len:
-		let d = &program.report.diagnostics.data[i]
+	while i < errors + program.report.warnings.len:
 		if i > 0:
 			buf_str(&b, ",")
-		let loc = diagnostic_location(d, source)
-		buf_str(&b, "{\"severity\":\"error\",\"code\":")
-		let code = buf_new(program.lasting)
-		buf_str(&code, "E")
-		buf_str(&code, pad_zero4(program.lasting, d.code))
-		json_string(&b, buf_text(&code))
-		buf_str(&b, ",\"message\":")
-		json_string(&b, d.message)
-		buf_str(&b, ",\"file\":")
-		json_string(&b, loc.file)
-		buf_str(&b, ",\"start\":")
-		buf_str(&b, itoa(program.lasting, loc.start))
-		buf_str(&b, ",\"end\":")
-		buf_str(&b, itoa(program.lasting, loc.end))
-		buf_str(&b, ",\"offset\":")
-		buf_str(&b, itoa(program.lasting, loc.start))
-		buf_str(&b, ",\"line\":")
-		buf_str(&b, itoa(program.lasting, loc.line))
-		buf_str(&b, ",\"column\":")
-		buf_str(&b, itoa(program.lasting, loc.column))
-		buf_str(&b, ",\"expected\":")
-		json_string(&b, trim_nul(d.expected))
-		buf_str(&b, ",\"actual\":")
-		json_string(&b, trim_nul(d.actual))
-		buf_str(&b, ",\"context\":")
-		json_string(&b, diagnostic_context(program.lasting, d))
-		buf_str(&b, ",\"symbol\":")
-		if d.code == 204 && d.token != null:
-			json_string(&b, d.token.data)
+		if i < errors:
+			diagnostic_json(program, source, &program.report.diagnostics.data[i], false, &b)
 		else:
-			buf_str(&b, "null")
-		buf_str(&b, "}")
+			diagnostic_json(program, source, &program.report.warnings.data[i - errors], true, &b)
 		i = i + 1
 	buf_str(&b, "]}")
 	ret buf_text(&b)
+
+F diagnostic_json(program: *VProgram, source: *VSource, d: *Diagnostic, warning: bool, b: *Buf):
+	let loc = diagnostic_location(d, source)
+	if warning:
+		buf_str(b, "{\"severity\":\"warning\",\"code\":")
+	else:
+		buf_str(b, "{\"severity\":\"error\",\"code\":")
+	json_string(b, diagnostic_code(program.lasting, d, warning))
+	buf_str(b, ",\"message\":")
+	json_string(b, d.message)
+	buf_str(b, ",\"file\":")
+	json_string(b, loc.file)
+	buf_str(b, ",\"start\":")
+	buf_str(b, itoa(program.lasting, loc.start))
+	buf_str(b, ",\"end\":")
+	buf_str(b, itoa(program.lasting, loc.end))
+	buf_str(b, ",\"offset\":")
+	buf_str(b, itoa(program.lasting, loc.start))
+	buf_str(b, ",\"line\":")
+	buf_str(b, itoa(program.lasting, loc.line))
+	buf_str(b, ",\"column\":")
+	buf_str(b, itoa(program.lasting, loc.column))
+	buf_str(b, ",\"expected\":")
+	json_string(b, trim_nul(d.expected))
+	buf_str(b, ",\"actual\":")
+	json_string(b, trim_nul(d.actual))
+	buf_str(b, ",\"context\":")
+	json_string(b, diagnostic_context(program.lasting, d))
+	buf_str(b, ",\"symbol\":")
+	if d.code == 204 && d.token != null:
+		json_string(b, d.token.data)
+	else:
+		buf_str(b, "null")
+	buf_str(b, "}")
+	ret
 
 # parse_u16 parses the decimal value of the --jobs option (strconv.ParseUint with 16 bits).
 F parse_u16(text: Str, out: *u64) -> Err:
@@ -620,6 +639,8 @@ F run(mem: *Arena, args: Vec[Str], out_code: *isize) -> Err:
 	let target = target_find(mem, opt.target)
 	if target == null:
 		ret str_cat(mem, str_cat3(mem, "UnknownTarget: ", opt.target, " is none of "), target_names())
+	if opt.builtin_start && !str_eq(target.name, "x86_64-linux"):
+		ret str_cat3(mem, "ConflictingOptions: --builtin-start is for x86_64-linux, not ", target.name, "")
 	target_set_features(mem, target, opt.features)
 	if opt.verify_debug && !target.debug_view:
 		ret str_cat3(mem, "NoDebugInformation: --verify-debug does not go with --target ", target.name, "")
@@ -672,16 +693,16 @@ F run_program(mem: *Arena, program: *VProgram, options: *Options, start: u64, bu
 	let e4 = verify_source_snapshot(program, build)
 	if err_is(e4):
 		ret e4
-	if program.report.diagnostics.len != 0:
+	# A check says that it found nothing; a build only what it found.
+	if program.report.diagnostics.len + program.report.warnings.len != 0 || (opt.check_only && !opt.plain):
 		if opt.plain:
 			write_all(2, diagnostics_plain(program, source))
 		else:
 			write_all(2, str_cat(mem, diagnostics_json(program, source), "\n"))
+	if program.report.diagnostics.len != 0:
 		*out_code = 1
 		ret err_none()
 	if opt.check_only:
-		if !opt.plain:
-			write_all(2, "{\"version\":1,\"diagnostics\":[]}\n")
 		if opt.stats:
 			write_stats(mem, start)
 		ret err_none()

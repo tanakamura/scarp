@@ -2,7 +2,7 @@
 
 ```scarp
 let device = ptrcast(*Device, 0xFEE00000)
-let next = ptrcast(*u8, (cvt(usize, p) + 15) & ~15)
+let next = ptrcast(*u8, (cvt(usize, p) + 15) & ~cvt(usize, 15))
 ```
 
 `ptrcast(*T, n)`, where `n` is a `usize` or an integer literal that fits one, is the pointer that holds the address `n`: the

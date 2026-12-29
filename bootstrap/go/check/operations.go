@@ -176,6 +176,18 @@ func vwiden(fc *VCheckContext, node *Node, from *Type, kind int, token *syntax.T
 	return vautoview(fc, converted, token)
 }
 
+// vaddress_literal makes an integer literal, the operand of a ptrcast, a usize; nil for any other operand.
+func vaddress_literal(fc *VCheckContext, e syntax.AstExpr, token *syntax.Token) (*Node, error) {
+	v, ok, err := vconst_int(fc, e)
+	if err != nil || !ok {
+		return nil, err
+	}
+	if v.Sign() < 0 {
+		return nil, vf_fail(fc.Program, token, 501, "an address is a usize, which this literal does not fit [V2-pointer-address]")
+	}
+	return vint_literal(fc, token, v, vprim(fc.Program, TYPE_U64))
+}
+
 // vindex_operand checks an index: unsigned for arrays and slices (widened to
 // usize), any integer for pointers (signed to isize, unsigned through usize).
 func vindex_operand(fc *VCheckContext, e syntax.AstExpr, pointer bool) (*Node, error) {

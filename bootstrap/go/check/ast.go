@@ -414,6 +414,7 @@ const (
 	NODE_TRAP             = 35
 	NODE_INLINE           = 36 // an expanded call: Body binds the parameters and holds the callee's body
 	NODE_FENCE            = 37 // rmb, wmb or mb: Flags is FENCE_READ, FENCE_WRITE or FENCE_FULL
+	NODE_MMIO             = 39 // mmio_read, or mmio_write when Right is not nil: the pointer is Left, and OperandType what is at it
 	NODE_DEFER            = 38 // Body runs where the block that holds it is left (SPEC-flow-defer)
 )
 

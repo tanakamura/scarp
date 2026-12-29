@@ -19,6 +19,7 @@ const (
 	tFLOAT
 	tSTRING
 	tOP
+	tCHAR // a character, whose text is its code in decimal
 	tCOMMENT
 	tNEWLINE
 	tINDENT
@@ -252,8 +253,8 @@ func (l *lexer) rest() {
 		case c == '#':
 			l.pos = l.lineEnd(l.pos)
 			l.fail(start, l.pos, 201, "a comment must be on a line of its own; move it to the line above [syntax-to-ast]")
-		case c == '"':
-			l.str()
+		case c == '"' || c == '\'':
+			l.str(c)
 		case digit(c) && len(l.toks) > 0 && l.toks[len(l.toks)-1].kind == tOP && l.toks[len(l.toks)-1].text == "." && l.toks[len(l.toks)-1].end == start:
 			// t.0.1 is (t.0).1: after a '.', digits are one element index, not a float (SPEC-types-tuples).
 			for digit(l.at(l.pos)) {
@@ -311,22 +312,33 @@ func (l *lexer) rest() {
 	}
 }
 
-func (l *lexer) str() {
+// str reads a string, or a character (docs/language_v2/syntax.md), up to the byte quote that began it.
+func (l *lexer) str(quote byte) {
 	start := l.pos
 	l.pos++
 	var out []byte
 	for {
 		if l.pos >= len(l.data) || l.data[l.pos] == '\n' {
-			l.fail(start, l.pos, 106, "unterminated string [SPEC-lexical-strings]")
+			if quote == '\'' {
+				l.fail(start, l.pos, 106, "unterminated character [V2-character]")
+			} else {
+				l.fail(start, l.pos, 106, "unterminated string [SPEC-lexical-strings]")
+			}
 			return
 		}
 		c := l.data[l.pos]
-		if c == '"' {
+		if c == quote {
 			l.pos++
 			break
 		}
 		if c == '\\' {
-			switch e := l.at(l.pos + 1); e {
+			e := l.at(l.pos + 1)
+			if e == '\'' && quote == '\'' {
+				out = append(out, e)
+				l.pos += 2
+				continue
+			}
+			switch e {
 			case '\\', '"':
 				out = append(out, e)
 			case 'n':
@@ -360,7 +372,13 @@ func (l *lexer) str() {
 		out = append(out, c)
 		l.pos++
 	}
-	l.emit(tSTRING, string(out), start, l.pos)
+	if quote == '"' {
+		l.emit(tSTRING, string(out), start, l.pos)
+	} else if len(out) != 1 {
+		l.fail(start, l.pos, 104, "a character is one byte: 'a', '\\n', '\\x7f'; more is a string, in \"\" [V2-character]")
+	} else {
+		l.emit(tCHAR, strconv.Itoa(int(out[0])), start, l.pos)
+	}
 }
 
 func (l *lexer) number() {
@@ -568,7 +586,7 @@ func (p *parser) next() ptok {
 func (p *parser) token(t ptok) *Token {
 	kind := TOKEN_IDENTIFIER
 	switch t.kind {
-	case tINT:
+	case tINT, tCHAR:
 		kind = TOKEN_INTEGER
 	case tFLOAT:
 		kind = TOKEN_FLOAT
@@ -602,6 +620,8 @@ func describe(t ptok) string {
 		return "the end of the file"
 	case tSTRING:
 		return "a string"
+	case tCHAR:
+		return "a character"
 	case tCOMMENT:
 		return "a comment"
 	}
@@ -1387,6 +1407,9 @@ func (p *parser) stmt() AstStmt {
 		p.next()
 		switch t.text {
 		case "let":
+			if p.isOp("(") {
+				return p.tupleLet(t)
+			}
 			n := p.name("local")
 			var ty AstType
 			if p.isOp(":") {
@@ -1521,6 +1544,36 @@ func (p *parser) simple(t ptok) AstStmt {
 }
 
 // Expressions.
+
+// tupleLet reads (a, b) = e after the let t (docs/language_v2/syntax.md).
+func (p *parser) tupleLet(t ptok) AstStmt {
+	open := p.next()
+	let := &Let{}
+	for {
+		name := p.name("local")
+		for _, other := range let.Names {
+			if other.Data == name.Data && name.Data != "_" {
+				p.report.Fail(name, 201, name.Data+" is named twice in one let [V2-tuple-let]")
+				panic(parseBail{})
+			}
+		}
+		let.Names = append(let.Names, name)
+		if !p.isOp(",") {
+			break
+		}
+		p.next()
+	}
+	p.expectOp(")", "to close the names' '(' at "+linecol(p.source.Data, open.start))
+	if len(let.Names) < 2 {
+		p.fail(open, 201, "a tuple has two elements or more; write let x = e [V2-tuple-let]")
+	}
+	p.expectOp("=", "before the tuple, as in let (a, b) = e")
+	let.Init = p.expr()
+	p.expectNewline("the tuple")
+	let.Token = p.span(t.start, "let")
+	let.Name = p.span(t.start, "$tuple")
+	return let
+}
 
 func (p *parser) expr() AstExpr { return p.binary(precOr) }
 
@@ -1725,7 +1778,7 @@ func (p *parser) formArgs(word ptok, types int, min, max int) ([]AstType, []AstE
 func (p *parser) primary() (AstExpr, bool) {
 	t := p.peek()
 	switch t.kind {
-	case tINT:
+	case tINT, tCHAR:
 		return &Lit{Token: p.token(p.next()), Kind: LIT_INT}, false
 	case tFLOAT:
 		return &Lit{Token: p.token(p.next()), Kind: LIT_FLOAT}, false

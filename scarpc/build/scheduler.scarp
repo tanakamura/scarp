@@ -509,6 +509,7 @@ pub R BodyJob:
 	generated: bool
 	error: Err
 	diagnostics: Vec[Diagnostic]
+	warnings: Vec[Diagnostic]
 	silent: isize
 	unknown: Table
 	references: Table
@@ -873,6 +874,7 @@ pub F body_task(w: *Worker, job: *BodyJob):
 		w.node.note = "green"
 		if !build.verify_cache:
 			job.diagnostics = p.report.diagnostics
+			job.warnings = p.report.warnings
 			table_free(&p.visited)
 			table_free(&p.fates)
 			ret
@@ -906,6 +908,7 @@ pub F body_task(w: *Worker, job: *BodyJob):
 			job.blob = cache_put_blob(w.lasting, build.cache.dir, bytes, w.id)
 	p.reads = null
 	job.diagnostics = p.report.diagnostics
+	job.warnings = p.report.warnings
 	job.silent = p.silent
 	job.unknown = p.unknown
 	job.references = p.references
@@ -925,6 +928,11 @@ pub F merge_diagnostics(job: *BuildJob):
 		i = i + 1
 		if body.checked:
 			merge_part(p, &body.diagnostics, &body.unknown, &body.references, body.silent)
+			let w: isize = 0
+			while w < body.warnings.len:
+				let warning = &body.warnings.data[w]
+				w = w + 1
+				report_warn(&p.report, warning.token, warning.code, warning.message)
 	merge_unknown_counts(p)
 	ret
 
@@ -990,7 +998,8 @@ pub F merge_unknown_counts(p: *VProgram):
 	ret
 
 # cache_save_graph writes the records of the build: a green function keeps its saved one; a function whose
-# Body generated its fragment without a diagnostic gets what its Body read. The others get none.
+# Body generated its fragment without a diagnostic or a warning, which a saved fragment would not repeat, gets what its
+# Body read. The others get none.
 pub F cache_save_graph(mem: *Arena, job: *BuildJob):
 	let p = job.program
 	let b = buf_new(mem)
@@ -999,7 +1008,7 @@ pub F cache_save_graph(mem: *Arena, job: *BuildJob):
 	while i < p.functions.len:
 		let body = offset(job.bodies, i)
 		i = i + 1
-		if body.checked && body.generated && body.diagnostics.len == 0 && body.silent == 0 && slen(body.blob) > 0:
+		if body.checked && body.generated && body.diagnostics.len == 0 && body.warnings.len == 0 && body.silent == 0 && slen(body.blob) > 0:
 			cache_record_text(mem, &b, function_key(mem, body.function), body.blob, &body.reads)
 		elif body.cached && body.record != null:
 			# A record that still holds is written as it was read.

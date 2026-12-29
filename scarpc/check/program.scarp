@@ -479,6 +479,9 @@ pub C NODE_DEFER: isize = 38
 pub C NODE_INLINE: isize = 36
 # NODE_FENCE is rmb, wmb or mb (NFence).
 pub C NODE_FENCE: isize = 37
+# BINARY_NARROW in the flags of a NODE_BINARY: a difference of unsigned operands that are no literals, both narrower than
+# the type it is computed in.
+pub C BINARY_NARROW: isize = 1
 # NODE_MMIO is mmio_read, or mmio_write when it has a right operand (NBinary): the pointer is the left one, and
 # operand_type the type of the value.
 pub C NODE_MMIO: isize = 39

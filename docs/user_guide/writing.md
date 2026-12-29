@@ -131,18 +131,20 @@ F copy(path: *const char) -> i32:
 | `&s` `*p` | address、pointer の先の記憶域 |
 | `$v` `^v` | view の値を作る、自動 view を付けない |
 | `p.x.y` | field。`p` が pointer でも同じ（1 段だけ追う） |
-| `t.0`・`t.1.0` | tuple の要素 |
+| `t.0`・`t.1.0` | tuple の要素。`let (a, b) = f()` でまとめて受け取れる。要らない要素は `_`（[文字と分解](../language_v2/syntax.md)） |
 | `a[i]` | 要素。配列と slice は範囲検査つき |
 | `f(a, b)`・`(*fp)(a)` | 呼び出し |
 | `a + b` ほか | 演算子（下の表） |
-| `cvt(T, e)`・`cvt(T, e, rtz)` | 数値の変換。`cvt(usize, p)` は pointer のアドレス（逆の変換はない） |
+| `cvt(T, e)`・`cvt(T, e, rtz)` | 数値の変換。`cvt(usize, p)` は pointer のアドレス（逆は `ptrcast(*T, n)`） |
 | `Vec3{x: 1.0, y: 2.0, z: 0.0}`・`(a, b)`・`zero(T)`・`[]T{a, b}` | 値を作る |
 | `sizeof(T)` `alignof(T)` `ptrcast(*T, p)` `offset(p, n)` `subslice(s, a, b)` | |
+| `'a'`・`'\n'`・`'\x7f'` | 1 byte の値を表す整数リテラル。`97` と書くのと同じ |
 | `"text"` | `^const []const char`。C へ渡すデータは `"text\0".data` |
 
 演算子：`+ - * / %`、`& | ^ ~ << >>`、`== != < <= > >=`、`&& || !`、単項の `-e`。
 優先順位は Go と同じ（強い順に、後置、前置、`* / % << >> &`、`+ - | ^`、比較、`&&`、`||`）。
-比較は連鎖しない（`a < b < c` は不可）。迷ったら `( )` で囲む。`*p.x` は `*(p.x)`。
+比較は連鎖しない（`a < b < c` は不可）。`&` と `<<` が `+` より強いのは C と違う。
+迷ったら `( )` で囲む。`*p.x` は `*(p.x)`。
 
 ## ジェネリクス
 
@@ -312,8 +314,10 @@ F consumer() -> i64:
 ## 整数の演算で気をつけること
 
 - 演算は size 型（64 bit）以上の幅で行う。`u8` 同士の `+` は `u64` になる。狭い型へ戻すときは `cvt(u8, a + b)`。
+- 狭い符号なしどうしの引き算も 64 bit なので、0 を下回っても元の幅では一周しない。`now - then < 100`（`u32`）は `cvt(u32, now - then) < 100` と書く。
 - 符号の違う整数どうしは演算できない。片方を `cvt` する。
 - リテラルはもう一方の operand の型になる。両方リテラルならコンパイル時に計算する。
+- `~15` は -16 のリテラルなので、符号なしの mask は `~cvt(usize, 15)` と書く。
 - `-e` と `~e` は型を変えない。`-e` は符号付きと浮動小数だけ。
 - 配列・slice の添字は符号なし整数、pointer の添字は任意の整数。
 
@@ -342,6 +346,15 @@ F consumer() -> i64:
 | E0206 true is a literal and cannot be a name | `true false null nan inf` は名前にできない |
 | E0204 unknown name x（`, used N times`） | 今の module に x がない。同じ名前のすべての使用で 1 件。書きかけのプログラムでは、まだ書いていない関数がこれで並ぶ。ほかの module の宣言なら `m::x`・`super::x` と書くか `use ...` する。`mod m` を書き忘れていないか |
 | E0206 x is private to root::m; declare it pub | ほかの module の private な宣言。宣言を `pub F ...` にする |
+
+## 警告
+
+誤りではないが、思ったとおりでないかもしれない式には警告を出す。コンパイルは成功し、終了状態も変わらない。
+
+| 警告 | 意味と消し方 |
+|---|---|
+| W0601 without parentheses C would group this otherwise | `n + 15 & m` は SCARP では `n + (15 & m)`、C では `(n + 15) & m`。どちらかの括弧を書く。`fmt` はこの括弧を消さない |
+| W0602 this difference is one of u64 | 狭い符号なしどうしの差を、そのまま大小比較や（0 以外との）`==` に使っている。元の幅で一周させるなら `cvt(u32, a - b)`、64 bit のままでよいなら `cvt(usize, a) - b` と書く |
 
 ## C との連携
 

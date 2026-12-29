@@ -4,6 +4,7 @@
 package check
 
 import (
+	"fmt"
 	"math/big"
 	"math/bits"
 	"scarpc/base"
@@ -452,22 +453,31 @@ func vcheck_expr_core(fc *VCheckContext, e syntax.AstExpr, want *Type) (*Node, e
 		if err != nil {
 			return nil, err
 		}
-		value, err := vcheck_value(fc, e.Operand)
+		value, err := vaddress_literal(fc, e.Operand, token)
 		if err != nil {
 			return nil, err
 		}
-		observed, err := vobserved_type(context, token, value.Type, "SPEC-memory-pointers")
-		if err != nil {
-			return nil, err
+		var observed *Type
+		if value != nil {
+			observed = value.Type
+		} else {
+			if value, err = vcheck_value(fc, e.Operand); err != nil {
+				return nil, err
+			}
+			if observed, err = vobserved_type(context, token, value.Type, "SPEC-memory-pointers"); err != nil {
+				return nil, err
+			}
 		}
 		source, targetPlain := vplain(observed), vplain(target)
 		if targetPlain.Kind != TYPE_PTR {
 			return nil, vd_constraint(context, e.Target.TypeToken(), "data pointer", target, "SPEC-memory-pointers")
 		}
-		if source.Kind != TYPE_PTR {
-			return nil, vd_constraint(context, token, "data pointer", value.Type, "SPEC-memory-pointers")
+		// An address, as cvt(usize, p) gives it (V2-pointer-address).
+		address := source.Kind == TYPE_U64 && !source.Enum
+		if source.Kind != TYPE_PTR && !address {
+			return nil, vd_constraint(context, token, "data pointer or usize", value.Type, "SPEC-memory-pointers")
 		}
-		if vplain(targetPlain.Target).Kind == TYPE_FUNCTION || vplain(source.Target).Kind == TYPE_FUNCTION {
+		if vplain(targetPlain.Target).Kind == TYPE_FUNCTION || !address && vplain(source.Target).Kind == TYPE_FUNCTION {
 			return nil, vf_fail(context, token, 501, "ptrcast cannot convert function pointers [SPEC-memory-pointers]")
 		}
 		node := vnode_struct(fc, NODE_CAST, target, token)
@@ -538,6 +548,13 @@ func vcheck_call(fc *VCheckContext, e *syntax.Call, want *Type) (*Node, error) {
 				return nil, vf_fail(context, token, 502, name.Token.Data+" is a variant, not a function with attr(inline) [SPEC-attribute-inline]")
 			}
 			return vcheck_variant(fc, ty, variant, e.Args, want, token)
+		}
+		if name.Token.Data == "mmio_read" || name.Token.Data == "mmio_write" {
+			if builtin, err := vundeclared(fc, name.Token); err != nil {
+				return nil, err
+			} else if builtin {
+				return vcheck_mmio(fc, e, name.Token.Data == "mmio_write")
+			}
 		}
 	}
 	target, err := vcheck_expr(fc, e.Callee, nil)
@@ -615,6 +632,65 @@ func vcheck_call(fc *VCheckContext, e *syntax.Call, want *Type) (*Node, error) {
 	if e.Inline {
 		return vinline_call(fc, node)
 	}
+	return node, nil
+}
+
+// vundeclared reports that the program gives the name of token no meaning where it stands: the names of the
+// language's own operations that version 1 leaves to the program (docs/language_v2/mmio.md).
+func vundeclared(fc *VCheckContext, token *syntax.Token) (bool, error) {
+	local, err := vlocal_find(fc, token)
+	if err != nil || local != nil {
+		return false, err
+	}
+	found, err := vfindpath(fc.Program, vcheck_function_owner(fc), token.Data, VSPACE_VALUE, token)
+	return found == nil, err
+}
+
+// vcheck_mmio checks mmio_read(p) and mmio_write(p, x).
+func vcheck_mmio(fc *VCheckContext, e *syntax.Call, writes bool) (*Node, error) {
+	context := fc.Program
+	token := e.Token
+	if e.Inline {
+		return nil, vf_fail(context, token, 502, "mmio_read and mmio_write are no F, for inline to expand [V2-mmio]")
+	}
+	if writes && len(e.Args) != 2 {
+		return nil, vf_fail(context, token, 502, "mmio_write takes a pointer and the value to write [V2-mmio]")
+	}
+	if !writes && len(e.Args) != 1 {
+		return nil, vf_fail(context, token, 502, "mmio_read takes a pointer [V2-mmio]")
+	}
+	pointer, err := vcheck_value(fc, e.Args[0])
+	if err != nil {
+		return nil, err
+	}
+	if vnat(pointer.Type) {
+		return vnat_node(fc, token), nil
+	}
+	observed, err := vobserved_type(context, token, pointer.Type, "V2-mmio")
+	if err != nil {
+		return nil, err
+	}
+	source := vplain(observed)
+	if source.Kind != TYPE_PTR {
+		return nil, vd_constraint(context, token, "data pointer", pointer.Type, "V2-mmio")
+	}
+	valueType := vplain(source.Target)
+	if valueType.Enum || !vnumeric_type(valueType.Kind) && valueType.Kind != TYPE_PTR {
+		return nil, vf_fail(context, token, 501, "one access is of a number or a pointer, not of "+strings.TrimRight(VdTypeName(valueType), "\x00")+" [V2-mmio]")
+	}
+	var value *Node
+	result := valueType
+	if writes {
+		if source.Target.Kind == TYPE_CONST {
+			return nil, vf_fail(context, token, 501, "mmio_write through a pointer to const [V2-mmio]")
+		}
+		if value, err = vcheck_expr(fc, e.Args[1], valueType); err != nil {
+			return nil, err
+		}
+		result = vprim(context, TYPE_VOID)
+	}
+	node := vnode_struct(fc, NODE_MMIO, result, token)
+	node.Left, node.Right, node.OperandType = pointer, value, valueType
 	return node, nil
 }
 
@@ -1272,8 +1348,58 @@ func vcheck_stmts(fc *VCheckContext, stmts []syntax.AstStmt, result *Node, termi
 		}
 		result.Statements = append(result.Statements, statement)
 		*terminated |= statement.Flags
+		if let, ok := s.(*syntax.Let); ok && let.Names != nil {
+			if err := vcheck_tuple_names(fc, let, statement, result); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
+}
+
+// vcheck_tuple_names adds to result a let of each name of s, let (a, b) = e, whose tuple is in the local of node.
+func vcheck_tuple_names(fc *VCheckContext, s *syntax.Let, node, result *Node) error {
+	context := fc.Program
+	if node.Kind != NODE_LET {
+		// Its error is reported; the names have no type.
+		vtuple_nats(fc, s.Names)
+		return nil
+	}
+	held := node.Local.Typ
+	if ty := vplain(held); !vnat(ty) {
+		// A tuple is an instance of the generic record of its element count.
+		if ty.Generic == nil || !ty.Generic.Tuple {
+			vd_constraint(context, s.Init.ExprToken(), "tuple", held, "V2-tuple-let")
+			vtuple_nats(fc, s.Names)
+			return nil
+		}
+		if len(ty.TypeArgs) != len(s.Names) {
+			vf_fail(context, s.Token, 501, fmt.Sprintf("%d names for a tuple of %d elements; _ stands for one without a name [V2-tuple-let]", len(s.Names), len(ty.TypeArgs)))
+			vtuple_nats(fc, s.Names)
+			return nil
+		}
+	}
+	for i, name := range s.Names {
+		if name.Data == "_" {
+			continue
+		}
+		element := *name
+		element.Data = strconv.Itoa(i)
+		value := &syntax.Field{Token: name, Base: &syntax.Name{Token: s.Name}, Path: []*syntax.Token{&element}}
+		statement, err := vcheck_stmt(fc, &syntax.Let{Token: name, Name: name, Init: value})
+		if err != nil {
+			return err
+		}
+		result.Statements = append(result.Statements, statement)
+	}
+	return nil
+}
+
+// vtuple_nats declares names whose types are not known, for the statements that use them.
+func vtuple_nats(fc *VCheckContext, names []*syntax.Token) {
+	for _, name := range names {
+		vlocal(fc, name, vnat_type(fc, name))
+	}
 }
 
 // vbinding_type returns the declared or inferred type of let and the checked initializer.

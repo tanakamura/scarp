@@ -101,10 +101,29 @@ pub F vd_type_name(mem: *Arena, ty: *Type) -> Str:
 	buf_byte(&output, 0)
 	ret buf_text(&output)
 
+# vd_type_text is the spelling of ty, for the text of a message.
+pub F vd_type_text(mem: *Arena, ty: *Type) -> Str:
+	ret str_trim_right(vd_type_name(mem, ty), "\x00")
+
 pub F vd_mismatch(context: *VProgram, token: *Token, expected: *Type, actual: *Type) -> Err:
 	context.report.expected = vd_type_name(context.lasting, expected)
 	context.report.actual = vd_type_name(context.lasting, actual)
-	ret vf_fail(context, token, 501, "expression type mismatch [SPEC-values-results, SPEC-types-const]")
+	ret vf_fail(context, token, 501, str_cat3(context.lasting, "expression type mismatch", vd_mismatch_hint(context.lasting, expected, actual), " [SPEC-values-results, SPEC-types-const]"))
+
+# vd_mismatch_hint says how the usual mismatches are written, or is empty.
+pub F vd_mismatch_hint(mem: *Arena, expected: *Type, actual: *Type) -> Str:
+	let to = vplain(expected)
+	let from = vplain(actual)
+	while from.kind == TYPE_VIEW || from.kind == TYPE_STORAGE:
+		from = vplain(from.target)
+	let name = vd_type_text(mem, to)
+	if vnumeric_type(to.kind) && vnumeric_type(from.kind) && to.kind != from.kind:
+		if vinteger_kind(to.kind) && vinteger_kind(from.kind) && width(to.kind) < width(from.kind):
+			ret str_cat3(mem, ": operators compute in usize or isize at the least, and nothing narrows by itself; write cvt(", name, ", ...)")
+		ret str_cat3(mem, ": write cvt(", name, ", ...)")
+	if to.kind == TYPE_PTR && from.kind == TYPE_SLICE && vplain(to.target).kind == TYPE_U8 && vplain(from.target).kind == TYPE_U8:
+		ret ": a string is a slice; its pointer is .data, as in \"text\\0\".data"
+	ret ""
 
 pub F vd_mismatch_literal(context: *VProgram, token: *Token, expected: *Type, actual: Str) -> Err:
 	context.report.expected = vd_type_name(context.lasting, expected)

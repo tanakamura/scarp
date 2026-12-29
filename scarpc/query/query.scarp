@@ -49,6 +49,7 @@ pub R Analysis:
 	diagnostics: isize
 
 # Query holds one program, read from its entry file; arena holds what it makes, until the tool ends.
+# named and pointed are the name and the offset (or -1) of the last subject: which name of a let (a, b) = e it means.
 pub R Query:
 	arena: *Arena
 	root_dir: Str
@@ -61,6 +62,8 @@ pub R Query:
 	reached: Table
 	has_reached: bool
 	last: *Analysis
+	named: Str
+	pointed: isize
 
 # ---------------------------------------------------------------- node identity and names
 
@@ -847,7 +850,12 @@ pub F stmt_tokens(out: *Vec[*Token], s: AstStmt):
 	match s:
 		case AstStmt::LET(x):
 			tok_add(out, x.token)
-			tok_add(out, x.name)
+			if x.names.len == 0:
+				tok_add(out, x.name)
+			let n: isize = 0
+			while n < x.names.len:
+				tok_add(out, x.names.data[n])
+				n = n + 1
 		case AstStmt::SET(x):
 			tok_add(out, x.token)
 		case AstStmt::RET(x):
@@ -1509,7 +1517,12 @@ pub F collect_named(mem: *Arena, found: *Vec[NodeRef], node: NodeRef, name: Str)
 		case NodeRef::STMT(s2):
 			match s2:
 				case AstStmt::LET(x):
-					if str_eq(x.name.data, name):
+					let named = str_eq(x.name.data, name)
+					let n: isize = 0
+					while n < x.names.len:
+						named = named || str_eq((x.names.data[n]).data, name)
+						n = n + 1
+					if named:
 						vec_push(found, &node)
 				else:
 					# Nothing to do.
@@ -1532,6 +1545,8 @@ pub F query_subject(s: *Query, r: *JObj, out: *NodeRef) -> Err:
 	if slen(spec) == 0:
 		*out = NodeRef::NIL
 		ret qfail(s.arena, "BAD_REQUEST", str_cat3(s.arena, req_str(s.arena, r, "op"), " needs a subject: a name or file:line[:col]", ""))
+	s.named = spec
+	s.pointed = -1
 	let i = str_last_index_byte(spec, 58)
 	if i > 0 && spec[cvt(usize, i - 1)] != 58:
 		ret query_at(s, spec, out)
@@ -1583,6 +1598,7 @@ pub F query_at(s: *Query, spec: Str, out: *NodeRef) -> Err:
 	else:
 		while offset < slen(src.text) && (src.text[cvt(usize, offset)] == 32 || src.text[cvt(usize, offset)] == 9):
 			offset = offset + 1
+	s.pointed = offset
 	let best = NodeRef::NIL
 	let size: isize = -1
 	let oi: isize = 0
@@ -1649,6 +1665,12 @@ pub F query_declaration(s: *Query, node: NodeRef, out_decl: *NodeRef, out_name: 
 				case AstStmt::LET(x):
 					*out_decl = node
 					*out_name = x.name
+					let n: isize = 0
+					while n < x.names.len:
+						let name = x.names.data[n]
+						if n == 0 || str_eq(name.data, s.named) || (name.offset <= s.pointed && s.pointed < name.end):
+							*out_name = name
+						n = n + 1
 					ret err_none()
 				else:
 					# Nothing to do.
@@ -1676,7 +1698,7 @@ pub F query_declaration(s: *Query, node: NodeRef, out_decl: *NodeRef, out_name: 
 		ret qfail(s.arena, "UNKNOWN_SYMBOL", str_cat(s.arena, kind_name(node), " resolves to nothing in the sources"))
 	let nm2 = node_name(decl)
 	*out_decl = decl
-	if nm2 != null:
+	if nm2 != null && !str_eq(nm2.data, "$tuple"):
 		*out_name = nm2
 	else:
 		*out_name = target

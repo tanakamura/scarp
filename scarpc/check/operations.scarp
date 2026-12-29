@@ -292,6 +292,10 @@ pub F vint_bits(context: *VProgram, token: *Token, v: I128, ty: *Type, out: *u64
 	if i128_cmp(v, low) < 0 || i128_cmp(v, high) >= 0:
 		vd_literal_context(context, token, ty)
 		*out = 0
+		if i128_sign(v) < 0 && !signedp(kind):
+			let mem = context.lasting
+			let name = vd_type_text(mem, ty)
+			ret vf_fail(context, token, 507, str_cat3(mem, str_cat(mem, "integer literal out of range of its type: it is ", i128_decimal(mem, v)), str_cat3(mem, "; for the bits of a ", name, " write cvt("), str_cat(mem, name, ", ...), as in ~cvt(usize, 15) [SPEC-values-literals]")))
 		ret vf_fail(context, token, 507, "integer literal out of range of its type [SPEC-values-literals]")
 	*out = v.lo
 	ret err_none()
@@ -371,6 +375,13 @@ pub F vaddress_literal(fc: *VCheckContext, e: AstExpr, token: *Token, out: **Nod
 	as_literal(node).bits = v.lo
 	*out = node
 	ret err_none()
+
+# narrow_difference reports a value that is a - b of operands narrower than what it is computed in (BINARY_NARROW).
+pub F narrow_difference(n: *Node) -> bool:
+	let at = n
+	if at.kind == NODE_AUTOVIEW:
+		at = as_unary(at).value
+	ret at.kind == NODE_BINARY && at.flags == BINARY_NARROW
 
 # vcheck_cvt converts between numeric types; the source type is the operand's.
 # SPEC-expression-integers, SPEC-float-conversions.
@@ -573,6 +584,8 @@ pub F vcheck_binary(fc: *VCheckContext, e: *Binary, out: **Node) -> Err:
 	let context = fc.program
 	let token = e.token
 	let op = e.op
+	if e.unlike_c:
+		report_warn(&context.report, token, 601, "without parentheses C would group this otherwise: here & << >> bind as * does, and | ^ as +; write the parentheses [syntax-to-ast]")
 	let bool_type = vprim(context, TYPE_BOOL)
 	if op == OP_LAND || op == OP_LOR:
 		let node = vnode_struct(fc, NODE_BINARY, bool_type, token)
@@ -710,6 +723,10 @@ pub F vcheck_binary(fc: *VCheckContext, e: *Binary, out: **Node) -> Err:
 		let w = vsize_kind(context, lk)
 		if !shift && width(rk) > width(w):
 			w = rk
+		let narrow = !signedp(lk) && width(lk) < width(w) && width(rk) < width(w) && !l_untyped && !r_untyped
+		if comparison && !(rok && i128_sign(r) == 0) && !(lok && i128_sign(l) == 0) && (narrow_difference(left) || narrow_difference(right)):
+			let name = vd_type_text(fc.program.lasting, vprim(context, w))
+			report_warn(&context.report, token, 602, str_cat3(fc.program.lasting, "this difference is one of ", name, ": below 0 it does not wrap in the type of its operands; write cvt(T, a - b) for that, or widen an operand with cvt [operators]"))
 		let le = vwiden(fc, left, lt, w, token, &left)
 		if err_is(le):
 			*out = null
@@ -726,6 +743,8 @@ pub F vcheck_binary(fc: *VCheckContext, e: *Binary, out: **Node) -> Err:
 		as_binary(node).operand_type = vprim(context, w)
 		as_binary(node).left = left
 		as_binary(node).right = right
+		if op == OP_SUB && narrow:
+			node.flags = BINARY_NARROW
 		*out = node
 		ret err_none()
 	if vfloat_type(lk) || vfloat_type(rk):
@@ -790,7 +809,7 @@ pub F vvector_operation(context: *VProgram, token: *Token, op: isize, lt: *Type,
 		if count == null || as_literal(count).bits >= cvt(u64, width * 8):
 			ret vf_fail(context, token, 501, "a vector is shifted by a constant less than the bits of an element [V2-vector]")
 		if float || width == 1 || (op == OP_SHR && element == TYPE_I64):
-			ret vf_fail(context, token, 501, str_cat3(mem, "there is no instruction for this shift of ", vd_type_name(mem, lt), " [V2-vector]"))
+			ret vf_fail(context, token, 501, str_cat3(mem, "there is no instruction for this shift of ", vd_type_text(mem, lt), " [V2-vector]"))
 		ret err_none()
 	if lt.kind != rt.kind:
 		ret vd_mismatch(context, token, lt, rt)
@@ -800,9 +819,9 @@ pub F vvector_operation(context: *VProgram, token: *Token, op: isize, lt: *Type,
 	else:
 		ok = ok || op == OP_AND || op == OP_OR || op == OP_XOR || (op == OP_MUL && (width == 2 || width == 4))
 	if !ok:
-		ret vf_fail(context, token, 501, str_cat3(mem, "there is no such operator of ", vd_type_name(mem, lt), "; an F with insn may give the instruction [V2-vector]"))
+		ret vf_fail(context, token, 501, str_cat3(mem, "there is no such operator of ", vd_type_text(mem, lt), "; an F with insn may give the instruction [V2-vector]"))
 	if op == OP_MUL && !float && width == 4 && !target_has(mem, context.target, "sse4.1"):
-		ret vf_fail(context, token, 501, str_cat3(mem, "* of ", vd_type_name(mem, lt), " needs sse4.1, which the target does not have; compile with --features [V2-vector]"))
+		ret vf_fail(context, token, 501, str_cat3(mem, "* of ", vd_type_text(mem, lt), " needs sse4.1, which the target does not have; compile with --features [V2-vector]"))
 	ret err_none()
 
 # vexpect_node checks a viewed result against the type its position requires.

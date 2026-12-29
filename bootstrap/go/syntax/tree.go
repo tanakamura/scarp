@@ -303,6 +303,7 @@ type Let struct {
 	Name  *Token
 	Type  AstType // nil: inferred from Init
 	Init  AstExpr
+	Names []*Token // those of let (a, b) = e, "_" for an element without one; Name is then "$tuple"
 }
 
 type Set struct {

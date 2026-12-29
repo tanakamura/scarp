@@ -14,6 +14,7 @@ out/scarpc fmt a.scarp                 # 標準の整形で出力する
   読んだファイル全部が 1 つのプログラムになる（[module](writing.md#module)）。
 - 診断は既定で stderr に JSON。`--diagnostic-format=plain` で `file:line:col: error E0501: ...` の形になる。
   どちらも、その行と前の 2 行に、桁を指す `^` を付けて出す（JSON では `context`）。
+- 警告は `warning W0601: ...`（JSON では `severity` が `warning`）と出る。警告だけなら終了状態は 0（[警告](writing.md#警告)）。
 - 同じ名前の unknown name は、最初の使用に 1 件だけ出し、`used N times` と使用の数を書く。
 - runtime の出力関数を使うときは `python3 runtime/build.py --out out/scarp_rt.o` で作った object も link する。
 - `libm` の関数（`sqrt` など）は extern で宣言し、`-lm` を付けて link する。

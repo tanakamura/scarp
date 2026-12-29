@@ -29,6 +29,9 @@ func vexpr_continues(node *Node) bool {
 		}
 		return node.FunctionType.Attributes&1 == 0
 	}
+	if kind == NODE_MMIO {
+		return vexpr_continues(node.Left) && vexpr_continues(node.Right)
+	}
 	if kind == NODE_BINARY {
 		operation := node.Operator
 		left := node.Left

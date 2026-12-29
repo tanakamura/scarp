@@ -87,6 +87,7 @@ use super::ast::report_add
 use super::ast::report_broken
 use super::ast::report_new
 use super::ast::report_restart
+use super::ast::report_warn
 use super::syntax::body_extent
 use super::syntax::printer_source
 use super::check::Loader

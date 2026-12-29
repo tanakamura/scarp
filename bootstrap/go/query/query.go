@@ -11,6 +11,7 @@ import (
 	"scarpc/base"
 	"scarpc/check"
 	"scarpc/syntax"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,7 +42,9 @@ type Query struct {
 	debug   map[string]*queryDebug
 	current *queryDebug     // the debug view the last debug query used
 	reached map[string]bool // the canonical paths the program reads
-	last    *analysis       // of the check; read it through analyzed
+	spec    string          // the last subject, and the offset it points at or -1: which name of let (a, b) = e it means
+	pointed int
+	last    *analysis // of the check; read it through analyzed
 }
 
 // analysis is what the check found.
@@ -574,7 +577,9 @@ func (s *Query) named(name string) (any, error) {
 			walk = func(node any) {
 				switch node.(type) {
 				case *syntax.AstParam, *syntax.Let, *syntax.Variant:
-					if n := syntax.DeclName(node); n != nil && n.Data == name {
+					matches := func(n *syntax.Token) bool { return n.Data == name }
+					let, _ := node.(*syntax.Let)
+					if n := syntax.DeclName(node); n != nil && matches(n) || let != nil && slices.ContainsFunc(let.Names, matches) {
 						_, decl := s.placeOf(node)
 						found = append(found, node)
 						candidates = append(candidates, fmt.Sprintf("%s in %s", s.where(node), decl))
@@ -600,6 +605,7 @@ func (s *Query) subject(r map[string]any) (any, error) {
 	if spec == "" {
 		return nil, fail("BAD_REQUEST", "%s needs a subject: a name or file:line[:col]", str(r["op"]))
 	}
+	s.spec, s.pointed = spec, -1
 	if i := strings.LastIndex(spec, ":"); i > 0 && spec[i-1] != ':' {
 		return s.at(spec)
 	}
@@ -649,6 +655,7 @@ func (s *Query) at(spec string) (any, error) {
 			offset++
 		}
 	}
+	s.pointed = offset
 	var best any
 	size := -1
 	for token, node := range s.owners {
@@ -706,6 +713,14 @@ func nodeToken(node any) *syntax.Token {
 // name token: a declaration, parameter, local or record field itself, or what a reference
 // resolved to at the last check.
 func (s *Query) declaration(node any) (any, *syntax.Token, error) {
+	if let, ok := node.(*syntax.Let); ok && let.Names != nil {
+		for _, name := range let.Names {
+			if name.Data == s.spec || name.Offset <= s.pointed && s.pointed < name.End {
+				return node, name, nil
+			}
+		}
+		return node, let.Names[0], nil
+	}
 	switch node.(type) {
 	case syntax.AstDecl, *syntax.Let, *syntax.AstParam, *syntax.Variant:
 		if name := syntax.DeclName(node); name != nil {
@@ -726,7 +741,7 @@ func (s *Query) declaration(node any) (any, *syntax.Token, error) {
 	if decl == nil {
 		return nil, nil, fail("UNKNOWN_SYMBOL", "%s at %s resolves to nothing in the sources", kindName(node), s.where(node))
 	}
-	if name := syntax.DeclName(decl); name != nil {
+	if name := syntax.DeclName(decl); name != nil && name.Data != "$tuple" {
 		return decl, name, nil
 	}
 	return decl, target, nil

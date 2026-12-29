@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""The seed (bootstrap/go) has what docs/language_v2 adds, but for machine instructions, intrinsics and vectors: the
+fixtures of it run as they do from scarpc, both refuse the same programs with the same diagnostics, and both print the
+sources back alike."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ['mmio', 'pointer_address', 'tuple_let']
+HEAD = '''unit e
+F t() -> (u8, u8) extern "t"
+F g(a: u32) -> u32 attr(inline):
+	ret a
+F f(a: u32, n: usize, c: u8, p: *u32, q: *const u32, r: *(u8, u8)) -> u32 export "f":
+	'''
+
+# Statements of version 2 that are errors.
+ERRORS = [
+    'let (x, y, z) = t()', 'let (x, y) = a', 'let (x) = t()', 'let (x, x) = t()', 'let (x, y) = nothing', 'let () = t()',
+    'let (x, y) = nothing\n\tlet z: bool = x', 'let (x, y, z) = t()\n\tlet w: bool = a', 'let (x, y): (u8, u8) = t()',
+    'let (x, _) = t()\n\tlet z: bool = x', 'let (_, _) = t()\n\tlet z = _',
+    "let z = 'ab'", "let z = ''", "let z = 'a", "let z = '\\q'", "let z: bool = 'a'", "let z: u8 = -'a'", 'let z = "\\\'"',
+    'let z = ptrcast(*u8, -1)', 'let z = ptrcast(*u8, a)', 'let z = ptrcast(*u8, 1.5)', 'let z = ptrcast(*fn() -> void, n)',
+    'mmio_read(a)', 'mmio_read(r)', 'mmio_read()', 'mmio_read(p, a)', 'mmio_write(p)', 'mmio_write(q, a)', 'mmio_write(p, n)',
+    'let z = inline mmio_read(p)', 'let z: bool = mmio_read(p)', 'let z = mmio_write(p, a)', 'mmio_read(nothing)', 'let z = &mmio_read',
+]
+
+# Statements that are not, and how fmt writes them where it changes them.
+GOOD = [
+    ("let z = c == 'a' || c == '\\'' || c == '\"' || c == '\\x7f' || c == '#'", None),
+    ("let z: i8 = -'a'", None),
+    ('let (x, _) = t()', None), ('let (x,y)=(a,n)', 'let (x, y) = (a, n)'),
+    ('let z = n + 15 & n', 'let z = n + (15 & n)'), ('let z = n | (n ^ n)', None), ('let z = (n * n) + n', 'let z = n * n + n'),
+    ('let z = (n + 15) & n', None), ('let z = n << 3 | n >> 5', None),
+    ('mmio_read(q)', None), ('mmio_write(p, mmio_read(q))', None), ('let z = ptrcast(*u32, 0xFEE00000)', None),
+    ('let z = ptrcast(*u32, n * 4)', None),
+]
+
+
+def run(*args):
+    return subprocess.run([str(a) for a in args], capture_output=True, text=True)
+
+
+def fixture(seed, work, name):
+    source, objects = ROOT/f'tests/run/{name}.scarp', work/f'{name}.o'
+    p = run(seed, source, '-o', objects)
+    assert p.returncode == 0, p.stderr
+    subprocess.run(['cc', objects, '-lm', '-o', work/name], check=True)
+    assert run(work/name).stdout == (ROOT/f'tests/run/{name}.out').read_text(), name
+
+
+def diagnostics(compiler, path):
+    """The errors, without the hints and the spelling of a type, which scarpc words better."""
+    found = [d for d in json.loads(run(compiler, 'check', path).stderr)['diagnostics'] if d['severity'] == 'error']
+    return [(d['code'], d['line'], d['column'], d['message'] if '[V2-' in d['message'] else '') for d in found]
+
+
+def errors(seed, compiler, work, number, statement):
+    path = work/f'e{number}.scarp'
+    path.write_text(HEAD + statement + '\n\tret 0\n')
+    found, wanted = diagnostics(seed, path), diagnostics(compiler, path)
+    assert found and found == wanted, (statement, found, wanted)
+
+
+def good(seed, compiler, work, number, statement, written):
+    path = work/f'g{number}.scarp'
+    path.write_text(HEAD + statement + '\n\tret 0\n')
+    assert not diagnostics(seed, path) and not diagnostics(compiler, path), (statement, diagnostics(seed, path))
+    text = run(seed, 'fmt', path).stdout
+    assert text == run(compiler, 'fmt', path).stdout and f'\t{written or statement}\n' in text, (statement, text)
+
+
+def own(seed, work):
+    """A program's own mmio_read is that."""
+    path = work/'own.scarp'
+    path.write_text('unit main\nF mmio_read(a: i32) -> i32:\n\tret cvt(i32, a + 1)\nF main() -> i32 export "main":\n\tret mmio_read(6)\n')
+    assert run(seed, path, '-o', work/'own.o').returncode == 0
+    subprocess.run(['cc', work/'own.o', '-o', work/'own'], check=True)
+    assert run(work/'own').returncode == 7
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--seed', type=Path, required=True)
+    parser.add_argument('--compiler', type=Path, required=True)
+    args = parser.parse_args()
+    seed, compiler = args.seed.resolve(), args.compiler.resolve()
+    with tempfile.TemporaryDirectory(prefix='seed-') as directory, ThreadPoolExecutor(8) as pool:
+        work = Path(directory)
+        jobs = [pool.submit(own, seed, work)] + [pool.submit(fixture, seed, work, name) for name in FIXTURES]
+        jobs += [pool.submit(errors, seed, compiler, work, i, s) for i, s in enumerate(ERRORS)]
+        jobs += [pool.submit(good, seed, compiler, work, i, *g) for i, g in enumerate(GOOD)]
+        failed = [repr(job.exception()) for job in jobs if job.exception()]
+    if failed:
+        raise SystemExit('\n'.join(failed))
+    print(f'seed: {len(FIXTURES)} fixtures, {len(ERRORS)} errors and {len(GOOD)} statements as in scarpc PASS')
+
+
+if __name__ == '__main__':
+    main()

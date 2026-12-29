@@ -896,7 +896,7 @@ pub F vcheck_mmio(fc: *VCheckContext, e: *Call, writes: bool, out: **Node) -> Er
 		ret vd_constraint(context, token, "data pointer", pointer.type_ref, "V2-mmio")
 	let value_type = vplain(source.target)
 	if value_type.enum_type || (!vnumeric_type(value_type.kind) && value_type.kind != TYPE_PTR):
-		ret vf_fail(context, token, 501, str_cat3(context.lasting, "one access is of a number or a pointer, not of ", vd_type_name(context.lasting, value_type), " [V2-mmio]"))
+		ret vf_fail(context, token, 501, str_cat3(context.lasting, "one access is of a number or a pointer, not of ", vd_type_text(context.lasting, value_type), " [V2-mmio]"))
 	let value: *Node = null
 	let result = value_type
 	if writes:
@@ -1727,6 +1727,73 @@ pub F vcheck_stmt_list(fc: *VCheckContext, stmts: *Vec[AstStmt], result: *Node, 
 			ret e
 		vec_push(&as_block(result).statements, &statement)
 		*terminated = *terminated | statement.flags
+		let named = tuple_let_of(s)
+		if named != null:
+			let en = vcheck_tuple_names(fc, named, statement, result)
+			if err_is(en):
+				ret en
+	ret err_none()
+
+# tuple_let_of is the let (a, b) = e that s holds, or null.
+pub F tuple_let_of(s: AstStmt) -> *Let:
+	match s:
+		case AstStmt::LET(x):
+			if x.names.len != 0:
+				ret x
+		else:
+			ret null
+	ret null
+
+# vtuple_nats declares the names of x, whose error is reported, without a type, for the statements that use them.
+pub F vtuple_nats(fc: *VCheckContext, x: *Let):
+	let i: isize = 0
+	while i < x.names.len:
+		vlocal(fc, x.names.data[i], vnat_type(fc, x.names.data[i]))
+		i = i + 1
+	ret
+
+# vcheck_tuple_names adds to result a let of each name of x, let (a, b) = e, whose tuple is in the local of node.
+pub F vcheck_tuple_names(fc: *VCheckContext, x: *Let, node: *Node, result: *Node) -> Err:
+	let context = fc.program
+	let mem = context.lasting
+	let i: isize = 0
+	if node.kind != NODE_LET:
+		vtuple_nats(fc, x)
+		ret err_none()
+	let held = as_let(node).local
+	let ty = vplain(held.typ)
+	if !vnat(ty):
+		if !ty.is_tuple:
+			vd_constraint(context, expr_token(x.init), "tuple", held.typ, "V2-tuple-let")
+			vtuple_nats(fc, x)
+			ret err_none()
+		if ty.record_fields.len != x.names.len:
+			let counts = str_cat3(mem, itoa(mem, x.names.len), " names for a tuple of ", itoa(mem, ty.record_fields.len))
+			vf_fail(context, x.token, 501, str_cat(mem, counts, " elements; _ stands for one without a name [V2-tuple-let]"))
+			vtuple_nats(fc, x)
+			ret err_none()
+	while i < x.names.len:
+		let name = x.names.data[i]
+		let base = ptrcast(*Name, arena_alloc(mem, sizeof(Name)))
+		base.token = x.name
+		let field = ptrcast(*Field, arena_alloc(mem, sizeof(Field)))
+		field.token = name
+		field.base = AstExpr::NAME(base)
+		field.path = vec_new(mem, cvt(isize, sizeof(*Token)))
+		let element = token_named(mem, name, itoa(mem, i))
+		vec_push(&field.path, &element)
+		i = i + 1
+		if str_eq(name.data, "_"):
+			continue
+		let single = ptrcast(*Let, arena_alloc(mem, sizeof(Let)))
+		single.token = name
+		single.name = name
+		single.init = AstExpr::FIELD(field)
+		let statement: *Node = null
+		let e = vcheck_stmt(fc, AstStmt::LET(single), &statement)
+		if err_is(e):
+			ret e
+		vec_push(&as_block(result).statements, &statement)
 	ret err_none()
 
 # static_if_of is the static_if statement s holds, or null.

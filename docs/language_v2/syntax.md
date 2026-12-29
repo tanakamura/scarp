@@ -1,0 +1,28 @@
+# Characters, and let of a tuple
+
+## A character
+<a id="v2-character"></a>
+
+```scarp
+C NEWLINE = '\n'
+
+F digit(c: u8) -> bool:
+	ret c >= '0' && c <= '9'
+```
+
+`'a'` is an integer literal: the value of the one byte between the quotes. It takes its type from where it stands, as `97`
+does, so it is a `u8` next to a `u8` and a `usize` in `let n = 'a'`. The escapes are those of a string, and `\'`:
+`\n \t \0 \\ \" \' \xHH`. A character of more than one byte in UTF-8 is an error, as `''` and `'ab'` are; write a string.
+
+## let of a tuple
+<a id="v2-tuple-let"></a>
+
+```scarp
+let (quotient, remainder) = divide(17, 5)
+let (value, _) = lookup(key)
+```
+
+`let (a, b) = e` evaluates `e`, a tuple, once, and declares a local for each element, in order, with the element's type: what
+`let t = e`, `let a = t.0` and `let b = t.1` do. There are as many names as elements, two or more, and no name twice.
+`_` stands for an element that gets no name. The names have no types written and do not nest, and there is no assignment of
+this form.

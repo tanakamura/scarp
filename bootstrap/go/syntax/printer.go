@@ -139,6 +139,19 @@ func exprPrec(e AstExpr) int {
 	return precPostfix
 }
 
+// cPrec is the binding strength in C of the operators that bind differently there, and of those beside them.
+var cPrec = map[int]int{OP_MUL: 6, OP_DIV: 6, OP_REM: 6, OP_ADD: 5, OP_SUB: 5, OP_SHL: 4, OP_SHR: 4, OP_AND: 3, OP_XOR: 2, OP_OR: 1}
+
+// unlikeC reports that C would not group an operation op as SCARP does, whose left or right operand is
+// written without parentheses.
+func unlikeC(op int, operand AstExpr, right bool) bool {
+	inner, ok := operand.(*Binary)
+	if !ok || cPrec[op] == 0 || cPrec[inner.Op] == 0 {
+		return false
+	}
+	return cPrec[inner.Op] < cPrec[op] || right && cPrec[inner.Op] == cPrec[op]
+}
+
 // at prints e where at least strength prec is needed, in parentheses when it binds looser.
 func (p *Printer) at(e AstExpr, prec int) string {
 	text := p.Expr(e)
@@ -158,7 +171,7 @@ func (p *Printer) args(items ...AstExpr) string {
 
 func isNumber(e AstExpr) bool {
 	lit, ok := e.(*Lit)
-	return ok && (lit.Kind == LIT_INT || lit.Kind == LIT_FLOAT)
+	return ok && (lit.Kind == LIT_INT && !strings.HasPrefix(raw(lit.Token), "'") || lit.Kind == LIT_FLOAT)
 }
 
 func (p *Printer) Expr(e AstExpr) string {
@@ -192,6 +205,13 @@ func (p *Printer) Expr(e AstExpr) string {
 		left := prec
 		if prec == precCompare {
 			left = right // comparisons do not chain
+		}
+		// What C would group otherwise has its parentheses, needed or not: they say that it is meant.
+		if unlikeC(e.Op, e.Lhs, false) {
+			left = precPrefix
+		}
+		if unlikeC(e.Op, e.Rhs, true) {
+			right = precPrefix
 		}
 		return p.at(e.Lhs, left) + " " + opSymbols[e.Op] + " " + p.at(e.Rhs, right)
 	case *Field:
@@ -277,6 +297,13 @@ func (p *Printer) Stmt(s AstStmt, indent string) []string {
 	case *Comment:
 		return infixComment(indent, s.Text)
 	case *Let:
+		if s.Names != nil {
+			var names []string
+			for _, name := range s.Names {
+				names = append(names, name.Data)
+			}
+			return []string{indent + "let (" + strings.Join(names, ", ") + ") = " + p.Expr(s.Init)}
+		}
 		return []string{indent + p.binding(s.Name, s.Type, s.Init)}
 	case *Set:
 		return []string{indent + p.Expr(s.Place) + " = " + p.Expr(s.Value)}

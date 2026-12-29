@@ -214,6 +214,15 @@ pub F expr_prec(e: AstExpr) -> isize:
 			ret PREC_POSTFIX
 	ret PREC_POSTFIX
 
+# binary_op is the operator of the operation e, or -1.
+pub F binary_op(e: AstExpr) -> isize:
+	match e:
+		case AstExpr::BINARY(x):
+			ret x.op
+		else:
+			ret -1
+	ret -1
+
 # printer_at prints e where at least strength prec is needed, in parentheses when it binds looser.
 pub F printer_at(mem: *Arena, e: AstExpr, prec: isize) -> Str:
 	let text = printer_expr(mem, e)
@@ -247,7 +256,7 @@ pub F args_of3(mem: *Arena, a: AstExpr, b: AstExpr, c: AstExpr) -> Vec[AstExpr]:
 pub F is_number_expr(e: AstExpr) -> bool:
 	match e:
 		case AstExpr::LIT(x):
-			ret x.kind == LIT_INT || x.kind == LIT_FLOAT
+			ret (x.kind == LIT_INT && !str_has_prefix(raw_text(x.token), "'")) || x.kind == LIT_FLOAT
 		else:
 			ret false
 	ret false
@@ -284,6 +293,11 @@ pub F printer_expr(mem: *Arena, e: AstExpr) -> Str:
 			let left = prec
 			if prec == PREC_COMPARE:
 				left = right
+			# What C would group otherwise has its parentheses, needed or not: they say that it is meant (binary_unlike_c).
+			if binary_unlike_c(x.op, binary_op(x.lhs), false):
+				left = PREC_PREFIX
+			if binary_unlike_c(x.op, binary_op(x.rhs), true):
+				right = PREC_PREFIX
 			let lhs = printer_at(mem, x.lhs, left)
 			let rhs = printer_at(mem, x.rhs, right)
 			ret str_cat3(mem, lhs, str_cat3(mem, " ", op_symbol(x.op), " "), rhs)
@@ -422,6 +436,13 @@ pub F printer_stmt(mem: *Arena, s: AstStmt, indent: Str) -> Vec[Str]:
 		case AstStmt::COMMENT(x):
 			ret infix_comment(mem, indent, x.text)
 		case AstStmt::LET(x):
+			if x.names.len != 0:
+				let names: Vec[Str] = vec_new(mem, cvt(isize, sizeof(Str)))
+				let n: isize = 0
+				while n < x.names.len:
+					vec_push(&names, &(x.names.data[n]).data)
+					n = n + 1
+				ret one_line(mem, str_cat3(mem, str_cat(mem, indent, "let ("), str_join(mem, &names, ", "), str_cat(mem, ") = ", printer_expr(mem, x.init))))
 			ret one_line(mem, str_cat(mem, indent, printer_binding(mem, x.name, x.type_ref, x.init)))
 		case AstStmt::SET(x):
 			ret one_line(mem, str_cat3(mem, indent, printer_expr(mem, x.place), str_cat(mem, " = ", printer_expr(mem, x.value))))

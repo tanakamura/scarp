@@ -315,7 +315,9 @@ func vstatic_nat_lets(fc *VCheckContext, s *syntax.StaticIf) {
 			switch st := st.(type) {
 			case *syntax.Let:
 				ty := vtype_new(TYPE_NAT, "NaT", vcheck_function_owner(fc), st.Name)
-				fc.Locals = append(fc.Locals, vlocal_new(st.Name.Data, ty, st.Name, 0))
+				for _, name := range append([]*syntax.Token{st.Name}, st.Names...) {
+					fc.Locals = append(fc.Locals, vlocal_new(name.Data, ty, name, 0))
+				}
 			case *syntax.StaticIf:
 				vstatic_nat_lets(fc, st)
 			}

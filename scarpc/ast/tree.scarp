@@ -274,9 +274,11 @@ pub R AstBlock:
 	token: *Token
 	stmts: Vec[AstStmt]
 
+# names are those of let (a, b) = e, "_" for an element without one; name is then "$tuple".
 pub R Let:
 	token: *Token
 	name: *Token
+	names: Vec[*Token]
 	type_ref: AstType
 	init: AstExpr
 
@@ -466,11 +468,13 @@ pub R Unary:
 	operand: AstExpr
 
 # Binary.op uses the OP_* codes of the checked Node.
+# unlike_c: an operand is written without parentheses that C would group otherwise (binary_unlike_c).
 pub R Binary:
 	token: *Token
 	op: isize
 	lhs: AstExpr
 	rhs: AstExpr
+	unlike_c: bool
 
 # inline is set for inline f(...), which expands f's body (SPEC-attribute-inline).
 pub R Call:

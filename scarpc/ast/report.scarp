@@ -9,10 +9,11 @@ pub R Diagnostic:
 	expected: Str
 	actual: Str
 
-# Report is where they go: the diagnostics so far, the expected and actual texts the next one takes, and the names of
+# Report is where they go: the diagnostics so far, the warnings, which stop nothing, the expected and actual texts the next one takes, and the names of
 # the declarations dropped for a syntax error (report_broken).
 pub R Report:
 	diagnostics: Vec[Diagnostic]
+	warnings: Vec[Diagnostic]
 	expected: Str
 	actual: Str
 	broken: Table
@@ -26,21 +27,33 @@ pub F report_new(mem: *Arena) -> Report:
 # report_restart begins a list of diagnostics of its own; the broken names stay.
 pub F report_restart(mem: *Arena, r: *Report):
 	r.diagnostics = vec_new(mem, cvt(isize, sizeof(Diagnostic)))
+	r.warnings = vec_new(mem, cvt(isize, sizeof(Diagnostic)))
 	r.expected = str_empty()
 	r.actual = str_empty()
+	ret
+
+# diagnostic_known reports a diagnostic of list at token with this code and message.
+pub F diagnostic_known(list: *Vec[Diagnostic], token: *Token, code: isize, message: Str) -> bool:
+	let k: isize = 0
+	while k < list.len:
+		let recorded = &list.data[k]
+		k = k + 1
+		if recorded.token == token && recorded.code == code && str_eq(recorded.message, message):
+			ret true
+	ret false
+
+# report_warn records a warning, once at a token: what it is about compiles, and may not be what was meant.
+pub F report_warn(r: *Report, token: *Token, code: isize, message: Str):
+	if !diagnostic_known(&r.warnings, token, code, message):
+		let d = Diagnostic{token: token, code: code, message: message, expected: str_empty(), actual: str_empty()}
+		vec_push(&r.warnings, &d)
 	ret
 
 # report_add appends a diagnostic and consumes the expected/actual texts. A diagnostic already recorded at the same
 # token with the same code and message is not repeated: an inline expansion checks its callee's body again, and
 # the error of that body is the same error (SPEC-attribute-inline).
 pub F report_add(r: *Report, token: *Token, code: isize, message: Str):
-	let known = false
-	let k: isize = 0
-	while k < r.diagnostics.len && !known:
-		let recorded = &r.diagnostics.data[k]
-		k = k + 1
-		known = recorded.token == token && recorded.code == code && str_eq(recorded.message, message)
-	if !known:
+	if !diagnostic_known(&r.diagnostics, token, code, message):
 		let d = Diagnostic{token: token, code: code, message: message, expected: r.expected, actual: r.actual}
 		vec_push(&r.diagnostics, &d)
 	r.expected = str_empty()

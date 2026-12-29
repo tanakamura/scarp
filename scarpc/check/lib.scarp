@@ -67,6 +67,7 @@ use super::base::str_last_index_byte
 use super::base::str_split
 use super::base::str_sub
 use super::base::str_trim_prefix
+use super::base::str_trim_right
 use super::base::tab_get_of
 use super::base::tab_put_of
 use super::base::table_get_str
@@ -199,6 +200,7 @@ use super::ast::prim_kind_of
 use super::ast::report_add
 use super::ast::report_fail
 use super::ast::report_new
+use super::ast::report_warn
 use super::ast::stmt_is_comment
 use super::ast::stmt_token
 use super::ast::type_token

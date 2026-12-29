@@ -1,0 +1,29 @@
+unit main
+
+# Characters, and let of the elements of a tuple.
+F printf(format: *const char, ...) -> i32 extern "printf"
+C NL = '\n'
+
+F two(a: i64) -> (i64, u8):
+	ret (a + 1, 'z')
+
+F three() -> (u32, (u8, f64), *const char):
+	ret (7, ('a', 2.5), "s\0".data)
+
+F count(s: []const char, c: char) -> usize:
+	let n: usize = 0
+	let i: usize = 0
+	while i < s.len:
+		if s[i] == c || s[i] == '\'' || s[i] == '"' || s[i] == '#' || s[i] == '(' || s[i] == '\\':
+			n = n + 1
+		i = i + 1
+	ret n
+
+F main() -> i32 export "main":
+	let (a, b) = two(41)
+	let (x, pair, _) = three()
+	let (c, d) = pair
+	let (a, b2) = (a * 2, b)
+	printf("%lld %d %u %d %d %d\n\0".data, a, cvt(i32, b), x, cvt(i32, c), cvt(i32, d * 2.0, rtz), cvt(i32, b2))
+	printf("%llu %d %d %d\n\0".data, cvt(u64, count("a'b\"#(\\a", 'a')), cvt(i32, '\x7f'), cvt(i32, '0' + 9), cvt(i32, NL))
+	ret 0

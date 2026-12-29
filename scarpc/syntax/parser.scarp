@@ -18,6 +18,8 @@ pub C TEOF: isize = 10
 # TBODY stands for the body of a function that is not lexed (a lazy source, vlex): start is the body's first line,
 # end the line after it, aux the end of its last token.
 pub C TBODY: isize = 11
+# TCHAR is a character, whose text is its code in decimal.
+pub C TCHAR: isize = 12
 
 pub F _setjmp(env: *u8) -> i32 attr(returns_twice) extern "_setjmp"
 pub F longjmp(env: *u8, value: i32) attr(noreturn) extern "longjmp"
@@ -166,9 +168,9 @@ pub F body_extent(data: Str, start: isize, last: *isize) -> isize:
 		let i = q
 		while i < n && data[cvt(usize, i)] != 10:
 			let c = data[cvt(usize, i)]
-			if c == 34:
+			if c == 34 || c == 39:
 				i = i + 1
-				while i < n && data[cvt(usize, i)] != 34 && data[cvt(usize, i)] != 10:
+				while i < n && data[cvt(usize, i)] != c && data[cvt(usize, i)] != 10:
 					if data[cvt(usize, i)] == 92:
 						i = i + 1
 					i = i + 1
@@ -336,8 +338,8 @@ pub F lx_rest(l: *Lexer):
 		elif c == 35:
 			l.pos = lx_line_end(l, l.pos)
 			lx_fail(l, start, l.pos, 201, "a comment must be on a line of its own; move it to the line above [syntax-to-ast]")
-		elif c == 34:
-			lx_str(l)
+		elif c == 34 || c == 39:
+			lx_str(l, c)
 		elif pdigit(c):
 			lx_number(l)
 		elif inline identstart(c):
@@ -385,21 +387,25 @@ pub F quote_byte(mem: *Arena, c: isize) -> Str:
 	buf_byte(&b, 39)
 	ret buf_text(&b)
 
-pub F lx_str(l: *Lexer):
+# lx_str reads a string, or a character (docs/language_v2/syntax.md), up to the byte quote that began it.
+pub F lx_str(l: *Lexer, quote: isize):
 	let start = l.pos
 	l.pos = l.pos + 1
 	let out = buf_new(l.mem)
 	while true:
 		if l.pos >= slen(l.data) || l.data[cvt(usize, l.pos)] == 10:
-			lx_fail(l, start, l.pos, 106, "unterminated string [SPEC-lexical-strings]")
+			if quote == 39:
+				lx_fail(l, start, l.pos, 106, "unterminated character [V2-character]")
+			else:
+				lx_fail(l, start, l.pos, 106, "unterminated string [SPEC-lexical-strings]")
 			ret
 		let c = cvt(isize, l.data[cvt(usize, l.pos)])
-		if c == 34:
+		if c == quote:
 			l.pos = l.pos + 1
 			break
 		if c == 92:
 			let e = lx_at(l, l.pos + 1)
-			if e == 92 || e == 34:
+			if e == 92 || e == 34 || (e == 39 && quote == 39):
 				buf_byte(&out, cvt(u8, e))
 			elif e == 110:
 				buf_byte(&out, 10)
@@ -428,7 +434,14 @@ pub F lx_str(l: *Lexer):
 			ret
 		buf_byte(&out, cvt(u8, c))
 		l.pos = l.pos + 1
-	lx_emit(l, TSTRING, buf_text(&out), start, l.pos)
+	let read = buf_text(&out)
+	if quote == 34:
+		lx_emit(l, TSTRING, read, start, l.pos)
+		ret
+	if read.len != 1:
+		lx_fail(l, start, l.pos, 104, "a character is one byte: 'a', '\\n', '\\x7f'; more is a string, in \"\" [V2-character]")
+		ret
+	lx_emit(l, TCHAR, itoa(l.mem, cvt(i64, cvt(u8, read[0]))), start, l.pos)
 	ret
 
 pub F lx_number(l: *Lexer):
@@ -627,6 +640,7 @@ pub R Parser:
 	last_end: isize
 	handlers: Vec[*u8]
 	depth: isize
+	bare: isize
 
 pub F p_peek(p: *Parser) -> PTok:
 	ret p.toks.data[p.i]
@@ -639,13 +653,13 @@ pub F p_next(p: *Parser) -> PTok:
 	let t = p.toks.data[p.i]
 	if t.kind != TEOF:
 		p.i = p.i + 1
-	if t.kind < TNEWLINE:
+	if t.kind < TNEWLINE || t.kind == TCHAR:
 		p.last_end = t.end
 	ret t
 
 pub F p_token(p: *Parser, t: PTok) -> *Token:
 	let kind = TOKEN_IDENTIFIER
-	if t.kind == TINT:
+	if t.kind == TINT || t.kind == TCHAR:
 		kind = TOKEN_INTEGER
 	elif t.kind == TFLOAT:
 		kind = TOKEN_FLOAT
@@ -699,6 +713,8 @@ pub F describe(mem: *Arena, t: PTok) -> Str:
 		ret "the end of the file"
 	if t.kind == TSTRING:
 		ret "a string"
+	if t.kind == TCHAR:
+		ret "a character"
 	if t.kind == TCOMMENT:
 		ret "a comment"
 	ret str_cat3(mem, "'", t.text, "'")
@@ -815,7 +831,7 @@ pub F vparse(mem: *Arena, target: *Target, report: *Report, source: *VSource, ou
 	let count = report.diagnostics.len
 	let pp = ptrcast(*Parser, arena_alloc(mem, sizeof(Parser)))
 	*pp = Parser{mem: mem, target: target, report: report, source: source, toks: vlex(mem, target, report, source), i: 0, last_end: 0,
-		handlers: heap_vec_new(cvt(isize, sizeof(*u8))), depth: 0}
+		handlers: heap_vec_new(cvt(isize, sizeof(*u8))), depth: 0, bare: -1}
 	let unit = ptrcast(*CompilationUnit, arena_alloc(mem, sizeof(CompilationUnit)))
 	*unit = CompilationUnit{path: source.path, header: vec_new(mem, cvt(isize, sizeof(AstDecl))), name: null, decls: vec_new(mem, cvt(isize, sizeof(AstDecl)))}
 	while p_peek(pp).kind == TCOMMENT:
@@ -1254,7 +1270,7 @@ pub F parse_function(p: *Parser, start: isize) -> AstDecl:
 pub F vparse_body(mem: *Arena, target: *Target, report: *Report, f: *Func) -> *AstBlock:
 	let pp = ptrcast(*Parser, arena_alloc(mem, sizeof(Parser)))
 	*pp = Parser{mem: mem, target: target, report: report, source: f.source, toks: vlex_range(mem, target, report, f.source, f.body_start, f.body_next), i: 0,
-		last_end: 0, handlers: heap_vec_new(cvt(isize, sizeof(*u8))), depth: 0}
+		last_end: 0, handlers: heap_vec_new(cvt(isize, sizeof(*u8))), depth: 0, bare: -1}
 	let block = parse_block(pp, f.head)
 	let h: isize = 0
 	while h < pp.handlers.len:
@@ -1489,6 +1505,32 @@ pub C PREC_COMPARE: isize = 3
 pub C PREC_ADD: isize = 4
 pub C PREC_MUL: isize = 5
 
+# c_prec is the binding strength of an operator in C, 0 for those that bind alike in both.
+pub F c_prec(op: isize) -> isize:
+	if op == OP_MUL || op == OP_DIV || op == OP_REM:
+		ret 6
+	if op == OP_ADD || op == OP_SUB:
+		ret 5
+	if op == OP_SHL || op == OP_SHR:
+		ret 4
+	if op == OP_AND:
+		ret 3
+	if op == OP_XOR:
+		ret 2
+	if op == OP_OR:
+		ret 1
+	ret 0
+
+# binary_unlike_c reports that C would not group an operation op as SCARP does, whose left or right operand is the
+# operation inner (-1 for none) without parentheses: a + b & c is a + (b & c) here and (a + b) & c there. A comparison
+# is left out: C's grouping of a & 1 == 0 is what nobody means.
+pub F binary_unlike_c(op: isize, inner: isize, right: bool) -> bool:
+	if inner < 0 || c_prec(op) == 0 || c_prec(inner) == 0:
+		ret false
+	if right:
+		ret c_prec(inner) <= c_prec(op)
+	ret c_prec(inner) < c_prec(op)
+
 # binary_prec gives the level of a binary operator code.
 pub F binary_prec(op: isize) -> isize:
 	if op == OP_LOR:
@@ -1721,6 +1763,8 @@ pub F parse_stmt(p: *Parser) -> AstStmt:
 	if t.kind == TNAME && statement_word(t.text) && !follow_is_plain:
 		p_next(p)
 		if str_eq(t.text, "let"):
+			if p_is_op(p, "("):
+				ret parse_tuple_let(p, t)
 			let n = p_name(p, "local")
 			let ty = AstType::NIL
 			if p_is_op(p, ":"):
@@ -1901,11 +1945,41 @@ pub F expr_is_call(e: AstExpr) -> bool:
 
 # Expressions.
 
+# parse_tuple_let reads (a, b) = e after the let t (docs/language_v2/syntax.md).
+pub F parse_tuple_let(p: *Parser, t: PTok) -> AstStmt:
+	let open = p_next(p)
+	let lt = ptrcast(*Let, arena_alloc(p.mem, sizeof(Let)))
+	lt.names = vec_new(p.mem, cvt(isize, sizeof(*Token)))
+	while true:
+		let name = p_name(p, "local")
+		let k: isize = 0
+		while k < lt.names.len:
+			if str_eq((lt.names.data[k]).data, name.data) && !str_eq(name.data, "_"):
+				report_fail(p.report, name, 201, str_cat(p.mem, name.data, " is named twice in one let [V2-tuple-let]"))
+				parse_bail(p)
+			k = k + 1
+		vec_push(&lt.names, &name)
+		if !p_is_op(p, ","):
+			break
+		p_next(p)
+	p_expect_op(p, ")", str_cat(p.mem, "to close the names' '(' at ", linecol(p.mem, p.source.data, open.start)))
+	if lt.names.len < 2:
+		p_fail(p, open, 201, "a tuple has two elements or more; write let x = e [V2-tuple-let]")
+	p_expect_op(p, "=", "before the tuple, as in let (a, b) = e")
+	lt.init = parse_expr(p)
+	p_expect_newline(p, "the tuple")
+	lt.token = p_span(p, t.start, "let")
+	lt.name = p_span(p, t.start, "$tuple")
+	ret AstStmt::LET(lt)
+
 pub F parse_expr(p: *Parser) -> AstExpr:
 	ret parse_binary(p, PREC_OR)
 
 pub F parse_binary(p: *Parser, min: isize) -> AstExpr:
 	let lhs = parse_unary(p)
+	# The operator of lhs or rhs when it is an operation without parentheses around it, else -1.
+	let left_op: isize = -1
+	p.bare = -1
 	while true:
 		let t = p_peek(p)
 		if t.kind == TNAME && (str_eq(t.text, "and") || str_eq(t.text, "or")):
@@ -1914,6 +1988,7 @@ pub F parse_binary(p: *Parser, min: isize) -> AstExpr:
 			p_fail(p, t, 201, "|| is written for or [syntax-to-ast]")
 		let op = op_code(t.text)
 		if t.kind != TOP || op < 0 || binary_prec(op) < min:
+			p.bare = left_op
 			ret lhs
 		let prec = binary_prec(op)
 		p_next(p)
@@ -1926,6 +2001,8 @@ pub F parse_binary(p: *Parser, min: isize) -> AstExpr:
 		bin.op = op
 		bin.lhs = lhs
 		bin.rhs = rhs
+		bin.unlike_c = binary_unlike_c(op, left_op, false) || binary_unlike_c(op, p.bare, true)
+		left_op = op
 		lhs = AstExpr::BINARY(bin)
 		if prec == PREC_COMPARE:
 			let nxt = p_peek(p)
@@ -2197,7 +2274,7 @@ pub F parse_primary(p: *Parser) -> PrimRes:
 	let t = p_peek(p)
 	if t.kind == TNAME && str_eq(t.text, "inline") && inline_call_follows(p):
 		ret parse_inline_call(p)
-	if t.kind == TINT:
+	if t.kind == TINT || t.kind == TCHAR:
 		let li = ptrcast(*Lit, arena_alloc(p.mem, sizeof(Lit)))
 		li.token = p_token(p, p_next(p))
 		li.kind = LIT_INT

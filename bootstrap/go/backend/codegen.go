@@ -971,6 +971,19 @@ func vaexpr(context *check.VProgram, node *check.Node) {
 		vaplace(context, node)
 		return
 	}
+	if kind == check.NODE_MMIO {
+		// Every access is made as it is written, so this is one of a pointer's target (V2-mmio).
+		vaoperation_operand(context, node.Left)
+		if node.Right == nil {
+			vaload_scalar(context, ty)
+			return
+		}
+		vastore(context, node)
+		vaoperation_operand(context, node.Right)
+		vm_emit(context, VM_MOV, vm_reg(VM_REG_RDI, 8), vm_frame(node.Slot, 0, 8))
+		vastore_scalar(context, node.OperandType)
+		return
+	}
 	if kind == check.NODE_BINARY {
 		vaoperation(context, node)
 		return
