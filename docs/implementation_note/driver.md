@@ -273,7 +273,7 @@ scarpc は渡されていない名前を誤りにする。
 - program を向こうへ送って動かすこと。
 - 向こうの `/usr/lib` 全体の同期、向こうの更新の自動検出。
 - 設定 file。ssh の設定は `~/.ssh/config` に書く。
-- wasm の program（scarpc が作るのは object だけ）。
+- wasm の program。browser 用の module は `scarpc --emit=exe` だけで作れる。WASI の program は作らない。
 - 32 bit の target。
 
 ## 実装の状態

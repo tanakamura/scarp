@@ -64,10 +64,12 @@ F write_output(mem: *Arena, path: Str, bytes: Str, runs: bool) -> Err:
 	if fd < 0:
 		ret Err::FAILED("FileOpen")
 	let e = write_fd(fd, bytes)
+	let mode: u32 = 438
 	if runs:
-		let mask = umask(0)
-		umask(mask)
-		fchmod(fd, cvt(u32, 511 & ~mask))
+		mode = 511
+	let mask = umask(0)
+	umask(mask)
+	fchmod(fd, cvt(u32, mode & ~mask))
 	if err_is(e):
 		close(fd)
 		unlink(tcopy)
@@ -642,12 +644,20 @@ F settle_inputs(mem: *Arena, opt: *Options) -> Err:
 	opt.link.pie = str_eq(opt.emit, "exe")
 	if opt.link.inputs.len == 0:
 		ret Err::FAILED("MissingEntry")
-	if opt.link.pie && slen(opt.link.interp) == 0:
-		ret Err::FAILED("MissingInterpreter: --emit=exe needs --interp PATH, the dynamic linker (scarp-driver gives it)")
 	if !opt.link.pie && slen(opt.link.interp) + slen(opt.link.runpath) != 0:
 		ret Err::FAILED("ConflictingOptions: --interp and --rpath do not go with --emit=static-exe")
 	opt.link.program = opt.entry
 	opt.link.map = slen(opt.link_map) > 0
+	ret err_none()
+
+# settle_module checks what is asked of a WebAssembly module (--emit=exe): it is made of the program alone.
+F settle_module(opt: *Options) -> Err:
+	if !opt.link.pie:
+		ret Err::FAILED("NoExecutable: a WebAssembly module is made with --emit=exe, not --emit=static-exe")
+	if opt.link.inputs.len != 1 || slen(opt.entry) == 0:
+		ret Err::FAILED("UnexpectedInput: a WebAssembly module is made of one .scarp file; wasm-ld links the object with others")
+	if opt.link.export_all || opt.link.map || slen(opt.link.interp) + slen(opt.link.runpath) != 0:
+		ret Err::FAILED("ConflictingOptions: the options of a link do not go with a WebAssembly module")
 	ret err_none()
 
 # run dispatches the commands (fmt, the questions refs, stmt and debug, check or compile): out_code is the exit
@@ -677,8 +687,12 @@ F run(mem: *Arena, args: Vec[Str], out_code: *isize) -> Err:
 	if env_verify_debug() && target.debug_view:
 		opt.verify_debug = true
 	let links = !str_eq(opt.emit, "obj")
-	if links && !target.links:
-		ret Err::FAILED(str_cat3(mem, "NoExecutable: --emit=exe does not go with --target ", target.name, ", whose objects another linker takes"))
+	if links && target.arch == ARCH_WASM:
+		let em = settle_module(&opt)
+		if err_is(em):
+			ret em
+	elif opt.link.pie && slen(opt.link.interp) == 0:
+		ret Err::FAILED("MissingInterpreter: --emit=exe needs --interp PATH, the dynamic linker (scarp-driver gives it)")
 	let object = heap_buf_new()
 	if slen(opt.entry) == 0:
 		let el = link_output(mem, target, null, &opt, &object)
@@ -808,7 +822,7 @@ F link_output(mem: *Arena, target: *Target, program: *VProgram, opt: *Options, o
 		let em = write_output(mem, opt.link_map, buf_text(&map), false)
 		if err_is(em):
 			ret em
-	ret write_output(mem, opt.output, buf_text(out), true)
+	ret write_output(mem, opt.output, buf_text(out), target.arch != ARCH_WASM)
 
 # write_stats writes --stats: the wall time since start, and the memory taken by each kind of owner with the peak
 # held (the allocation layer).

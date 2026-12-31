@@ -173,7 +173,7 @@ size 型より小さい型の演算は size 型で計算するので、wasm32 �
 | `scarpc/backend/fragment.scarp` | 関数 1 つの `CodeFragment` を作る |
 | `scarpc/backend/dispatch.scarp` | target の backend を選ぶ唯一の場所 |
 | `scarpc/backend/lir` | register を持つ機械に共通の部分：命令の表現（`LInst`）、命令選択の共通部分、register 割り当て、退避した値の読み直しの削減、block の並べ方。機械の違いは `LirMachine` の値と関数で渡す |
-| `scarpc/backend/x86_64`、`scarpc/backend/aarch64`、`scarpc/backend/wasm` | architecture ごとの ABI・命令選択・符号化・assembly（wasm は object も）。wasm のほかは `--builtin-start` のコードも |
+| `scarpc/backend/x86_64`、`scarpc/backend/aarch64`、`scarpc/backend/wasm` | architecture ごとの ABI・命令選択・符号化・assembly（wasm は object と module も）。wasm のほかは `--builtin-start` のコードも |
 | `scarpc/link` | 配置と relocation。機械ごとの relocation は `x86_64.scarp` と `aarch64.scarp`。関数の断片と ELF file の section を同じ `LinkPiece` として並べる。object も実行ファイルもここを通り、link は 1 回。[範囲](linker-scope.md)は決めてあり、勝手に増やさない |
 | `scarpc/elf` | ELF の読み（object・archive・shared library）と書き（object・実行ファイル・動的リンカ用の表） |
 | `scarpc/query` | `refs`・`stmt`・`debug` の問い合わせ。`debug` は debug 情報のある x86-64 だけ |

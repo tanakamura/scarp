@@ -26,8 +26,7 @@ pub C ARCH_AARCH64: isize = 3
 # out of its range is 1 << 63, which the IR tests for (IR_FTOI); without it the backend makes the whole conversion
 # (IR_FCONV). byte_swap: IR_BSWAP is an instruction. selects: it has a select by a condition and a rotation by a
 # constant (IR_SELECT, IR_ROTR). returns_twice: a call may return more than once (SPEC-attribute-returns-twice).
-# debug_view: the backend makes the debug view (--verify-debug, and the questions debug answers). links: the compiler
-# links its executables (--emit=exe). features is what --features says the processor has, each name between commas
+# debug_view: the backend makes the debug view (--verify-debug, and the questions debug answers). features is what --features says the processor has, each name between commas
 # (target_has): but for the few that choose the code of an intrinsic, the compiler knows none of them. fill_uninit:
 # --fill-uninit asks for what uninit(T) leaves to be filled.
 pub R Target:
@@ -49,7 +48,6 @@ pub R Target:
 	selects: bool
 	returns_twice: bool
 	debug_view: bool
-	links: bool
 	insns: bool
 	features: Str
 	fill_uninit: bool
@@ -105,7 +103,6 @@ F target_native(t: *Target):
 	t.byte_swap = true
 	t.selects = true
 	t.returns_twice = true
-	t.links = true
 	ret
 
 # target_names lists the names target_find knows, for the message about one it does not.

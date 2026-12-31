@@ -145,3 +145,25 @@ F main() -> i32 export "main":
 
 C の object も一緒に link できるが、thread-local のデータと、library の関数（`memcpy` など、compiler が呼ぶものも）は
 自分で用意する。GCC では `-ffreestanding -fno-stack-protector` を付ける。
+
+## browser で動かす wasm の module
+
+```sh
+out/scarpc main.scarp --target wasm32 --emit=exe -o prog.wasm     # wasm64 も同じ
+```
+
+`scarp-driver` は使わない。1 つの `.scarp` の program だけから作り、ほかの object や library とは link しない。
+
+- `export "f"` の関数は、すべて `f` の名前で module から export される。`export` の付いた変数は、その address を値に持つ global になる。
+  `main` は自動では呼ばれない。WASI の `_start` もない。
+- memory は `memory`、function pointer の表は、使っていれば `__indirect_function_table` の名前で export する。
+- extern の関数は、`env` という module から import する。JavaScript から同じ名前の関数を渡す。extern の変数は使えない（誤り）。
+- memory は、下から stack（1 MiB）、data、空き。stack があふれると data を壊さずに trap する。
+  空きは `__heap_base`（extern の変数として宣言し、その address を使う）から始まり、`memory.grow` で増やせる。
+- 関数の名前は name section に入るので、browser の開発者 tool の stack trace に出る。
+
+```js
+const env = { log: (x) => console.log(x) };
+const { instance } = await WebAssembly.instantiateStreaming(fetch('prog.wasm'), { env });
+instance.exports.f(1);
+```

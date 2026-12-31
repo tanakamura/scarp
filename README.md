@@ -8,6 +8,7 @@ out/scarpc check main.scarp
 out/scarp-driver main.scarp -o prog                # an executable, without cc or ld
 out/scarpc main.scarp -o prog.o && cc prog.o -o prog
 out/scarpc main.scarp --target wasm32 -o prog.o     # or wasm64: an object for wasm-ld
+out/scarpc main.scarp --target wasm32 --emit=exe -o prog.wasm   # a module for a browser, without wasm-ld
 ```
 
 `make test` runs the test suites on `out/scarpc` (it also needs python3, and clang with its Python bindings

@@ -28,14 +28,16 @@ out/scarpc fmt a.scarp                 # 標準の整形で出力する
 |---|---|---|
 | `x86_64-linux`、`x86_64-freebsd` | ELF object、`-S` は GNU as の Intel 記法 | 64 bit |
 | `aarch64-linux`、`aarch64-android` | ELF object、`-S` は GNU as の記法 | 64 bit |
-| `wasm32` | wasm の relocatable object、`-S` は LLVM の記法 | 32 bit |
+| `wasm32` | wasm の relocatable object、`--emit=exe` で module、`-S` は LLVM の記法 | 32 bit |
 | `wasm64` | 同上（memory64） | 64 bit |
 
 ```sh
-out/scarpc main.scarp --target wasm32 -o prog.o
+out/scarpc main.scarp --target wasm32 --emit=exe -o prog.wasm   # browser で動く module（linker は使わない）
+out/scarpc main.scarp --target wasm32 -o prog.o                 # C などと link する object
 clang --target=wasm32 -nostdlib -Wl,--no-entry -Wl,--export=f prog.o -o prog.wasm   # export "f" の関数を外へ出す
 ```
 
+- `--emit=exe` は `.scarp` だけから module を作る（[browser で動かす module](linking.md#browser-で動かす-wasm-の-module)）。ほかの object や C の library と合わせるときは、object を `wasm-ld` か clang で link する。
 - C の library を使うプログラムは、その target 用の libc（wasi-libc など）と link する。`main` の symbol は clang と同じで、
   引数が 2 個なら `__main_argc_argv`、0 個なら `main` と `__main_void`。結果の型は `i32` にする。
 - wasm の関数は型まで一致しないと link できない。extern の宣言は C の宣言と同じ幅にする（`size_t` は `usize`。wasm32 で `u64` にすると誤り）。
@@ -77,5 +79,5 @@ clang --target=wasm32 -nostdlib -Wl,--no-entry -Wl,--export=f prog.o -o prog.was
 
 ```sh
 make test   # out/scarpc で、実行 fixture、整数・浮動小数の変換、object 形式、examples、仕様の例、refs・stmt・debug、
-            # c2scarp、実行ファイルの link（cc の結果との比較）、wasm32・wasm64（clang・wasm-ld・llvm-objdump・wasmtime があるときだけ）。thread・task の順・cache で出力が変わらないこと、memory をすべて返すことも確かめる
+            # c2scarp、実行ファイルの link（cc の結果との比較）、wasm32・wasm64（clang・wasm-ld・llvm-objdump・wasmtime があるときだけ。`--emit=exe` の module は node があるとき）。thread・task の順・cache で出力が変わらないこと、memory をすべて返すことも確かめる
 ```

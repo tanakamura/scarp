@@ -79,9 +79,11 @@ pub F backend_verify_debug(p: *VProgram) -> Err:
 		ret x86_verify_debug(p)
 	ret err_none()
 
-# backend_link links the merged program p (null: none) and the inputs of o into an executable, on a target whose
-# executables are ELF files (Target.links). start asks for a start without a C library.
+# backend_link links the merged program p (null: none) and the inputs of o into an executable: an ELF file, or a
+# WebAssembly module, of p alone. start asks for a start without a C library.
 pub F backend_link(mem: *Arena, target: *Target, p: *VProgram, o: *LinkOptions, start: bool, out: *Buf, map: *Buf) -> Err:
+	if target.arch == ARCH_WASM:
+		ret wasm_module(p, out)
 	if start && target.arch == ARCH_AARCH64:
 		o.start = a64_start_code(mem)
 	elif start:

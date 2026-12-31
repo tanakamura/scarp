@@ -1,0 +1,43 @@
+unit module
+
+# What a module of --emit=exe shows to the page (tests/wasm/host.mjs is the page).
+
+F report(n: i32, x: f64) extern "report"
+F twice(f: *fn(i32) -> i32) -> i32 extern "twice"
+
+V counter: i32 = 42 export "counter"
+V table: [100000]u8 export "table"
+V heap_base: u8 extern "__heap_base"
+
+F triple(x: i32) -> i32:
+	ret cvt(i32, x * 3)
+
+F run() export "run":
+	report(1, 0.5)
+	report(2, twice_as_float(&triple))
+	counter = cvt(i32, counter + 1)
+	table[99999] = 7
+
+F twice_as_float(f: *fn(i32) -> i32) -> f64:
+	ret cvt(f64, twice(f))
+
+F heap() -> *u8 export "heap":
+	ret &heap_base
+
+# A main is an export as any other, under its own name.
+F main(x: i32) -> i32 export "main":
+	ret cvt(i32, x + 1)
+
+F deep(n: i32) -> i32 export "deep":
+	let kept = zero([64]i32)
+	kept[cvt(usize, n) % 64] = n
+	if n == 0:
+		ret 0
+	ret cvt(i32, deep(cvt(i32, n - 1)) + 1 + kept[cvt(usize, n) % 64] - n)
+
+F pick(i: usize) -> u8:
+	let three = zero([3]u8)
+	ret three[i]
+
+F fails(i: i32) -> i32 export "fails":
+	ret cvt(i32, pick(cvt(usize, i)))

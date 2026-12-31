@@ -37,8 +37,9 @@ pub R WasmImport:
 pub R WasmProgram:
 	fragments: *CodeFragment
 
-# Joiner makes the object of a program: names maps what a relocation names to 1 + its symbol, literals the bytes of a
-# string to the same.
+# Joiner makes the object or the module of a program: names maps what a relocation names to 1 + its symbol, literals the bytes of a
+# string to the same. memory is where the next piece of data goes. functions counts those the program defines,
+# function_section has the signature of each and code the contents of the code section.
 pub R Joiner:
 	p: *VProgram
 	mem: *Arena
@@ -56,6 +57,9 @@ pub R Joiner:
 	reloc_count: isize
 	stack: isize
 	table: isize
+	functions: isize
+	function_section: Buf
+	code: Buf
 
 pub F wasm_merge(p: *VProgram, fragments: *CodeFragment):
 	let made = ptrcast(*WasmProgram, arena_alloc(p.lasting, sizeof(WasmProgram)))
@@ -296,6 +300,11 @@ pub F wasm_data_bytes(mem: *Arena, data: *VExternalData) -> Str:
 
 # wasm_object is the object file of the merged program.
 pub F wasm_object(p: *VProgram) -> Buf:
+	ret wasm_write(wasm_join(p, 0))
+
+# wasm_join joins the functions and the data of the merged program, whose data begins at address base: 0 for an object,
+# whose linker moves it; that of a module (module.scarp) is final, and so is all that its code refers to.
+pub F wasm_join(p: *VProgram, base: isize) -> *Joiner:
 	let mem = p.lasting
 	let target = p.target
 	let fragments = wasm_fragments(p)
@@ -303,12 +312,12 @@ pub F wasm_object(p: *VProgram) -> Buf:
 	let joiner = Joiner{p: p, mem: mem, types: table_new(mem, 1, 16, isizes), type_list: vec_new(mem, cvt(isize, sizeof(Str))),
 		imports: vec_new(mem, cvt(isize, sizeof(WasmImport))), symbols: vec_new(mem, cvt(isize, sizeof(WasmSymbol))),
 		names: table_new(mem, 1, 16, isizes), literals: table_new(mem, 1, 16, isizes),
-		segments: vec_new(mem, cvt(isize, sizeof(WasmSegment))), memory: 0, elements: vec_new(mem, isizes),
-		element_of: table_new(mem, 0, isizes, isizes), code_relocs: buf_new(mem), reloc_count: 0, stack: -1, table: -1}
-	let j = &joiner
+		segments: vec_new(mem, cvt(isize, sizeof(WasmSegment))), memory: base, elements: vec_new(mem, isizes),
+		element_of: table_new(mem, 0, isizes, isizes), code_relocs: buf_new(mem), reloc_count: 0, stack: -1, table: -1,
+		functions: 0, function_section: buf_new(mem), code: buf_new(mem)}
+	let j = ptrcast(*Joiner, arena_alloc(mem, sizeof(Joiner)))
+	*j = joiner
 	# The functions of the program, in its order; size holds the index of the signature.
-	let functions: isize = 0
-	let function_section = buf_new(mem)
 	let i: isize = 0
 	while i < p.functions.len:
 		let function = p.functions.data[i]
@@ -318,17 +327,17 @@ pub F wasm_object(p: *VProgram) -> Buf:
 		let name = wasm_name(mem, target, function)
 		let symbol: isize = 0
 		if slen(function.export_symbol) > 0:
-			symbol = wj_symbol(j, SYM_FUNCTION, name, 0, functions)
+			symbol = wj_symbol(j, SYM_FUNCTION, name, 0, j.functions)
 		else:
-			symbol = wj_symbol(j, SYM_FUNCTION, wasm_source_name(mem, function), SYM_LOCAL, functions)
+			symbol = wj_symbol(j, SYM_FUNCTION, wasm_source_name(mem, function), SYM_LOCAL, j.functions)
 		let signature = wj_type(j, wasm_signature(mem, target, function.signature))
 		j.symbols.data[symbol].size = signature
 		wj_name(j, name, symbol)
-		if str_eq(name, "main") && function.signature.parameters.len == 0:
+		if base == 0 && str_eq(name, "main") && function.signature.parameters.len == 0:
 			# The name a C runtime calls a main without parameters by.
-			wj_symbol(j, SYM_FUNCTION, "__main_void", 0, functions)
-		leb_u(&function_section, cvt(u64, signature))
-		functions = functions + 1
+			wj_symbol(j, SYM_FUNCTION, "__main_void", 0, j.functions)
+		leb_u(&j.function_section, cvt(u64, signature))
+		j.functions = j.functions + 1
 	i = 0
 	while i < p.external_data.len:
 		let data = p.external_data.data[i]
@@ -365,8 +374,10 @@ pub F wasm_object(p: *VProgram) -> Buf:
 				if reloc.kind == R_TABLE_SLEB || reloc.kind == R_TABLE_SLEB64:
 					wj_element(j, symbol)
 					wj_table(j)
-	let code = buf_new(mem)
-	leb_u(&code, cvt(u64, functions))
+	if base != 0:
+		wasm_settle(j)
+	let code = &j.code
+	leb_u(code, cvt(u64, j.functions))
 	i = 0
 	while i < p.functions.len:
 		let f = offset(fragments, i)
@@ -374,55 +385,32 @@ pub F wasm_object(p: *VProgram) -> Buf:
 		i = i + 1
 		if extern_function:
 			continue
-		leb_u(&code, cvt(u64, f.code.len))
-		let base = code.len
-		buf_str(&code, buf_text(&f.code))
-		wj_relocate(j, f, offset(code.data, base), base)
-	ret wasm_write(j, functions, &function_section, &code)
+		leb_u(code, cvt(u64, f.code.len))
+		let start = code.len
+		buf_str(code, buf_text(&f.code))
+		wj_relocate(j, f, offset(code.data, start), start)
+	ret j
 
 # wasm_write puts the sections of the object together.
-pub F wasm_write(j: *Joiner, functions: isize, function_section: *Buf, code: *Buf) -> Buf:
+pub F wasm_write(j: *Joiner) -> Buf:
 	let mem = j.mem
 	let target = j.p.target
-	let limits: u8 = 0
-	if target.pointer_size == 8:
-		# 64-bit addresses.
-		limits = 4
+	let limits = wasm_limits(target)
 	let out = buf_new(mem)
-	buf_byte(&out, 0)
-	buf_str(&out, "asm")
-	bytes_le(&out, 1, 4)
-	let section = buf_new(mem)
-	leb_u(&section, cvt(u64, j.type_list.len))
-	let i: isize = 0
-	while i < j.type_list.len:
-		let signature = j.type_list.data[i]
-		i = i + 1
-		let colon = str_index_byte(signature, SIG_RESULT)
-		buf_byte(&section, 96)
-		wasm_value_types(&section, str_sub(signature, 0, colon))
-		wasm_value_types(&section, str_from(signature, colon + 1))
-	wasm_section(&out, 1, &section)
+	wasm_types(j, &out)
 	let imports = 1 + j.imports.len
 	if j.stack >= 0:
 		imports = imports + 1
 	if j.table >= 0:
 		imports = imports + 1
-	section = buf_new(mem)
+	let section = buf_new(mem)
 	leb_u(&section, cvt(u64, imports))
 	wasm_string(&section, "env")
 	wasm_string(&section, "__linear_memory")
 	buf_byte(&section, 2)
 	buf_byte(&section, limits)
 	leb_u(&section, cvt(u64, (j.memory + 65535) / 65536))
-	i = 0
-	while i < j.imports.len:
-		let import = &j.imports.data[i]
-		i = i + 1
-		wasm_string(&section, "env")
-		wasm_string(&section, import.name)
-		buf_byte(&section, 0)
-		leb_u(&section, cvt(u64, import.signature))
+	wasm_function_imports(j, &section)
 	if j.stack >= 0:
 		wasm_string(&section, "env")
 		wasm_string(&section, "__stack_pointer")
@@ -438,31 +426,19 @@ pub F wasm_write(j: *Joiner, functions: isize, function_section: *Buf, code: *Bu
 		leb_u(&section, cvt(u64, j.elements.len + 1))
 	wasm_section(&out, 2, &section)
 	let index: isize = 2
-	if functions > 0:
-		section = buf_new(mem)
-		leb_u(&section, cvt(u64, functions))
-		buf_str(&section, buf_text(function_section))
-		wasm_section(&out, 3, &section)
+	if j.functions > 0:
+		wasm_functions(j, &out)
 		index = index + 1
 	if j.elements.len > 0:
-		section = buf_new(mem)
-		leb_u(&section, 1)
-		leb_u(&section, 0)
-		wasm_initial(&section, target, 1)
-		leb_u(&section, cvt(u64, j.elements.len))
-		i = 0
-		while i < j.elements.len:
-			leb_u(&section, cvt(u64, wj_function_index(j, &j.symbols.data[j.elements.data[i]])))
-			i = i + 1
-		wasm_section(&out, 9, &section)
+		wasm_elements(j, &out)
 		index = index + 1
-	if functions > 0:
-		wasm_section(&out, 10, code)
+	if j.functions > 0:
+		wasm_section(&out, 10, &j.code)
 	# index is the number of the code section among the sections.
 	if j.segments.len > 0:
 		section = buf_new(mem)
 		leb_u(&section, cvt(u64, j.segments.len))
-		i = 0
+		let i: isize = 0
 		while i < j.segments.len:
 			let segment = &j.segments.data[i]
 			i = i + 1
@@ -477,15 +453,79 @@ pub F wasm_write(j: *Joiner, functions: isize, function_section: *Buf, code: *Bu
 		leb_u(&section, cvt(u64, j.reloc_count))
 		buf_str(&section, buf_text(&j.code_relocs))
 		wasm_custom(&out, mem, "reloc.CODE", &section)
-	section = buf_new(mem)
+	wasm_target_features(j, &out)
+	ret out
+
+# What an object and a module have alike.
+
+# wasm_limits is the flags of the limits of a memory or a table: whether its addresses have 64 bits.
+pub F wasm_limits(target: *Target) -> u8:
+	if target.pointer_size == 8:
+		ret 4
+	ret 0
+
+# wasm_types writes the header and the type section.
+pub F wasm_types(j: *Joiner, out: *Buf):
+	buf_byte(out, 0)
+	buf_str(out, "asm")
+	bytes_le(out, 1, 4)
+	let section = buf_new(j.mem)
+	leb_u(&section, cvt(u64, j.type_list.len))
+	let i: isize = 0
+	while i < j.type_list.len:
+		let signature = j.type_list.data[i]
+		i = i + 1
+		let colon = str_index_byte(signature, SIG_RESULT)
+		buf_byte(&section, 96)
+		wasm_value_types(&section, str_sub(signature, 0, colon))
+		wasm_value_types(&section, str_from(signature, colon + 1))
+	wasm_section(out, 1, &section)
+	ret
+
+# wasm_function_imports writes the entries of the imported functions in the import section.
+pub F wasm_function_imports(j: *Joiner, section: *Buf):
+	let i: isize = 0
+	while i < j.imports.len:
+		let import = &j.imports.data[i]
+		i = i + 1
+		wasm_string(section, "env")
+		wasm_string(section, import.name)
+		buf_byte(section, 0)
+		leb_u(section, cvt(u64, import.signature))
+	ret
+
+pub F wasm_functions(j: *Joiner, out: *Buf):
+	let section = buf_new(j.mem)
+	leb_u(&section, cvt(u64, j.functions))
+	buf_str(&section, buf_text(&j.function_section))
+	wasm_section(out, 3, &section)
+	ret
+
+# wasm_elements writes the functions whose addresses are taken into the function table, whose place 0 stays empty.
+pub F wasm_elements(j: *Joiner, out: *Buf):
+	let section = buf_new(j.mem)
+	leb_u(&section, 1)
+	leb_u(&section, 0)
+	wasm_initial(&section, j.p.target, 1)
+	leb_u(&section, cvt(u64, j.elements.len))
+	let i: isize = 0
+	while i < j.elements.len:
+		leb_u(&section, cvt(u64, wj_function_index(j, &j.symbols.data[j.elements.data[i]])))
+		i = i + 1
+	wasm_section(out, 9, &section)
+	ret
+
+pub F wasm_target_features(j: *Joiner, out: *Buf):
+	let target = j.p.target
+	let section = buf_new(j.mem)
 	leb_u(&section, cvt(u64, wasm_feature_count(target)))
-	i = 0
+	let i: isize = 0
 	while i < wasm_feature_count(target):
 		buf_byte(&section, CHAR_PLUS)
 		wasm_string(&section, wi_word(wasm_features(target), i))
 		i = i + 1
-	wasm_custom(&out, mem, "target_features", &section)
-	ret out
+	wasm_custom(out, j.mem, "target_features", &section)
+	ret
 
 # wasm_linking writes the "linking" section: the names, alignments and flags of the segments, and the symbol table.
 pub F wasm_linking(j: *Joiner, out: *Buf):

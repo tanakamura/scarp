@@ -1,0 +1,195 @@
+unit
+
+# The module a browser runs (--emit=exe): the program's object with its places settled, without a linker. The stack
+# comes first in the memory, from its end down to address 0, so that one that grows too large traps instead of writing
+# over data; then the data, and from __heap_base on what the program may use as it likes. Every function that is extern
+# is an import from "env"; every export of the program is one of the module, beside its memory and its function table.
+# Nothing runs at the start: the page calls what it wants, main too.
+
+pub C STACK_SIZE: isize = 1048576
+
+# wasm_settle gives __heap_base, when the program refers to it, its address: the end of the data, known once every
+# piece has its place.
+pub F wasm_settle(j: *Joiner):
+	j.memory = inline alignTo(j.memory, 16)
+	let heap = wj_find(j, "__heap_base")
+	if heap >= 0 && j.symbols.data[heap].kind == SYM_DATA && j.symbols.data[heap].flags & SYM_UNDEFINED != 0:
+		j.symbols.data[heap].flags = SYM_LOCAL
+		j.symbols.data[heap].address = j.memory
+	ret
+
+# wasm_undefined is the error of a program that needs what no import can give: data of another object, or a function
+# that it exports itself with another signature.
+F wasm_undefined(j: *Joiner) -> Err:
+	let i: isize = 0
+	while i < j.symbols.len:
+		let symbol = &j.symbols.data[i]
+		i = i + 1
+		if symbol.kind == SYM_DATA && symbol.flags & SYM_UNDEFINED != 0:
+			ret Err::FAILED(str_cat3(j.mem, "UndefinedSymbol: ", symbol.name, ": data cannot be imported into a module"))
+	i = 0
+	while i < j.imports.len:
+		let name = j.imports.data[i].name
+		i = i + 1
+		if wj_find(j, name) >= 0:
+			ret Err::FAILED(str_cat3(j.mem, "SignatureMismatch: ", name, " is extern with another signature than the one it is exported with"))
+	ret err_none()
+
+# wasm_module writes the module of the merged program to out.
+pub F wasm_module(p: *VProgram, out: *Buf) -> Err:
+	let j = wasm_join(p, STACK_SIZE)
+	let e = wasm_undefined(j)
+	if err_is(e):
+		ret e
+	let mem = j.mem
+	let target = p.target
+	wasm_types(j, out)
+	let section = buf_new(mem)
+	if j.imports.len > 0:
+		leb_u(&section, cvt(u64, j.imports.len))
+		wasm_function_imports(j, &section)
+		wasm_section(out, 2, &section)
+	if j.functions > 0:
+		wasm_functions(j, out)
+	if j.table >= 0:
+		section = buf_new(mem)
+		leb_u(&section, 1)
+		buf_byte(&section, 112)
+		buf_byte(&section, wasm_limits(target))
+		leb_u(&section, cvt(u64, j.elements.len + 1))
+		wasm_section(out, 4, &section)
+	section = buf_new(mem)
+	leb_u(&section, 1)
+	buf_byte(&section, wasm_limits(target))
+	leb_u(&section, cvt(u64, (j.memory + 65535) / 65536))
+	wasm_section(out, 5, &section)
+	let ee = wasm_exports(j, out)
+	if err_is(ee):
+		ret ee
+	if j.elements.len > 0:
+		wasm_elements(j, out)
+	if j.functions > 0:
+		wasm_section(out, 10, &j.code)
+	wasm_data(j, out)
+	wasm_names(j, out)
+	wasm_target_features(j, out)
+	ret err_none()
+
+F wasm_export(j: *Joiner, section: *Buf, names: *Table, name: Str, kind: u8, index: isize) -> Err:
+	if table_has_str(names, name):
+		ret Err::FAILED(str_cat3(j.mem, "DuplicateSymbol: the module exports ", name, " twice"))
+	table_put_str(names, name, ptrcast(*u8, &index))
+	wasm_string(section, name)
+	buf_byte(section, kind)
+	leb_u(section, cvt(u64, index))
+	ret err_none()
+
+# wasm_exports writes the global section and the export section. Global 0 is the stack pointer; the others are the
+# addresses of the exported data, in the program's order.
+F wasm_exports(j: *Joiner, out: *Buf) -> Err:
+	let mem = j.mem
+	let p = j.p
+	let names = table_new(mem, 1, 16, cvt(isize, sizeof(isize)))
+	let entries = buf_new(mem)
+	let globals = buf_new(mem)
+	let global_count: isize = 1
+	let count: isize = 1
+	buf_byte(&globals, cvt(u8, wasm_address_type(p.target)))
+	buf_byte(&globals, 1)
+	wasm_initial(&globals, p.target, STACK_SIZE)
+	let e = wasm_export(j, &entries, &names, "memory", 2, 0)
+	if j.table >= 0:
+		e = wasm_export(j, &entries, &names, "__indirect_function_table", 1, 0)
+		count = count + 1
+	let i: isize = 0
+	while i < p.functions.len && !err_is(e):
+		let function = p.functions.data[i]
+		i = i + 1
+		if slen(function.extern_symbol) != 0 || slen(function.export_symbol) == 0:
+			continue
+		let symbol = &j.symbols.data[wj_find(j, wasm_name(mem, p.target, function))]
+		e = wasm_export(j, &entries, &names, function.export_symbol, 0, wj_function_index(j, symbol))
+		count = count + 1
+	i = 0
+	while i < p.external_data.len && !err_is(e):
+		let data = p.external_data.data[i]
+		i = i + 1
+		if !data.defined || !data.exported:
+			continue
+		buf_byte(&globals, cvt(u8, wasm_address_type(p.target)))
+		buf_byte(&globals, 0)
+		wasm_initial(&globals, p.target, j.symbols.data[wj_find(j, data.symbol)].address)
+		e = wasm_export(j, &entries, &names, data.symbol, 3, global_count)
+		global_count = global_count + 1
+		count = count + 1
+	if err_is(e):
+		ret e
+	let section = buf_new(mem)
+	leb_u(&section, cvt(u64, global_count))
+	buf_str(&section, buf_text(&globals))
+	wasm_section(out, 6, &section)
+	section = buf_new(mem)
+	leb_u(&section, cvt(u64, count))
+	buf_str(&section, buf_text(&entries))
+	wasm_section(out, 7, &section)
+	ret err_none()
+
+F all_zero(bytes: Str) -> bool:
+	let i: isize = 0
+	while i < slen(bytes):
+		if str_at(bytes, i) != 0:
+			ret false
+		i = i + 1
+	ret true
+
+# wasm_data writes the data that is not zero, as the memory is from the start. Pieces next to each other become one:
+# an engine takes only so many.
+F wasm_data(j: *Joiner, out: *Buf):
+	let count: isize = 0
+	let pieces = buf_new(j.mem)
+	let i: isize = 0
+	while i < j.segments.len:
+		let first = &j.segments.data[i]
+		i = i + 1
+		if all_zero(first.bytes):
+			continue
+		let bytes = buf_new(j.mem)
+		buf_str(&bytes, first.bytes)
+		while i < j.segments.len && !all_zero(j.segments.data[i].bytes):
+			while first.address + bytes.len < j.segments.data[i].address:
+				buf_byte(&bytes, 0)
+			buf_str(&bytes, j.segments.data[i].bytes)
+			i = i + 1
+		leb_u(&pieces, 0)
+		wasm_initial(&pieces, j.p.target, first.address)
+		wasm_string(&pieces, buf_text(&bytes))
+		count = count + 1
+	if count == 0:
+		ret
+	let section = buf_new(j.mem)
+	leb_u(&section, cvt(u64, count))
+	buf_str(&section, buf_text(&pieces))
+	wasm_section(out, 11, &section)
+	ret
+
+# wasm_names writes the names of the functions, which a browser shows in the calls of a trap.
+F wasm_names(j: *Joiner, out: *Buf):
+	let names = buf_new(j.mem)
+	leb_u(&names, cvt(u64, j.imports.len + j.functions))
+	let i: isize = 0
+	while i < j.imports.len:
+		leb_u(&names, cvt(u64, i))
+		wasm_string(&names, j.imports.data[i].name)
+		i = i + 1
+	i = 0
+	while i < j.symbols.len:
+		let symbol = &j.symbols.data[i]
+		i = i + 1
+		if symbol.kind == SYM_FUNCTION && symbol.flags & SYM_UNDEFINED == 0:
+			leb_u(&names, cvt(u64, wj_function_index(j, symbol)))
+			wasm_string(&names, symbol.name)
+	let section = buf_new(j.mem)
+	buf_byte(&section, 1)
+	wasm_string(&section, buf_text(&names))
+	wasm_custom(out, j.mem, "name", &section)
+	ret

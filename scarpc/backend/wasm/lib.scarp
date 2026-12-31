@@ -2,20 +2,21 @@ unit wasm
 
 # The WebAssembly backend (wasm32 and wasm64): a function's code from its IR (lower.scarp makes the instructions of its
 # blocks, control.scarp nests the blocks), encoded and printed by inst.scarp; the calling convention (abi.scarp); and the
-# program joined into a relocatable object for wasm-ld (object.scarp) or into LLVM's assembly text (asm.scarp).
+# program joined into a relocatable object for wasm-ld (object.scarp), into the module a browser runs (module.scarp) or into LLVM's assembly text (asm.scarp).
 
 source abi
 source inst
 source lower
 source control
 source object
+source module
 source asm
 
 use super::super::base::{
-	Arena, Buf, Str, Table, Vec, alignTo, arena_alloc, buf_byte, buf_int, buf_new, buf_str, buf_text, buf_uint,
-	clock_ns, fatal, imax, itoa, slen, str_at, str_cat, str_cat3, str_count, str_dup, str_empty, str_eq, str_from,
-	str_has_prefix, str_index_byte, str_sub, tab_get_of, tab_put_of, table_get_str, table_has_str, table_new,
-	table_put_str, vec_make_zero, vec_new, vec_push, vec_push_isize
+	Arena, Buf, Err, Str, Table, Vec, alignTo, arena_alloc, buf_byte, buf_int, buf_new, buf_str, buf_text, buf_uint,
+	clock_ns, err_is, err_none, fatal, imax, itoa, slen, str_at, str_cat, str_cat3, str_count, str_dup, str_empty,
+	str_eq, str_from, str_has_prefix, str_index_byte, str_sub, tab_get_of, tab_put_of, table_get_str, table_has_str,
+	table_new, table_put_str, vec_make_zero, vec_new, vec_push, vec_push_isize
 }
 use super::super::target::Target
 use super::super::ast::{TYPE_ARRAY, TYPE_STORAGE, TYPE_VOID}

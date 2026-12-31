@@ -26,4 +26,4 @@ use x86_64::{
 	x86_view_free
 }
 use aarch64::{a64_abi, a64_assembly, a64_function, a64_merge, a64_own, a64_start_code}
-use wasm::{wasm_abi, wasm_assembly, wasm_function, wasm_merge, wasm_object}
+use wasm::{wasm_abi, wasm_assembly, wasm_function, wasm_merge, wasm_module, wasm_object}

@@ -42,6 +42,7 @@ test: scarpc
 	$(PYTHON) tests/acceptance.py --compiler out/scarpc --runner out/scarp-run
 	$(PYTHON) tests/schedule_determinism.py --compiler out/scarpc
 	$(PYTHON) tests/wasm.py --compiler out/scarpc
+	$(PYTHON) tests/wasm_module.py --compiler out/scarpc
 	$(PYTHON) tests/insn.py --compiler out/scarpc
 	$(PYTHON) tests/hints.py --compiler out/scarpc
 	$(PYTHON) tests/seed.py --seed $(BOOTSTRAP) --compiler out/scarpc
